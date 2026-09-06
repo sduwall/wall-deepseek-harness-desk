@@ -3152,7 +3152,7 @@ fn build_tray<R: tauri::Runtime>(app: &AppHandle<R>, lang: &str) -> tauri::Resul
         .build()?;
 
     let icon = tauri::image::Image::from_bytes(include_bytes!(
-        "../../../Assets.xcassets/StatusBarIcon.imageset/statusbar_whale@2x.png"
+        "../../../Assets/statusbar_whale@2x.png"
     ))?;
 
     TrayIconBuilder::with_id("main-tray")
