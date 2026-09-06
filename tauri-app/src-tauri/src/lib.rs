@@ -35,6 +35,27 @@ const PORT_START: u16 = 3080;
 const PORT_END: u16 = 3099;
 const MAX_LOG_LINES: usize = 500;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// 注入到所有 frame（含 Harness iframe）的兼容脚本。
+/// macOS 12 自带 WebKit（Safari 15.x）缺少 `AbortSignal.timeout`（Safari 16+ 才有），
+/// dsh 前端调用它会抛 "AbortSignal.timeout is not a function"，导致模型提供方目录加载失败。
+const LEGACY_WEBKIT_POLYFILL: &str = r#"
+(function () {
+  if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout === "function") {
+    return;
+  }
+  AbortSignal.timeout = function (ms) {
+    var controller = new AbortController();
+    setTimeout(function () {
+      try {
+        controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+      } catch (_) {
+        controller.abort();
+      }
+    }, ms);
+    return controller.signal;
+  };
+})();
+"#;
 const NODE_VERSION: &str = "24.19.0";
 const DSH_VERSION: &str = "0.1.0-rc.6";
 const DSH_PACKAGE: &str = "@deepseek-ai/dsh";
@@ -253,7 +274,10 @@ struct DshCommand {
 }
 
 fn is_port_available(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+    // dsh 的 webserver 监听 0.0.0.0；macOS 允许在已有 0.0.0.0 监听时再绑定
+    // 127.0.0.1 同端口，用回环地址探测会把被占用的端口误判为可用，导致
+    // 后续 dsh 真正绑定时 EADDRINUSE。探测地址必须与服务实际监听地址一致。
+    std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
 }
 
 fn first_available_port(start: u16, end: u16) -> Option<u16> {
@@ -2868,13 +2892,22 @@ fn set_dock_icon_variant(app: AppHandle, variant: String) -> Result<(), String> 
 fn activate_macos_application() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
+    use objc2_foundation::NSProcessInfo;
 
     let Some(marker) = MainThreadMarker::new() else {
         return;
     };
     let application = NSApplication::sharedApplication(marker);
     application.unhide(None);
-    application.activate();
+    // `NSApplication.activate` 是 macOS 14+ 才引入的 selector；在 macOS 12/13
+    // 上直接调用会触发 unrecognized selector 崩溃（- [TaoApp activate]）。
+    // 旧系统走仍可用（仅标记废弃）的 activateIgnoringOtherApps:。
+    let version = NSProcessInfo::processInfo().operatingSystemVersion();
+    if version.majorVersion >= 14 {
+        application.activate();
+    } else {
+        application.activateIgnoringOtherApps(true);
+    }
     let running = NSRunningApplication::currentApplication();
     let _ = running.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
 }
@@ -2909,6 +2942,7 @@ fn create_main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<We
     let builder = WebviewWindowBuilder::from_config(app, config)?;
     #[cfg(target_os = "macos")]
     let builder = builder.with_webview_configuration(main_window_webview_configuration());
+    let builder = builder.initialization_script_for_all_frames(LEGACY_WEBKIT_POLYFILL);
     let window = builder.build()?;
     sync_window_background(&window);
     Ok(window)
