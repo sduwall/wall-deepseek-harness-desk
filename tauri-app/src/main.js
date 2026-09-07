@@ -448,6 +448,12 @@ function renderStatus() {
   } else if (state.phase !== "starting" || !state.runtime?.installing) {
     elements.startupMessage.textContent = copy.message;
   }
+  // 端口已选定（含健康检查等待期间）时，在启动消息中直接显示当前端口。
+  if (!updatingDsh && state.phase === "starting" && state.status?.port) {
+    elements.startupMessage.textContent = t("startup.message.starting", {
+      port: state.status.port,
+    });
+  }
   elements.harnessStatus.textContent = updatingDsh
     ? t("common.updating")
     : running

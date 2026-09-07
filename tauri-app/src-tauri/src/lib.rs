@@ -300,14 +300,38 @@ struct DshCommand {
 }
 
 fn is_port_available(port: u16) -> bool {
-    // dsh 的 webserver 监听 0.0.0.0；macOS 允许在已有 0.0.0.0 监听时再绑定
-    // 127.0.0.1 同端口，用回环地址探测会把被占用的端口误判为可用，导致
-    // 后续 dsh 真正绑定时 EADDRINUSE。探测地址必须与服务实际监听地址一致。
+    // dsh 默认端口场景 webserver 监听 0.0.0.0，改用其他端口时经 cordis patch
+    // 监听 127.0.0.1。macOS/BSD 下 SO_REUSEADDR 会让部分地址组合允许二次绑定，
+    // 单一地址探测可能误判，因此 0.0.0.0 与 127.0.0.1 都必须可绑定才视为可用，
+    // 覆盖两种监听方式及常见的 SO_REUSEADDR 占位场景。
     std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+        && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-fn first_available_port(start: u16, end: u16) -> Option<u16> {
-    (start..=end).find(|port| is_port_available(*port))
+/// dsh 的 `--port` 参数在 `--profile web` 模式下不控制 webserver 端口
+/// （实测 0.1.1-rc.2 固定绑定 3080）。webserver 端口只能通过 cordis patch
+/// 按 id 覆盖 `webserver` 行的 config 来指定。生成对应 patch 文件。
+fn write_webserver_port_patch(app: &AppHandle, port: u16) -> Option<PathBuf> {
+    let directory = app.path().app_data_dir().ok()?;
+    fs::create_dir_all(&directory).ok()?;
+    let path = directory.join("web-port.patch.yml");
+    let contents = format!(
+        "- id: webserver\n  config:\n    host: '127.0.0.1'\n    port: {port}\n"
+    );
+    fs::write(&path, contents).ok()?;
+    Some(path)
+}
+
+/// 检测当前 dsh 是否支持 `--patch` 顶层选项（老版本可能没有，传了会被
+/// 透传成未知参数导致 web app 解析失败退出）。启动一次约几百毫秒，仅在
+/// 需要非默认端口时调用。
+fn dsh_supports_patch_for_command(command: &DshCommand) -> bool {
+    Command::new(&command.program)
+        .arg("--help")
+        .output()
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stdout).contains("--patch"))
+        .unwrap_or(false)
 }
 
 fn version_parts(value: &str) -> (Vec<u64>, Vec<String>) {
@@ -882,20 +906,40 @@ fn process_path(program: &Path, app: &AppHandle) -> String {
         .unwrap_or_default()
 }
 
-fn dsh_web_arguments(port: u16, no_open_supported: bool) -> Vec<String> {
-    let mut arguments = vec![
+fn dsh_web_arguments(
+    port: u16,
+    no_open_supported: bool,
+    port_patch: Option<&Path>,
+) -> Vec<String> {
+    // 注意：--port 在 --profile web 模式下不控制 webserver 端口，但保留它
+    // 一是兼容老版本假设，二是孤儿进程识别（is_managed_harness_command）
+    // 依赖 `--profile web --port <port>` 命令行标记。
+    let mut arguments = Vec::new();
+    // --patch 是 dsh 顶层的未知透传 option，commander 在遇到位置参数
+    // （`web`）后就不再解析后续 option，因此必须放在 --profile 之前，
+    // 否则会被透传给 web app 报 “unknown option '--patch'” 并退出。
+    if let Some(patch) = port_patch {
+        arguments.push("--patch".to_string());
+        arguments.push(patch.to_string_lossy().into_owned());
+    }
+    arguments.extend([
         "--profile".to_string(),
         "web".to_string(),
         "--port".to_string(),
         port.to_string(),
-    ];
+    ]);
     if no_open_supported {
         arguments.push("--no-open".to_string());
     }
     arguments
 }
 
-fn spawn_dsh(command: &DshCommand, port: u16, app: &AppHandle) -> std::io::Result<Child> {
+fn spawn_dsh(
+    command: &DshCommand,
+    port: u16,
+    port_patch: Option<&Path>,
+    app: &AppHandle,
+) -> std::io::Result<Child> {
     let is_windows_script = cfg!(windows)
         && command
             .program
@@ -920,7 +964,7 @@ fn spawn_dsh(command: &DshCommand, port: u16, app: &AppHandle) -> std::io::Resul
         .unwrap_or_else(|_| "--max-old-space-size=1024".to_string());
 
     let no_open_supported = dsh_supports_no_open_for_command(command, app);
-    let arguments = dsh_web_arguments(port, no_open_supported);
+    let arguments = dsh_web_arguments(port, no_open_supported, port_patch);
     process
         .args(&arguments)
         .current_dir(home_directory().unwrap_or_else(|| PathBuf::from(".")))
@@ -2138,7 +2182,9 @@ fn snapshot(state: &HarnessState) -> HarnessStatus {
 
     HarnessStatus {
         running,
-        port: running.then_some(port),
+        // 端口一经选定（无论 dsh 是否已就绪）就公开给前端，启动过程中即可
+        // 显示当前端口；停止或退出后归零，前端显示 “—”。
+        port: (port > 0).then_some(port),
         url,
         pid,
         dsh_path,
@@ -2232,14 +2278,62 @@ async fn start_harness_inner(
         );
     }
 
-    let Some(port) = first_available_port(PORT_START, PORT_END) else {
+    // 从 PORT_START 起逐步探测可用端口；被占用时记录日志，便于用户了解
+    // 为什么最终使用的不是默认端口 3080。
+    let mut chosen_port = None;
+    for port in PORT_START..=PORT_END {
+        if is_port_available(port) {
+            chosen_port = Some(port);
+            break;
+        }
+        emit_log(
+            app,
+            &state.logs,
+            "desk",
+            format!("端口 {port} 已被占用，尝试下一个端口…"),
+        );
+    }
+    let Some(port) = chosen_port else {
         let message = "3080–3099 端口均不可用，请释放端口后重试。";
         set_last_error(state, Some(message.to_string()));
         emit_log(app, &state.logs, "desk", message);
         return Err(message.to_string());
     };
+    if port != PORT_START {
+        emit_log(
+            app,
+            &state.logs,
+            "desk",
+            format!("默认端口 {PORT_START} 被占用，本次使用端口 {port}"),
+        );
+    }
+    // dsh 的 webserver 端口不受 --port 控制，仅默认绑定 3080；改用其他端口
+    // 时必须通过 cordis patch 覆盖 webserver 配置。老版本 dsh 可能不支持
+    // --patch，此时只能提示用户释放默认端口。
+    let port_patch = if port != PORT_START && dsh_supports_patch_for_command(&command) {
+        match write_webserver_port_patch(app, port) {
+            Some(patch) => {
+                emit_log(
+                    app,
+                    &state.logs,
+                    "desk",
+                    format!("已写入端口配置（{port}）：{}", patch.display()),
+                );
+                Some(patch)
+            }
+            None => {
+                emit_log(app, &state.logs, "desk", "写入端口配置文件失败，将按 dsh 默认端口启动。");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    // 端口一经选定立即公开，前端状态轮询即可在启动过程中显示当前端口。
+    state.port.store(port, Ordering::Relaxed);
 
-    let mut child = spawn_dsh(&command, port, app).map_err(|error| {
+    let mut child = spawn_dsh(&command, port, port_patch.as_deref(), app).map_err(|error| {
+        state.port.store(0, Ordering::Relaxed);
         let message = format!("启动 dsh 失败：{error}");
         set_last_error(state, Some(message.clone()));
         message
@@ -2255,7 +2349,6 @@ async fn start_harness_inner(
         set_last_error(state, Some(message.clone()));
         return Err(message);
     }
-    state.port.store(port, Ordering::Relaxed);
     if let Ok(mut path) = state.dsh_path.lock() {
         *path = Some(command.program.clone());
     }
