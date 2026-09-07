@@ -40,20 +40,46 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// dsh 前端调用它会抛 "AbortSignal.timeout is not a function"，导致模型提供方目录加载失败。
 const LEGACY_WEBKIT_POLYFILL: &str = r#"
 (function () {
-  if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout === "function") {
+  if (typeof AbortSignal === "undefined") {
     return;
   }
-  AbortSignal.timeout = function (ms) {
-    var controller = new AbortController();
-    setTimeout(function () {
-      try {
-        controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
-      } catch (_) {
-        controller.abort();
+  // AbortSignal.timeout 需要 Safari 16+，macOS 12 自带 WebKit（Safari 15.x）没有
+  if (typeof AbortSignal.timeout !== "function") {
+    AbortSignal.timeout = function (ms) {
+      var controller = new AbortController();
+      setTimeout(function () {
+        try {
+          controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+        } catch (_) {
+          controller.abort();
+        }
+      }, ms);
+      return controller.signal;
+    };
+  }
+  // AbortSignal.any 需要 Safari 17.4+，macOS 12 自带 WebKit（Safari 15.x）没有
+  if (typeof AbortSignal.any !== "function") {
+    AbortSignal.any = function (signals) {
+      var controller = new AbortController();
+      if (!signals || signals.length === 0) {
+        return controller.signal;
       }
-    }, ms);
-    return controller.signal;
-  };
+      for (var i = 0; i < signals.length; i++) {
+        (function (signal) {
+          if (!signal || signal.aborted) {
+            if (signal && signal.aborted) {
+              try { controller.abort(signal.reason); } catch (_) { controller.abort(); }
+            }
+            return;
+          }
+          signal.addEventListener("abort", function () {
+            try { controller.abort(signal.reason); } catch (_) { controller.abort(); }
+          }, { once: true });
+        })(signals[i]);
+      }
+      return controller.signal;
+    };
+  }
 })();
 "#;
 const NODE_VERSION: &str = "24.19.0";
