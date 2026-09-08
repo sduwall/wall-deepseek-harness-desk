@@ -759,11 +759,19 @@ fn dsh_supports_no_open(version: &str) -> bool {
 }
 
 fn dsh_supports_no_open_for_command(command: &DshCommand, app: &AppHandle) -> bool {
-    managed_dsh_version_paths(Some(app))
+    // For managed dsh the installed version is known; compare against the
+    // first release that ships `--no-open`.
+    if let Some((version, _)) = managed_dsh_version_paths(Some(app))
         .into_iter()
         .find(|(_, path)| dsh_executable(path) == command.program)
-        .map(|(version, _)| dsh_supports_no_open(&version))
-        .unwrap_or(true)
+    {
+        return dsh_supports_no_open(&version);
+    }
+    // For a user-provided dsh (DSH_BIN / system PATH) the version is not
+    // known. Default to false: passing `--no-open` to an older dsh makes it
+    // exit immediately with `unknown option '--no-open'`, which is worse than
+    // letting a newer dsh open the browser.
+    false
 }
 
 fn is_managed_harness_command(
