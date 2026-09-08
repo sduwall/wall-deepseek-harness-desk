@@ -463,7 +463,19 @@ fn is_executable(path: &Path) -> bool {
 
     #[cfg(not(unix))]
     {
-        true
+        // On Windows, only files with executable extensions can be launched
+        // directly. npm generates a shebang script without extension (e.g.
+        // `dsh`) alongside `dsh.cmd`; selecting the shebang script and passing
+        // it to `Command::new` fails with os error 193. Restrict to real
+        // executable extensions so `.cmd` is picked up and routed through
+        // `cmd.exe /C` in `spawn_dsh`.
+        const EXECUTABLE_EXTENSIONS: &[&str] = &["exe", "cmd", "bat", "com"];
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| {
+                EXECUTABLE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+            })
+            .unwrap_or(false)
     }
 }
 
