@@ -774,11 +774,36 @@ fn dsh_supports_no_open_for_command(command: &DshCommand, app: &AppHandle) -> bo
     {
         return dsh_supports_no_open(&version);
     }
-    // For a user-provided dsh (DSH_BIN / system PATH) the version is not
-    // known. Default to false: passing `--no-open` to an older dsh makes it
-    // exit immediately with `unknown option '--no-open'`, which is worse than
-    // letting a newer dsh open the browser.
-    false
+    // For a user-provided dsh (DSH_BIN / system PATH) probe its version so
+    // we still pass `--no-open` on a modern binary. Without this, dsh opens
+    // a browser at startup and the client iframe ends up competing with it
+    // for the same backend — both UIs keep their own localStorage / session,
+    // so messages entered in the client appear in the browser instead.
+    // Default to false only when the probe fails, to preserve the existing
+    // safety net for ancient dsh builds that crash on unknown options.
+    dsh_probe_version(&command.program)
+        .map(|version| dsh_supports_no_open(&version))
+        .unwrap_or(false)
+}
+
+/// Read the version of a non-managed `dsh` binary by running `dsh --version`
+/// once and parsing the trailing token. Returns `None` on any failure (bad
+/// exit, unparsable output) so the caller can keep the safe default.
+fn dsh_probe_version(program: &Path) -> Option<String> {
+    let mut probe = Command::new(program);
+    probe.arg("--version");
+    apply_no_window(&mut probe);
+    let output = probe.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let candidate = stdout.split_whitespace().last()?;
+    let stripped = candidate.trim_start_matches(['v', 'V']);
+    if !is_safe_package_version(stripped) {
+        return None;
+    }
+    Some(stripped.to_string())
 }
 
 fn is_managed_harness_command(
