@@ -2879,7 +2879,8 @@ fn set_launch_at_login(enabled: bool) -> Result<(), String> {
     {
         let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
         if enabled {
-            let status = Command::new("reg.exe")
+            let mut reg_cmd = Command::new("reg.exe");
+            reg_cmd
                 .args([
                     "ADD",
                     key,
@@ -2891,14 +2892,25 @@ fn set_launch_at_login(enabled: bool) -> Result<(), String> {
                 ])
                 .arg(executable)
                 .arg("/F")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            apply_no_window(&mut reg_cmd);
+            let status = reg_cmd
                 .status()
                 .map_err(|error| format!("设置登录启动失败：{error}"))?;
             if !status.success() {
                 return Err("设置登录启动失败。".to_string());
             }
         } else {
-            let status = Command::new("reg.exe")
+            let mut reg_cmd = Command::new("reg.exe");
+            reg_cmd
                 .args(["DELETE", key, "/V", "DeepSeekHarnessDesk", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            apply_no_window(&mut reg_cmd);
+            let status = reg_cmd
                 .status()
                 .map_err(|error| format!("关闭登录启动失败：{error}"))?;
             if !status.success() && status.code() != Some(1) {
@@ -3122,7 +3134,13 @@ fn create_main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<We
     let builder = WebviewWindowBuilder::from_config(app, config)?;
     #[cfg(target_os = "macos")]
     let builder = builder.with_webview_configuration(main_window_webview_configuration());
-    let builder = builder.initialization_script_for_all_frames(LEGACY_WEBKIT_POLYFILL);
+    let builder = builder
+        .initialization_script_for_all_frames(LEGACY_WEBKIT_POLYFILL)
+        // Harness 后端只跑在本机回环地址（http://127.0.0.1:{port}）。Windows 下的 WebView2
+        // 走系统代理（WinHTTP/IE 设置），即便“代理绕过列表”里写了 127.* ，Chromium 仍可能把
+        // 回环地址交给代理，导致 iframe 加载 127.0.0.1:{port} 报“连接被拒”。
+        // WebView 只承载本地内容、本就不需要代理，直接禁用其代理即可直连。
+        .additional_browser_args("--no-proxy-server");
     let window = builder.build()?;
     sync_window_background(&window);
     Ok(window)
