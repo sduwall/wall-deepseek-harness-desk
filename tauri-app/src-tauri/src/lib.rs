@@ -2429,8 +2429,13 @@ async fn start_harness_inner(
         format!("正在启动 dsh（pid {pid}）：{url}"),
     );
 
+    // 健康检查只探本机回环地址（http://127.0.0.1:{port}）。若用户环境配置了
+    // HTTP(S)_PROXY（例如指向某个本地代理），reqwest 默认会把这次请求也交给代理，
+    // 而代理通常无法转发回环地址，导致探活永远拿不到 200、Harness 被误判为启动失败。
+    // 显式禁用该客户端的代理，保证本地探活直连。
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(1200))
+        .no_proxy()
         .build()
         .map_err(|error| format!("创建健康检查客户端失败：{error}"))?;
     let deadline = Instant::now() + Duration::from_secs(30);

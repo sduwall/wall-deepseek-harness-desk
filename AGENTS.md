@@ -8,8 +8,9 @@
 
 ## 完成、验证与推送
 
-- 用户偏好：本项目每次改动完成并验证通过后，自动提交并推送到 GitHub，创建新的 patch 版本 tag 和正式 GitHub Release；推送完成后在回复中附上 commit、Release 和相关资产链接。
-- 正式发布必须使用认证签名和 Apple 公证后的包，不能把本地未公证 ZIP 当作正式发布包。
+- 用户偏好：**只提交代码，不打 tag、不发布 Release。** 每次改动完成并验证通过后，提交（commit）并推送到 GitHub 即可，推送后附上 commit 链接；不再创建 patch 版本 tag 与正式 GitHub Release。
+- **提交前必须让用户确认待提交文件列表**：先用 `git status` / `git diff --stat` 列出将纳入提交的文件，用户确认无误后再执行 `git commit`；默认排除 `.workbuddy/`、`target/`、本地构建产物与凭据类目录，避免误提交个人/缓存数据。
+- 正式发布（含 tag 与 Release）仅在用户明确要求时才执行，走下方「正式发布与公证」流程，且必须使用认证签名和 Apple 公证后的包，不能把本地未公证产物当作正式发布包。
 - 每次本地编译前，删除项目根目录旧的 `build-test-*`、`build-debug-*`、`build-ui-debug`；不要删除正式发布产物目录。
 
 ## 正式发布与公证
