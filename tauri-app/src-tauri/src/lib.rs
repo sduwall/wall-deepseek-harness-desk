@@ -178,6 +178,11 @@ struct HarnessState {
     notify_interaction: Arc<AtomicBool>,
     pending_attention: Arc<AtomicI64>,
     language: Arc<Mutex<String>>,
+    // Set the first time we auto-start the Harness backend from the Rust
+    // side of the app boot (see `auto_start_harness`). Frontend bootstrap
+    // also kicks off a start, so this guard makes the Rust attempt fire at
+    // most once per process even if setup re-runs.
+    auto_started_dsh: Arc<AtomicBool>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -816,14 +821,31 @@ fn is_managed_harness_command(
         && matches!(trailing_arguments, "" | "--no-open")
 }
 
-fn orphaned_managed_harness_process_ids(app: &AppHandle) -> Vec<u32> {
-    let executable_paths = managed_dsh_version_paths(Some(app))
+fn existing_dsh_web_process_ids(app: &AppHandle) -> Vec<u32> {
+    // Any dsh the user might have launched locally — managed installs,
+    // `~/.local/bin/dsh` wrapper, DSH_BIN, or PATH-resolved dsh — counts as
+    // a candidate. The command-line matcher below keys off the executable
+    // path, so including every candidate keeps the cleanup logic portable
+    // across terminal launches, `dsh web` from a shell, and stale managed
+    // processes.
+    let mut executable_paths: Vec<PathBuf> = dsh_candidates(Some(app))
         .into_iter()
-        .map(|(_, path)| dsh_executable(&path))
-        .collect::<Vec<_>>();
+        .filter(|candidate| is_executable(candidate))
+        .collect();
+    for (_, version_dir) in managed_dsh_version_paths(Some(app)) {
+        push_unique(&mut executable_paths, dsh_executable(&version_dir));
+    }
     if executable_paths.is_empty() {
         return Vec::new();
     }
+
+    // Don't reap the App itself, the Harness child we already manage, or
+    // anything we (the App) are the direct parent of — spawn_dsh uses
+    // process_group(0), so the dsh child's ppid equals std::process::id().
+    let current_pid = std::process::id();
+    let exclude: HashSet<u32> = std::iter::once(current_pid)
+        .chain(tracked_child_pid(app))
+        .collect();
 
     let Ok(output) = Command::new("/bin/ps")
         .args(["-axo", "pid=,ppid=,command="])
@@ -843,18 +865,60 @@ fn orphaned_managed_harness_process_ids(app: &AppHandle) -> Vec<u32> {
             let pid = pid_text.parse::<u32>().ok()?;
             let parent_pid = parent_pid_text.parse::<u32>().ok()?;
 
-            // A process still owned by the current App or a manually launched
-            // dsh is not an orphan. PPID 1 identifies leftovers from a
-            // previous App instance after macOS has re-parented them.
-            if parent_pid != 1 {
+            // Skip the App, our managed child, and anything we directly
+            // spawned. The remaining set is the "local dsh web server" we
+            // want to clear out before starting our own instance so the
+            // 3080–3099 range is free.
+            if exclude.contains(&pid) || exclude.contains(&parent_pid) {
                 return None;
             }
+
             executable_paths
                 .iter()
                 .any(|path| is_managed_harness_command(command, path, PORT_START, PORT_END))
                 .then_some(pid)
         })
         .collect()
+}
+
+fn tracked_child_pid(app: &AppHandle) -> Option<u32> {
+    let state = app.state::<HarnessState>();
+    state
+        .child
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|child| child.id()))
+}
+
+fn descendant_pids(root_pid: u32) -> Vec<u32> {
+    let Ok(output) = Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut fields = line.trim_start().split_whitespace();
+        let Some(pid) = fields.next().and_then(|p| p.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(ppid) = fields.next().and_then(|p| p.parse::<u32>().ok()) else {
+            continue;
+        };
+        children.entry(ppid).or_default().push(pid);
+    }
+    let mut result = Vec::new();
+    let mut frontier = vec![root_pid];
+    while let Some(pid) = frontier.pop() {
+        if let Some(kids) = children.get(&pid) {
+            for child in kids {
+                result.push(*child);
+                frontier.push(*child);
+            }
+        }
+    }
+    result
 }
 
 fn process_is_alive(pid: u32) -> bool {
@@ -865,14 +929,19 @@ fn process_is_alive(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
-fn terminate_orphaned_harness_process(pid: u32) {
-    let pid_text = pid.to_string();
-    let process_group = format!("-{pid}");
+fn terminate_dsh_web_process(pid: u32) {
+    // Walk the process tree instead of signalling the whole process group:
+    // user-launched dsh web servers share their parent shell's pgrp, and
+    // TERM to a negative pid would tear down the terminal session. Descendants
+    // fetched via ps only target the dsh subtree (and its node workers).
+    let descendants = descendant_pids(pid);
+    for descendant in &descendants {
+        let _ = Command::new("/bin/kill")
+            .args(["-TERM", &descendant.to_string()])
+            .status();
+    }
     let _ = Command::new("/bin/kill")
-        .args(["-TERM", &process_group])
-        .status();
-    let _ = Command::new("/bin/kill")
-        .args(["-TERM", &pid_text])
+        .args(["-TERM", &pid.to_string()])
         .status();
 
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -880,19 +949,21 @@ fn terminate_orphaned_harness_process(pid: u32) {
         std::thread::sleep(Duration::from_millis(100));
     }
     if process_is_alive(pid) {
+        for descendant in &descendants {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", &descendant.to_string()])
+                .status();
+        }
         let _ = Command::new("/bin/kill")
-            .args(["-KILL", &process_group])
-            .status();
-        let _ = Command::new("/bin/kill")
-            .args(["-KILL", &pid_text])
+            .args(["-KILL", &pid.to_string()])
             .status();
     }
 }
 
-fn reap_orphaned_managed_harnesses(app: &AppHandle) -> Vec<u32> {
-    let process_ids = orphaned_managed_harness_process_ids(app);
+fn reap_existing_dsh_web_processes(app: &AppHandle) -> Vec<u32> {
+    let process_ids = existing_dsh_web_process_ids(app);
     for pid in &process_ids {
-        terminate_orphaned_harness_process(*pid);
+        terminate_dsh_web_process(*pid);
     }
     process_ids
 }
@@ -2317,14 +2388,14 @@ async fn start_harness_inner(
     };
     link_dsh_to_path(app);
 
-    let reaped_processes = reap_orphaned_managed_harnesses(app);
+    let reaped_processes = reap_existing_dsh_web_processes(app);
     if !reaped_processes.is_empty() {
         emit_log(
             app,
             &state.logs,
             "desk",
             format!(
-                "已清理上次遗留的 Harness 进程：{}",
+                "已清理本机残留的 dsh Web 服务进程：{}",
                 reaped_processes
                     .iter()
                     .map(u32::to_string)
@@ -2851,6 +2922,97 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// Locate the .app bundle that contains the running executable so the
+/// LaunchAgent can relaunch it through `/usr/bin/open -a`, which honours
+/// the bundle's Info.plist (LSUIElement, activation policy, code signing).
+/// Returns `None` when the binary is not inside a bundle (e.g. `cargo run`).
+#[cfg(target_os = "macos")]
+fn macos_app_bundle(executable: &Path) -> Option<PathBuf> {
+    executable
+        .ancestors()
+        .find(|ancestor| {
+            ancestor
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        })
+        .map(PathBuf::from)
+}
+
+/// Pick the best program argument for the LaunchAgent: the enclosing .app
+/// bundle when available, otherwise the raw executable so dev builds still
+/// register a launcher.
+#[cfg(target_os = "macos")]
+fn macos_login_launcher(executable: &Path) -> Option<PathBuf> {
+    if let Some(bundle) = macos_app_bundle(executable) {
+        return Some(bundle);
+    }
+    if executable.exists() {
+        Some(executable.to_path_buf())
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launchctl_uid() -> Option<String> {
+    let output = Command::new("/usr/bin/id").arg("-u").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let uid = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if uid.is_empty() {
+        None
+    } else {
+        Some(format!("gui/{uid}"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launchctl_run(args: &[&str]) {
+    let _ = Command::new("/bin/launchctl")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Make the LaunchAgent take effect immediately so toggling the setting in
+/// the UI does not require logging out and back in. macOS 11+ uses the
+/// `gui/<uid>/<label>` domain with `bootout` + `bootstrap`; older releases
+/// still understand `unload` + `load`. We try the modern path first and
+/// silently fall back to keep dev machines on older SDKs working.
+#[cfg(target_os = "macos")]
+fn macos_launchctl_load(plist: &Path) {
+    let label = "com.deepseek.harnessdesk";
+    let plist_arg = plist.to_string_lossy().into_owned();
+    if let Some(domain) = macos_launchctl_uid() {
+        macos_launchctl_run(&["bootout", &format!("{domain}/{label}")]);
+        if Command::new("/bin/launchctl")
+            .args(["bootstrap", &domain, &plist_arg])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+        {
+            return;
+        }
+    }
+    macos_launchctl_run(&["unload", &plist_arg]);
+    macos_launchctl_run(&["load", &plist_arg]);
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launchctl_unload(plist: &Path) {
+    let label = "com.deepseek.harnessdesk";
+    let plist_arg = plist.to_string_lossy().into_owned();
+    if let Some(domain) = macos_launchctl_uid() {
+        macos_launchctl_run(&["bootout", &format!("{domain}/{label}")]);
+    }
+    macos_launchctl_run(&["unload", &plist_arg]);
+}
+
 #[tauri::command]
 fn set_launch_at_login(enabled: bool) -> Result<(), String> {
     let executable = env::current_exe().map_err(|error| format!("获取应用路径失败：{error}"))?;
@@ -2860,17 +3022,36 @@ fn set_launch_at_login(enabled: bool) -> Result<(), String> {
         let home = home_directory().ok_or("无法确定用户目录。")?;
         let agents = home.join("Library/LaunchAgents");
         let plist = agents.join("com.deepseek.harnessdesk.plist");
+
+        // Prefer launching the .app bundle via /usr/bin/open so launchd
+        // honours the LSUIElement / activation policy the bundle declares.
+        // Fall back to the raw Mach-O when the bundle can't be located (dev
+        // runs via `cargo run`), matching the previous behaviour.
+        let launcher = macos_login_launcher(&executable)
+            .ok_or("无法定位 macOS 应用包，登录启动暂不可用。")?;
+
+        let logs_dir = home.join("Library/Logs").join("DeepSeek Harness Desk");
+        let _ = fs::create_dir_all(&logs_dir);
+        let agent_log = logs_dir.join("launchagent.log");
+
         if enabled {
             fs::create_dir_all(&agents)
                 .map_err(|error| format!("创建登录启动目录失败：{error}"))?;
             let contents = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>com.deepseek.harnessdesk</string><key>ProgramArguments</key><array><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>\n",
-                xml_escape(&executable.to_string_lossy())
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>com.deepseek.harnessdesk</string><key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>{}</string><string>--args</string><string>--launch-at-login</string></array><key>RunAtLoad</key><true/><key>LimitLoadToSessionType</key><string>Aqua</string><key>AssociatedBundleIdentifiers</key><array><string>com.deepseek.harnessdesk</string></array><key>StandardOutPath</key><string>{}</string><key>StandardErrorPath</key><string>{}</string></dict></plist>\n",
+                xml_escape(&launcher.to_string_lossy()),
+                xml_escape(&agent_log.to_string_lossy()),
+                xml_escape(&agent_log.to_string_lossy()),
             );
             fs::write(&plist, contents)
                 .map_err(|error| format!("写入登录启动配置失败：{error}"))?;
-        } else if plist.exists() {
-            fs::remove_file(&plist).map_err(|error| format!("删除登录启动配置失败：{error}"))?;
+            macos_launchctl_load(&plist);
+        } else {
+            macos_launchctl_unload(&plist);
+            if plist.exists() {
+                fs::remove_file(&plist)
+                    .map_err(|error| format!("删除登录启动配置失败：{error}"))?;
+            }
         }
         return Ok(());
     }
@@ -3040,7 +3221,7 @@ fn set_dock_visibility(app: AppHandle, visible: bool) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn apply_macos_dock_icon(use_black_variant: bool) {
+fn apply_macos_dock_icon(_use_black_variant: bool) {
     use objc2::{AnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;
@@ -3048,11 +3229,11 @@ fn apply_macos_dock_icon(use_black_variant: bool) {
     let Some(marker) = MainThreadMarker::new() else {
         return;
     };
-    let bytes: &'static [u8] = if use_black_variant {
-        include_bytes!("../../../Assets/DeepSeekHarnessIcon-Black-Prepared-1024.png")
-    } else {
-        include_bytes!("../../../Assets/DeepSeekHarnessIcon-Prepared-1024.png")
-    };
+    // The legacy "blue / black" variant selector still exists in the settings
+    // UI for back-compat, but the brand icon was unified to the wall icon.
+    // Both variants resolve to the same asset until a second custom variant
+    // ships; switching between them is now a cosmetic no-op.
+    let bytes: &[u8] = include_bytes!("../../../Assets/wall-icon-1024.png");
     let data = NSData::with_bytes(bytes);
     let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
         return;
@@ -3410,6 +3591,30 @@ fn setup_tray<R: tauri::Runtime>(app: &mut tauri::App<R>, state: &HarnessState) 
     build_tray(app.handle(), &current_language(state))
 }
 
+/// Fire-and-forget boot-time launch of the Harness backend so the user lands
+/// on a running instance even when the frontend bootstrap races with the
+/// `setup` hook (e.g. when the app is launched at login before the webview
+/// finishes mounting). The lifecycle mutex in `start_harness_inner`
+/// serialises this with the front-end `startHarness` call, so duplicate
+/// attempts are no-ops rather than double-spawns. No-op when the bundled
+/// runtime has not been installed yet — the front-end install flow handles
+/// that case.
+fn auto_start_harness(app: AppHandle, state: HarnessState) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        if state.auto_started_dsh.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if snapshot(&state).running {
+            return;
+        }
+        if dsh_command(&app).is_none() {
+            return;
+        }
+        let _ = start_harness_inner(&app, &state).await;
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = HarnessState {
@@ -3432,6 +3637,7 @@ pub fn run() {
         notify_interaction: Arc::new(AtomicBool::new(true)),
         pending_attention: Arc::new(AtomicI64::new(0)),
         language: Arc::new(Mutex::new("zh".to_string())),
+        auto_started_dsh: Arc::new(AtomicBool::new(false)),
     };
 
     tauri::Builder::default()
@@ -3451,6 +3657,16 @@ pub fn run() {
                 setup_tray(app, &state)?;
             }
             spawn_task_watcher(app.handle().clone(), app.state::<HarnessState>().inner().clone());
+            // Rust-side safety net: when the app is launched at login (or
+            // any cold boot where the webview might lose the race to the
+            // front-end bootstrap), kick off Harness so the user lands on
+            // a running instance. `start_harness_inner` is idempotent under
+            // the lifecycle mutex, so the front-end bootstrap remains the
+            // primary path and this only fills in when it has not run yet.
+            auto_start_harness(
+                app.handle().clone(),
+                app.state::<HarnessState>().inner().clone(),
+            );
             Ok(())
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
