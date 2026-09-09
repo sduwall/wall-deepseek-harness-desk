@@ -83,7 +83,7 @@ const LEGACY_WEBKIT_POLYFILL: &str = r#"
 })();
 "#;
 const NODE_VERSION: &str = "24.19.0";
-const DSH_VERSION: &str = "0.1.0-rc.6";
+const DSH_VERSION: &str = "0.1.2-rc.1";
 const DSH_PACKAGE: &str = "@deepseek-ai/dsh";
 const RELEASES_URL: &str =
     "https://api.github.com/repos/misswell/deepseek-harness-desk/releases/latest";
@@ -326,8 +326,10 @@ fn write_webserver_port_patch(app: &AppHandle, port: u16) -> Option<PathBuf> {
 /// 透传成未知参数导致 web app 解析失败退出）。启动一次约几百毫秒，仅在
 /// 需要非默认端口时调用。
 fn dsh_supports_patch_for_command(command: &DshCommand) -> bool {
-    Command::new(&command.program)
-        .arg("--help")
+    let mut probe = Command::new(&command.program);
+    probe.arg("--help");
+    apply_no_window(&mut probe);
+    probe
         .output()
         .ok()
         .map(|output| String::from_utf8_lossy(&output.stdout).contains("--patch"))
@@ -902,7 +904,10 @@ fn process_path(program: &Path, app: &AppHandle) -> String {
     }
     paths.extend(managed_node_bin_directories(Some(app)));
     if let Some(path) = env::var_os("PATH") {
-        paths.extend(env::split_paths(&path));
+        let mut system_paths: Vec<PathBuf> = env::split_paths(&path).collect();
+        #[cfg(windows)]
+        system_paths.retain(|p| !p.to_string_lossy().contains(' '));
+        paths.extend(system_paths);
     }
     if let Some(home) = home_directory() {
         paths.extend([
@@ -954,6 +959,19 @@ fn dsh_web_arguments(
     arguments
 }
 
+/// Windows 下 GUI 进程（无控制台）拉起控制台程序（node/npm/taskkill/powershell
+/// 等）时，系统会给子进程分配一个可见的控制台窗口。统一加 CREATE_NO_WINDOW
+/// 让这些后台子进程静默运行，避免启动 Harness / 安装更新时弹出黑色终端。
+#[cfg(windows)]
+fn apply_no_window(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn apply_no_window(_command: &mut Command) {}
+
 fn spawn_dsh(
     command: &DshCommand,
     port: u16,
@@ -970,8 +988,13 @@ fn spawn_dsh(
             });
 
     let mut process = if is_windows_script {
-        let mut process = Command::new("cmd.exe");
-        process.arg("/D").arg("/S").arg("/C").arg(&command.program);
+        let dsh_root = command.program.parent().unwrap();
+        let bin_js = dsh_root.join("node_modules").join("@deepseek-ai").join("dsh").join("lib").join("bin.js");
+        let node_exe = dsh_root.join("node.exe");
+        let managed_node = managed_node_bin_directories(Some(app)).first().map(|dir| dir.join("node.exe"));
+        let node = if node_exe.exists() { node_exe } else { managed_node.unwrap_or_else(|| PathBuf::from("node")) };
+        let mut process = Command::new(&node);
+        process.arg(&bin_js);
         process
     } else {
         Command::new(&command.program)
@@ -993,6 +1016,8 @@ fn spawn_dsh(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    apply_no_window(&mut process);
 
     #[cfg(unix)]
     {
@@ -1183,8 +1208,10 @@ fn extract_node_archive(
             shell_literal(archive),
             shell_literal(extraction_directory),
         );
-        Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        let mut expand = Command::new("powershell.exe");
+        expand.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        apply_no_window(&mut expand);
+        expand
             .output()
             .map_err(|error| format!("解压 Node.js 失败：{error}"))?
     } else {
@@ -1293,6 +1320,7 @@ fn install_dsh_package(
     let mut command = if cfg!(target_os = "windows") {
         let mut command = Command::new("cmd.exe");
         command.args(["/D", "/S", "/C", &windows_command_line(&npm, &args)]);
+        apply_no_window(&mut command);
         command
     } else {
         let mut command = Command::new(&npm);
@@ -2055,7 +2083,12 @@ fn open_external_url(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let result = Command::new("open").arg(url).status();
     #[cfg(target_os = "windows")]
-    let result = Command::new("cmd").args(["/C", "start", "", url]).status();
+    let result = {
+        let mut open_cmd = Command::new("cmd");
+        open_cmd.args(["/C", "start", "", url]);
+        apply_no_window(&mut open_cmd);
+        open_cmd.status()
+    };
     #[cfg(target_os = "linux")]
     let result = Command::new("xdg-open").arg(url).status();
     result
@@ -2114,13 +2147,15 @@ fn spawn_output_reader<R>(
 {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
-        let mut line = String::new();
+        let mut line = Vec::new();
         loop {
             line.clear();
-            match reader.read_line(&mut line) {
+            match reader.read_until(b'\n', &mut line) {
                 Ok(0) => break,
                 Ok(_) => {
-                    let message = line.trim_end_matches(['\r', '\n']).to_string();
+                    let message = String::from_utf8_lossy(&line)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string();
                     if !message.is_empty() {
                         emit_log(&app, &logs, stream, message);
                     }
@@ -2224,9 +2259,10 @@ fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
             stopped_pid = Some(child.id());
             #[cfg(windows)]
             {
-                let _ = Command::new("taskkill")
-                    .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                    .status();
+                let mut kill = Command::new("taskkill");
+                kill.args(["/PID", &child.id().to_string(), "/T", "/F"]);
+                apply_no_window(&mut kill);
+                let _ = kill.status();
             }
             #[cfg(unix)]
             {

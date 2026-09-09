@@ -19,3 +19,5 @@ build-release/
 *.xcresult
 .swiftpm/
 .build/
+
+.workbuddy/
