@@ -82,6 +82,174 @@ const LEGACY_WEBKIT_POLYFILL: &str = r#"
   }
 })();
 "#;
+/// wall 品牌图标（128px PNG 的 base64），编译进二进制，供注入脚本内嵌使用。
+const WALL_LOGO_B64: &str = include_str!("../brand/wall-logo-128.b64");
+
+/// 把 Harness 侧边栏的 DeepSeek 标识替换为 wall 品牌标识（图标 + 文字）。
+///
+/// dsh 的 web 前端是 npm 包里的打包产物，升级/重装会被覆盖，所以不在磁盘上改它，
+/// 而是在 App 侧注入脚本、运行时替换 DOM 节点：不碰 dsh 的任何文件，也不影响升级。
+///
+/// 定位依据是 wordmark 里两个裁剪路径的 id（鲸鱼 `...-whale-clip`、徽标 `...-badge-clip`），
+/// 比 DOM 层级稳定；即使 dsh 改了这些 id，最坏情况只是标识回退成原样，页面功能不受影响。
+///
+/// 排版常量取自 wordmark SVG（viewBox `0 0 182 24`）的实测几何：字母区左边缘 26.96、
+/// 徽标字母 HARNESS 的 path 包围盒高约 7.2、徽标 rect 的 x 为 129.348。
+/// wall 文字不再去拟合原 deepseek 字母，而是直接按 HARNESS 的实际高度做等比例缩放，
+/// 因此换字体、换平台也不会跑版。
+const HARNESS_BRAND_SCRIPT: &str = r#"
+(function () {
+  try {
+    var NS = "http://www.w3.org/2000/svg";
+    var WALL = "data:image/png;base64,__WALL_LOGO_B64__";
+    var LABEL = "wall";
+    var WHALE_SEL = 'g[clip-path="url(#dsh-wordmark-whale-clip)"]';
+    var BADGE_SEL = 'g[clip-path="url(#dsh-wordmark-badge-clip)"]';
+    var TEXT_X = 26.96;     // 原 "deepseek" 字母区左边缘
+    var GLYPH_GAP = 7.83;   // 字母末尾到徽标的间距
+    var BADGE_X = 129.348;  // 徽标 rect 的 x
+    var BADGE_H = 14;       // 徽标 rect 高度（兜底）
+    var BADGE_CY = 12.5;    // 徽标 rect 垂直中心（兜底）
+
+    function swapIcon(g) {
+      if (g.getAttribute("data-wall-brand") === "1") return;
+      g.setAttribute("data-wall-brand", "1");
+      var kids = Array.prototype.slice.call(g.children);
+      for (var i = 0; i < kids.length; i++) { kids[i].style.display = "none"; }
+      var img = document.createElementNS(NS, "image");
+      img.setAttribute("href", WALL);
+      img.setAttribute("x", "0.1416");
+      img.setAttribute("y", "3.52185");
+      img.setAttribute("width", "23.16");
+      img.setAttribute("height", "17.0435");
+      img.setAttribute("preserveAspectRatio", "xMidYMid meet");
+      // 万一被页面 CSP 拦下（罕见），恢复原来的鲸鱼：宁可不换，也不要留空白
+      img.addEventListener("error", function () {
+        for (var j = 0; j < kids.length; j++) { kids[j].style.display = ""; }
+        if (img.parentNode) { img.parentNode.removeChild(img); }
+        g.removeAttribute("data-wall-brand");
+      });
+      g.appendChild(img);
+    }
+
+    // 量出 wall 文字在给定字号下的包围盒
+    function measureTextBBox(svg, size, weight) {
+      var probe = document.createElementNS(NS, "text");
+      probe.setAttribute("x", "-9999");
+      probe.setAttribute("y", "-9999");
+      probe.setAttribute("font-size", String(size));
+      probe.setAttribute("font-weight", String(weight));
+      probe.setAttribute("fill", "currentColor");
+      probe.textContent = LABEL;
+      svg.appendChild(probe);
+      var bb = { width: 0, height: 0 };
+      try { bb = probe.getBBox(); } catch (_) {}
+      if (probe.parentNode) { probe.parentNode.removeChild(probe); }
+      return bb;
+    }
+
+    // 以 HARNESS 徽标字母的实际 path 包围盒作为目标大小
+    function getHarnessMetrics(svg) {
+      var badge = svg.querySelector(BADGE_SEL);
+      if (!badge) return null;
+      try {
+        var bb = badge.getBBox();
+        if (bb.height > 1) {
+          return { height: bb.height, cy: bb.y + bb.height / 2 };
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    function patchSvg(svg) {
+      var whale = svg.querySelector(WHALE_SEL);
+      if (!whale) return;                                   // 不是目标 wordmark
+      if (svg.querySelector("text[data-wall-label]")) return; // 已替换过
+      swapIcon(whale);
+
+      // 隐藏 "deepseek" 字母（svg 直接子级的 path；徽标字母在 g 内不受影响）
+      var kids = Array.prototype.slice.call(svg.children);
+      for (var i = 0; i < kids.length; i++) {
+        if (String(kids[i].tagName).toLowerCase() === "path") {
+          kids[i].style.display = "none";
+        }
+      }
+
+      var metrics = getHarnessMetrics(svg);
+      var targetH = metrics ? metrics.height : BADGE_H;
+      var targetCy = metrics ? metrics.cy : BADGE_CY;
+
+      var weight = "600";
+      var probeSize = 20;
+      var probeBB = measureTextBBox(svg, probeSize, weight);
+      var size = probeSize;
+      if (probeBB.height > 0.5) {
+        size = probeSize * targetH / probeBB.height;
+      }
+      if (!(size > 6 && size < 60)) { size = 20; }
+
+      var t = document.createElementNS(NS, "text");
+      t.setAttribute("data-wall-label", "1");
+      t.setAttribute("x", String(TEXT_X));
+      t.setAttribute("y", String(targetCy));
+      t.setAttribute("dominant-baseline", "middle");
+      t.setAttribute("font-size", String(size));
+      t.setAttribute("font-weight", weight);
+      t.setAttribute("fill", "currentColor");
+      t.textContent = LABEL;
+      svg.appendChild(t);
+
+      // 徽标左移，贴着新文字排，避免中间留一大段空白
+      try {
+        var bb = t.getBBox();
+        var dx = (TEXT_X + bb.width + GLYPH_GAP) - BADGE_X;
+        if (isFinite(dx) && Math.abs(dx) > 0.5) {
+          for (var m = 0; m < kids.length; m++) {
+            var el = kids[m];
+            if (el === whale || el === t) continue;
+            var tag = String(el.tagName).toLowerCase();
+            if (tag === "rect" || tag === "g") {
+              el.setAttribute("transform", "translate(" + dx.toFixed(2) + " 0)");
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    function patch() {
+      var groups = document.querySelectorAll(WHALE_SEL);
+      for (var i = 0; i < groups.length; i++) {
+        var svg = groups[i].ownerSVGElement || groups[i].parentNode;
+        if (svg) { patchSvg(svg); }
+      }
+    }
+
+    var scheduled = false;
+    function schedule() {
+      if (scheduled) return;
+      scheduled = true;
+      setTimeout(function () { scheduled = false; patch(); }, 100);
+    }
+    function start() {
+      patch();
+      new MutationObserver(schedule).observe(document.documentElement, {
+        childList: true,
+        subtree: true
+      });
+    }
+    if (document.documentElement) {
+      start();
+    } else {
+      document.addEventListener("readystatechange", function onReady() {
+        if (!document.documentElement) return;
+        document.removeEventListener("readystatechange", onReady);
+        start();
+      });
+    }
+  } catch (_) {}
+})();
+"#;
+
 const NODE_VERSION: &str = "24.19.0";
 const DSH_VERSION: &str = "0.1.2-rc.1";
 const DSH_PACKAGE: &str = "@deepseek-ai/dsh";
@@ -3340,8 +3508,11 @@ fn create_main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<We
     let builder = WebviewWindowBuilder::from_config(app, config)?;
     #[cfg(target_os = "macos")]
     let builder = builder.with_webview_configuration(main_window_webview_configuration());
+    // 品牌图标在 Harness 页面里替换：把内嵌的 wall 图标 data URI 填进脚本模板。
+    let brand_script = HARNESS_BRAND_SCRIPT.replace("__WALL_LOGO_B64__", WALL_LOGO_B64.trim());
     let builder = builder
         .initialization_script_for_all_frames(LEGACY_WEBKIT_POLYFILL)
+        .initialization_script_for_all_frames(brand_script)
         // Harness 后端只跑在本机回环地址（http://127.0.0.1:{port}）。Windows 下的 WebView2
         // 走系统代理（WinHTTP/IE 设置），即便“代理绕过列表”里写了 127.* ，Chromium 仍可能把
         // 回环地址交给代理，导致 iframe 加载 127.0.0.1:{port} 报“连接被拒”。
@@ -3555,9 +3726,16 @@ fn build_tray<R: tauri::Runtime>(app: &AppHandle<R>, lang: &str) -> tauri::Resul
         ])
         .build()?;
 
-    let icon = tauri::image::Image::from_bytes(include_bytes!(
-        "../../../Assets/statusbar_whale@2x.png"
-    ))?;
+    // macOS renders the tray icon as a template (monochrome silhouette), which
+    // needs a transparent single-color glyph — use the extracted white "wall"
+    // wordmark. Windows and Linux show the tray icon as-is, so use the full
+    // color wall icon.
+    let icon_bytes: &[u8] = if cfg!(target_os = "macos") {
+        include_bytes!("../../../Assets/statusbar_wall_mono@2x.png")
+    } else {
+        include_bytes!("../../../Assets/statusbar_wall@2x.png")
+    };
+    let icon = tauri::image::Image::from_bytes(icon_bytes)?;
 
     TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
