@@ -408,7 +408,10 @@ function renderAppUpdate() {
     return;
   }
   elements.appCurrentVersion.textContent = update.current_version || "—";
-  elements.appLatestVersion.textContent = update.latest_version || t("common.notChecked");
+  const configured = update.configured !== false;
+  elements.appLatestVersion.textContent = configured
+    ? (update.latest_version || t("common.notChecked"))
+    : "—";
   elements.appUpdateStatus.textContent = update.status || t("common.notChecked");
   elements.aboutVersion.textContent = t("about.versionLabel", { version: update.current_version || "—" });
   const available = update.available === true;
@@ -416,6 +419,7 @@ function renderAppUpdate() {
   const dismissedVersion = localStorage.getItem("dismissedAppUpdateVersion");
   const showBanner = shouldShowAppUpdateBanner(update, ignoredVersion, dismissedVersion);
   elements.installAppUpdateButton.classList.toggle("hidden", !available);
+  elements.openReleasesPageButton.classList.toggle("hidden", !configured);
   elements.openReleasePageButton.classList.toggle("hidden", !update.release_url);
   elements.appUpdateBanner.classList.toggle("hidden", !showBanner);
   if (showBanner) {

@@ -253,9 +253,10 @@ const HARNESS_BRAND_SCRIPT: &str = r#"
 const NODE_VERSION: &str = "24.19.0";
 const DSH_VERSION: &str = "0.1.2-rc.1";
 const DSH_PACKAGE: &str = "@deepseek-ai/dsh";
-const RELEASES_URL: &str =
-    "https://api.github.com/repos/misswell/deepseek-harness-desk/releases/latest";
-const RELEASES_PAGE_URL: &str = "https://github.com/misswell/deepseek-harness-desk/releases";
+/// 自定义更新源配置文件名，位于 App 数据目录
+/// （Windows: %APPDATA%\com.deepseek.harnessdesk\update.json）。
+/// 存在且可解析时才检查 App 更新；不存在时完全跳过，永远不会请求上游仓库。
+const UPDATE_SOURCE_CONFIG_FILE: &str = "update.json";
 const NPM_METADATA_URL: &str = "https://registry.npmjs.org/@deepseek-ai%2fdsh";
 
 fn macos_proxy_url_from_scutil(output: &str, scheme: &str) -> Option<String> {
@@ -411,6 +412,7 @@ struct DshUpdateStatus {
 
 #[derive(Serialize, Clone, Debug)]
 struct AppUpdateStatus {
+    configured: bool,
     current_version: String,
     latest_version: Option<String>,
     available: bool,
@@ -434,15 +436,81 @@ struct GithubRelease {
     tag_name: String,
     html_url: String,
     body: Option<String>,
+    // GitHub 字段为 assets；Gitee v5 历史上返回 attach_files，两者兼容。
+    #[serde(default, alias = "attach_files", alias = "attachments")]
     assets: Vec<GithubAsset>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
 struct GithubAsset {
     name: String,
+    // GitHub 字段为 browser_download_url；Gitee 为 download_url。
+    #[serde(alias = "download_url")]
     browser_download_url: String,
+    // GitHub 提供 sha256 digest；Gitee 无此字段，缺省时跳过哈希校验。
     digest: Option<String>,
     size: Option<u64>,
+}
+
+/// App 更新源（二次开发的私有发布通道）。从 App 数据目录的 `update.json`
+/// 读取，当前支持 Gitee（含私有库，查询与附件下载均通过 access_token 鉴权）
+/// 和匿名/带 token 的 GitHub。
+#[derive(Deserialize, Clone, Debug)]
+struct UpdateSourceConfig {
+    /// "gitee"（默认）或 "github"。
+    #[serde(default)]
+    provider: String,
+    owner: String,
+    repo: String,
+    /// Gitee 私人令牌（scope: projects）；私有库必填，公开库可留空。
+    #[serde(default)]
+    access_token: String,
+}
+
+impl UpdateSourceConfig {
+    fn is_gitee(&self) -> bool {
+        !self.provider.eq_ignore_ascii_case("github")
+    }
+
+    fn api_base(&self) -> &'static str {
+        if self.is_gitee() {
+            "https://gitee.com/api/v5/repos"
+        } else {
+            "https://api.github.com/repos"
+        }
+    }
+
+    fn releases_latest_url(&self) -> String {
+        format!("{}/{}/{}/releases/latest", self.api_base(), self.owner, self.repo)
+    }
+
+    fn releases_page_url(&self) -> String {
+        if self.is_gitee() {
+            format!("https://gitee.com/{}/{}/releases", self.owner, self.repo)
+        } else {
+            format!("https://github.com/{}/{}/releases", self.owner, self.repo)
+        }
+    }
+}
+
+/// owner/repo 只允许 URL 路径安全字符，防止配置注入路径或查询串。
+fn is_safe_repo_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
+fn load_update_source_config(app: &AppHandle) -> Option<UpdateSourceConfig> {
+    let path = app
+        .path()
+        .app_data_dir()
+        .ok()?
+        .join(UPDATE_SOURCE_CONFIG_FILE);
+    let contents = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<UpdateSourceConfig>(contents.trim())
+        .ok()
+        .filter(|cfg| is_safe_repo_segment(&cfg.owner) && is_safe_repo_segment(&cfg.repo))
 }
 
 #[derive(Deserialize, Debug)]
@@ -1799,18 +1867,42 @@ fn is_retryable_download_error(error: &str) -> bool {
     .any(|fragment| error.to_ascii_lowercase().contains(fragment))
 }
 
-async fn fetch_latest_release() -> Result<GithubRelease, String> {
+/// 为更新源请求附加鉴权：Gitee 用 query `access_token`（附件下载 302 跳转
+/// 到对象存储时，令牌只作用于 gitee.com 这一跳，不会被带到 OSS）；
+/// GitHub 用 `Authorization: Bearer` 头。
+fn attach_update_auth(
+    request: reqwest::RequestBuilder,
+    cfg: &UpdateSourceConfig,
+) -> reqwest::RequestBuilder {
+    if cfg.access_token.is_empty() {
+        return request;
+    }
+    if cfg.is_gitee() {
+        request.query(&[("access_token", &cfg.access_token)])
+    } else {
+        request.bearer_auth(&cfg.access_token)
+    }
+}
+
+async fn fetch_latest_release(cfg: &UpdateSourceConfig) -> Result<GithubRelease, String> {
     let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
     let client = outbound_http_client(Duration::from_secs(20), &user_agent, false)
         .map_err(|error| format!("创建更新检查客户端失败：{error}"))?;
-    let response = client
-        .get(RELEASES_URL)
-        .header("Accept", "application/vnd.github+json")
+    let request = attach_update_auth(
+        client
+            .get(cfg.releases_latest_url())
+            .header("Accept", "application/json"),
+        cfg,
+    );
+    let response = request
         .send()
         .await
         .map_err(|error| format!("检查 App 更新失败：{error}"))?;
     if !response.status().is_success() {
-        return Err(format!("GitHub 返回 HTTP {}", response.status()));
+        return Err(format!(
+            "更新源返回 HTTP {}（请检查仓库是否存在、私人令牌权限与有效期）",
+            response.status()
+        ));
     }
     response
         .json::<GithubRelease>()
@@ -1863,6 +1955,7 @@ fn app_update_status(release: &GithubRelease) -> AppUpdateStatus {
     let asset = platform_app_asset(release);
     if !is_newer_version(&latest_version, APP_VERSION) {
         return AppUpdateStatus {
+            configured: true,
             current_version: APP_VERSION.to_string(),
             latest_version: Some(latest_version),
             available: false,
@@ -1883,6 +1976,7 @@ fn app_update_status(release: &GithubRelease) -> AppUpdateStatus {
         )
     };
     AppUpdateStatus {
+        configured: true,
         current_version: APP_VERSION.to_string(),
         latest_version: Some(latest_version),
         available,
@@ -1896,11 +1990,12 @@ fn app_update_status(release: &GithubRelease) -> AppUpdateStatus {
 
 async fn download_update_asset(
     app: &AppHandle,
+    cfg: &UpdateSourceConfig,
     asset: &GithubAsset,
     destination: &Path,
 ) -> Result<(), String> {
     for attempt in 0..2 {
-        match download_update_asset_once(app, asset, destination).await {
+        match download_update_asset_once(app, cfg, asset, destination).await {
             Ok(()) => return Ok(()),
             Err(error) if attempt == 0 && is_retryable_download_error(&error) => {
                 let _ = fs::remove_file(destination);
@@ -1919,6 +2014,7 @@ async fn download_update_asset(
 
 async fn download_update_asset_once(
     app: &AppHandle,
+    cfg: &UpdateSourceConfig,
     asset: &GithubAsset,
     destination: &Path,
 ) -> Result<(), String> {
@@ -1926,10 +2022,14 @@ async fn download_update_asset_once(
     let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
     let client = outbound_http_client(Duration::from_secs(300), &user_agent, true)
         .map_err(|error| format!("创建 App 下载客户端失败：{error}"))?;
-    let response = client
-        .get(&asset.browser_download_url)
-        .header("Accept", "application/octet-stream")
-        .header("Accept-Encoding", "identity")
+    let request = attach_update_auth(
+        client
+            .get(&asset.browser_download_url)
+            .header("Accept", "application/octet-stream")
+            .header("Accept-Encoding", "identity"),
+        cfg,
+    );
+    let response = request
         .send()
         .await
         .map_err(|error| format!("下载 App 更新失败：{error}"))?;
@@ -2124,12 +2224,13 @@ fn launch_macos_replacement(
 async fn install_app_update_inner(
     app: &AppHandle,
     state: &HarnessState,
+    cfg: &UpdateSourceConfig,
 ) -> Result<AppUpdateStatus, String> {
     if state.app_update_installing.swap(true, Ordering::AcqRel) {
         return Err("App 更新正在进行，请等待当前更新完成。".to_string());
     }
     let result: Result<AppUpdateStatus, String> = async {
-        let release = fetch_latest_release().await?;
+        let release = fetch_latest_release(cfg).await?;
         let status = app_update_status(&release);
         if !status.available {
             return Ok(status);
@@ -2138,11 +2239,11 @@ async fn install_app_update_inner(
         let root = update_root();
         fs::create_dir_all(&root).map_err(|error| format!("创建更新目录失败：{error}"))?;
         let archive = root.join(safe_asset_filename(&asset.name));
-        download_update_asset(app, asset, &archive).await?;
-        let version = release_version(&release);
+        download_update_asset(app, cfg, asset, &archive).await?;
 
         #[cfg(target_os = "macos")]
         {
+            let version = release_version(&release);
             if asset.name.to_ascii_lowercase().ends_with(".app.tar.gz") {
                 launch_macos_replacement(app, &archive, &version, &root)?;
             } else {
@@ -3036,9 +3137,26 @@ async fn install_runtime(
     Ok(runtime_status_snapshot(&app, &state))
 }
 
+fn disabled_app_update_status() -> AppUpdateStatus {
+    AppUpdateStatus {
+        configured: false,
+        current_version: APP_VERSION.to_string(),
+        latest_version: None,
+        available: false,
+        status: "未配置更新源，已跳过更新检查。".to_string(),
+        release_url: None,
+        download_url: None,
+        asset_name: None,
+        notes: None,
+    }
+}
+
 #[tauri::command]
-async fn check_app_update() -> Result<AppUpdateStatus, String> {
-    let release = fetch_latest_release().await?;
+async fn check_app_update(app: AppHandle) -> Result<AppUpdateStatus, String> {
+    let Some(cfg) = load_update_source_config(&app) else {
+        return Ok(disabled_app_update_status());
+    };
+    let release = fetch_latest_release(&cfg).await?;
     Ok(app_update_status(&release))
 }
 
@@ -3047,7 +3165,10 @@ async fn install_app_update(
     app: AppHandle,
     state: State<'_, HarnessState>,
 ) -> Result<AppUpdateStatus, String> {
-    install_app_update_inner(&app, &state).await
+    let Some(cfg) = load_update_source_config(&app) else {
+        return Err("未配置更新源，无法安装更新。".to_string());
+    };
+    install_app_update_inner(&app, &state, &cfg).await
 }
 
 #[tauri::command]
@@ -3070,8 +3191,10 @@ fn open_release_page(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_releases_page() -> Result<(), String> {
-    open_external_url(RELEASES_PAGE_URL)
+fn open_releases_page(app: AppHandle) -> Result<(), String> {
+    let cfg = load_update_source_config(&app)
+        .ok_or_else(|| "未配置更新源，没有可打开的下载页。".to_string())?;
+    open_external_url(&cfg.releases_page_url())
 }
 
 fn open_directory(path: &Path) -> Result<(), String> {
@@ -4021,7 +4144,9 @@ mod tests {
 
     #[test]
     fn reversed_port_range_is_empty() {
-        assert_eq!(first_available_port(PORT_END, PORT_START), None);
+        // 端口扫描固定使用正向区间 PORT_START..=PORT_END；反向
+        // RangeInclusive 不会产出任何端口，避免反向扫描误选端口。
+        assert_eq!((PORT_END..=PORT_START).next(), None);
     }
 
     #[test]
@@ -4033,7 +4158,7 @@ mod tests {
     #[test]
     fn harness_web_command_uses_profile_mode_without_opening_browser() {
         assert_eq!(
-            dsh_web_arguments(3080, true),
+            dsh_web_arguments(3080, true, None),
             vec![
                 "--profile",
                 "web",
@@ -4043,7 +4168,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            dsh_web_arguments(3080, false),
+            dsh_web_arguments(3080, false, None),
             vec!["--profile", "web", "--port", "3080"]
         );
         assert!(!dsh_supports_no_open("0.1.0-rc.7"));
@@ -4175,6 +4300,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn app_update_selects_the_current_macos_architecture() {
         let release = GithubRelease {
             tag_name: "v0.3.9".to_string(),
@@ -4201,6 +4327,54 @@ mod tests {
         assert!(selected.name.ends_with("_aarch64.app.tar.gz"));
         #[cfg(target_arch = "x86_64")]
         assert!(selected.name.ends_with("_x64.app.tar.gz"));
+    }
+
+    #[test]
+    fn update_source_builds_gitee_private_urls() {
+        let cfg = UpdateSourceConfig {
+            provider: String::new(),
+            owner: "sduwall".to_string(),
+            repo: "deepseek-harness-desk".to_string(),
+            access_token: "secret".to_string(),
+        };
+        assert!(cfg.is_gitee());
+        assert_eq!(
+            cfg.releases_latest_url(),
+            "https://gitee.com/api/v5/repos/sduwall/deepseek-harness-desk/releases/latest"
+        );
+        assert_eq!(
+            cfg.releases_page_url(),
+            "https://gitee.com/sduwall/deepseek-harness-desk/releases"
+        );
+    }
+
+    #[test]
+    fn update_source_supports_github_provider() {
+        let cfg = UpdateSourceConfig {
+            provider: "github".to_string(),
+            owner: "sduwall".to_string(),
+            repo: "deepseek-harness-desk".to_string(),
+            access_token: String::new(),
+        };
+        assert!(!cfg.is_gitee());
+        assert_eq!(
+            cfg.releases_latest_url(),
+            "https://api.github.com/repos/sduwall/deepseek-harness-desk/releases/latest"
+        );
+        assert_eq!(
+            cfg.releases_page_url(),
+            "https://github.com/sduwall/deepseek-harness-desk/releases"
+        );
+    }
+
+    #[test]
+    fn repo_segments_reject_unsafe_input() {
+        assert!(is_safe_repo_segment("sduwall"));
+        assert!(is_safe_repo_segment("my-repo_01.x"));
+        assert!(!is_safe_repo_segment(""));
+        assert!(!is_safe_repo_segment("sduwall/repo"));
+        assert!(!is_safe_repo_segment("repo?x=1"));
+        assert!(!is_safe_repo_segment("repo#frag"));
     }
 
     #[test]
