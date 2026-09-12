@@ -5,7 +5,10 @@
   "identifier": "com.deepseek.harnessdesk",
   "mainBinaryName": "deepseek-harness-desk",
   "build": {
-    "frontendDist": "../src"
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build:ui",
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../dist"
   },
   "app": {
     "withGlobalTauri": true,

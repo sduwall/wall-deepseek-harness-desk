@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const html = readFileSync(join(root, "src", "index.html"), "utf8");
-const styles = readFileSync(join(root, "src", "styles.css"), "utf8");
-const main = readFileSync(join(root, "src", "main.js"), "utf8");
+const styles = readFileSync(join(root, "public", "styles.css"), "utf8");
+const main = readFileSync(join(root, "src", "main.tsx"), "utf8");
 
 const preflightThemeScript = html.indexOf('localStorage.getItem("windowTheme")');
 const stylesheet = html.indexOf('<link rel="stylesheet" href="/styles.css" />');

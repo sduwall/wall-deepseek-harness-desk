@@ -7,7 +7,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const config = JSON.parse(
   readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8"),
 );
-const rustSource = readFileSync(join(root, "src-tauri", "src", "lib.rs"), "utf8");
+const rustSource = readFileSync(join(root, "src-tauri", "src", "window.rs"), "utf8");
 
 const mainWindow = config.app.windows.find((window) => window.label === "main");
 assert.equal(mainWindow?.create, false, "the main window must be created through Rust");
@@ -18,7 +18,7 @@ assert.match(
 );
 assert.match(
   rustSource,
-  /DeepSeek Harness Desk/,
+  /Wall Harness Desk/,
   "the WebKit process display name must match the app name",
 );
 assert.match(

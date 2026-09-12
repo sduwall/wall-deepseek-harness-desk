@@ -8,6 +8,9 @@
   },
   "scripts": {
     "clean:packages": "node ../scripts/clean_test_packages.mjs",
+    "dev": "vite",
+    "build:ui": "vite build",
+    "typecheck": "tsc --noEmit",
     "build": "npm run clean:packages && tauri build",
     "build:debug": "npm run clean:packages && tauri build --debug",
     "test:zoom": "node tests/zoom.test.js",
@@ -15,10 +18,22 @@
     "test:macos-process-label": "node tests/macos-process-label.test.mjs",
     "test:notification-prefs": "node tests/notification-prefs.test.mjs",
     "test:update-banner": "node tests/update-banner.test.mjs",
+    "test:window-theme": "node tests/window-theme.test.mjs",
+    "test:window-reopen-loading": "node tests/window-reopen-loading.test.mjs",
     "pretauri": "node ../scripts/clean_test_packages.mjs",
     "tauri": "tauri"
   },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
   "devDependencies": {
-    "@tauri-apps/cli": "^2"
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
   }
 }

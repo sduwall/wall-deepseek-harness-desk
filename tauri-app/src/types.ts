@@ -1,0 +1,76 @@
+// Shared types for the Tauri command payloads and the React store. Fields are
+// intentionally permissive (most optional) to avoid friction with the loosely
+// structured JSON the Rust side returns.
+
+export type Lang = "zh" | "en";
+
+export interface HarnessStatus {
+  running: boolean;
+  url?: string;
+  pid?: number;
+  port?: number;
+  dsh_path?: string;
+  error?: string;
+  last_event_at?: number;
+}
+
+export interface RuntimeStatus {
+  available?: boolean;
+  installing?: boolean;
+  version?: string;
+  runtime_root?: string;
+  path?: string;
+  message?: string;
+  logs_directory?: string;
+}
+
+export interface AppUpdateStatus {
+  available?: boolean;
+  current_version?: string;
+  latest_version?: string;
+  status?: string;
+  configured?: boolean;
+  release_url?: string;
+}
+
+export interface DshUpdateStatus {
+  available?: boolean;
+  current_version?: string;
+  latest_version?: string;
+  status?: string;
+}
+
+export interface HarnessLog {
+  stream?: string;
+  message?: string;
+}
+
+export interface UpdateProgress {
+  done?: boolean;
+  message?: string;
+  fraction?: number;
+  error?: string;
+}
+
+export interface NotificationPrefs {
+  enabled: boolean;
+  taskCompleted: boolean;
+  interaction: boolean;
+}
+
+export type Phase = "idle" | "starting" | "running" | "error";
+export type BusyOperation = "start" | "stop" | "dsh-update" | "runtime-install" | null;
+export type UpdateKind = "app" | "dsh" | null;
+
+export interface ProgressView {
+  title: string;
+  message: string;
+  fraction: number;
+  done: boolean;
+  error: string | null;
+}
+
+export interface ToastView {
+  message: string;
+  error: boolean;
+}

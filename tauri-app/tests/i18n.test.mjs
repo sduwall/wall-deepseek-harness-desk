@@ -1,13 +1,33 @@
-// Verifies i18n consistency: every key referenced from main.js and index.html
-// exists in both the zh and en dictionaries, and both dictionaries match.
-import { readFileSync } from "node:fs";
+// Verifies i18n consistency: every key referenced from the React component
+// sources and index.html exists in both the zh and en dictionaries, and both
+// dictionaries match.
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const i18nSource = readFileSync(resolve(root, "src/i18n.js"), "utf8");
-const mainSource = readFileSync(resolve(root, "src/main.js"), "utf8");
 const htmlSource = readFileSync(resolve(root, "src/index.html"), "utf8");
+
+// i18n keys now live in the React component sources (.ts/.tsx) — the old
+// vanilla `main.js` entry is gone. Walk `src/` and collect every `t("key")`.
+function collectComponentKeys() {
+  const keys = new Set();
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const full = resolve(dir, name);
+      if (statSync(full).isDirectory()) {
+        if (name !== "node_modules") walk(full);
+      } else if (/\.tsx?$/.test(name)) {
+        for (const m of readFileSync(full, "utf8").matchAll(/\bt\(\s*"([^"]+)"/g)) {
+          keys.add(m[1]);
+        }
+      }
+    }
+  };
+  walk(resolve(root, "src"));
+  return keys;
+}
 
 // Extract the zh/en message objects without executing DOM-dependent code.
 function extractMessages() {
@@ -31,8 +51,7 @@ function extractMessages() {
 
 const { zh, en } = extractMessages();
 
-const usedInJs = new Set();
-for (const m of mainSource.matchAll(/\bt\(\s*"([^"]+)"/g)) usedInJs.add(m[1]);
+const usedInJs = collectComponentKeys();
 
 const usedInHtml = new Set();
 for (const attr of ["data-i18n", "data-i18n-title", "data-i18n-aria-label"]) {
