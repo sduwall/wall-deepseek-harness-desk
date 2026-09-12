@@ -448,6 +448,12 @@ function renderStatus() {
   } else if (state.phase !== "starting" || !state.runtime?.installing) {
     elements.startupMessage.textContent = copy.message;
   }
+  // 端口已选定（含健康检查等待期间）时，在启动消息中直接显示当前端口。
+  if (!updatingDsh && state.phase === "starting" && state.status?.port) {
+    elements.startupMessage.textContent = t("startup.message.starting", {
+      port: state.status.port,
+    });
+  }
   elements.harnessStatus.textContent = updatingDsh
     ? t("common.updating")
     : running
@@ -822,9 +828,17 @@ function cancelUnfocusUnload() {
 async function refreshStatus() {
   try {
     const status = await call("harness_status");
+    const wasRunning = state.status?.running === true;
     state.status = status;
     if (status.running) {
       state.phase = "running";
+      // 从“未运行 / 启动中”切换到“运行中”时，清空已记录的 frame 标记，强制
+      // renderStatus 重新导航 iframe。否则若首帧因后端尚未就绪而加载失败（如
+      // 早期连不上 127.0.0.1），pid/url 未变会导致 iframe 永远停在错误页。
+      if (!wasRunning) {
+        state.frameUrl = "";
+        state.framePid = null;
+      }
     } else if (!state.busy && state.phase === "running") {
       state.phase = "idle";
       state.frameUrl = "";

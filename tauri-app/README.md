@@ -1,6 +1,6 @@
 # DeepSeek Harness Desk（Tauri）
 
-这是 DeepSeek Harness Desk 0.3.32 的跨平台 Tauri v2 客户端。它使用一个固定的 `main` 窗口承载 Harness Web UI，窗口顶栏由 Tauri 原生拖动区域处理，并通过菜单栏/系统托盘唤醒隐藏窗口。
+这是 DeepSeek Harness Desk 0.3.33 的跨平台 Tauri v2 客户端。它使用一个固定的 `main` 窗口承载 Harness Web UI，窗口顶栏由 Tauri 原生拖动区域处理，并通过菜单栏/系统托盘唤醒隐藏窗口。
 
 ## 开发
 
@@ -11,7 +11,7 @@ npm install
 npm run tauri dev
 ```
 
-当前版本优先查找系统中的 `dsh`，也会兼容旧 Swift 版安装在应用支持目录中的 managed dsh。找不到时，点击“安装并启动”会自动下载隔离的 Node.js 并安装 DeepSeek Harness；也可以设置 `DSH_BIN` 指向已有可执行文件。
+当前版本优先查找系统中的 `dsh`，也会兼容历史版本安装在应用支持目录中的 managed dsh。找不到时，点击“安装并启动”会自动下载隔离的 Node.js 并安装 DeepSeek Harness；也可以设置 `DSH_BIN` 指向已有可执行文件。
 
 ## 构建
 

@@ -35,8 +35,223 @@ const PORT_START: u16 = 3080;
 const PORT_END: u16 = 3099;
 const MAX_LOG_LINES: usize = 500;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// 注入到所有 frame（含 Harness iframe）的兼容脚本。
+/// macOS 12 自带 WebKit（Safari 15.x）缺少 `AbortSignal.timeout`（Safari 16+ 才有），
+/// dsh 前端调用它会抛 "AbortSignal.timeout is not a function"，导致模型提供方目录加载失败。
+const LEGACY_WEBKIT_POLYFILL: &str = r#"
+(function () {
+  if (typeof AbortSignal === "undefined") {
+    return;
+  }
+  // AbortSignal.timeout 需要 Safari 16+，macOS 12 自带 WebKit（Safari 15.x）没有
+  if (typeof AbortSignal.timeout !== "function") {
+    AbortSignal.timeout = function (ms) {
+      var controller = new AbortController();
+      setTimeout(function () {
+        try {
+          controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+        } catch (_) {
+          controller.abort();
+        }
+      }, ms);
+      return controller.signal;
+    };
+  }
+  // AbortSignal.any 需要 Safari 17.4+，macOS 12 自带 WebKit（Safari 15.x）没有
+  if (typeof AbortSignal.any !== "function") {
+    AbortSignal.any = function (signals) {
+      var controller = new AbortController();
+      if (!signals || signals.length === 0) {
+        return controller.signal;
+      }
+      for (var i = 0; i < signals.length; i++) {
+        (function (signal) {
+          if (!signal || signal.aborted) {
+            if (signal && signal.aborted) {
+              try { controller.abort(signal.reason); } catch (_) { controller.abort(); }
+            }
+            return;
+          }
+          signal.addEventListener("abort", function () {
+            try { controller.abort(signal.reason); } catch (_) { controller.abort(); }
+          }, { once: true });
+        })(signals[i]);
+      }
+      return controller.signal;
+    };
+  }
+})();
+"#;
+/// Wall 品牌图标（128px PNG 的 base64），编译进二进制，供注入脚本内嵌使用。
+const WALL_LOGO_B64: &str = include_str!("../brand/wall-logo-128.b64");
+
+/// 把 Harness 侧边栏的 DeepSeek 标识替换为 Wall 品牌标识（图标 + 文字）。
+///
+/// dsh 的 web 前端是 npm 包里的打包产物，升级/重装会被覆盖，所以不在磁盘上改它，
+/// 而是在 App 侧注入脚本、运行时替换 DOM 节点：不碰 dsh 的任何文件，也不影响升级。
+///
+/// 定位依据是 wordmark 里两个裁剪路径的 id（鲸鱼 `...-whale-clip`、徽标 `...-badge-clip`），
+/// 比 DOM 层级稳定；即使 dsh 改了这些 id，最坏情况只是标识回退成原样，页面功能不受影响。
+///
+/// 排版常量取自 wordmark SVG（viewBox `0 0 182 24`）的实测几何：字母区左边缘 26.96、
+/// 徽标字母 HARNESS 的 path 包围盒高约 7.2、徽标 rect 的 x 为 129.348。
+/// Wall 文字不再去拟合原 deepseek 字母，而是直接按 HARNESS 的实际高度做等比例缩放，
+/// 因此换字体、换平台也不会跑版。
+const HARNESS_BRAND_SCRIPT: &str = r#"
+(function () {
+  try {
+    var NS = "http://www.w3.org/2000/svg";
+    var WALL = "data:image/png;base64,__WALL_LOGO_B64__";
+    var LABEL = "Wall";
+    var WHALE_SEL = 'g[clip-path="url(#dsh-wordmark-whale-clip)"]';
+    var BADGE_SEL = 'g[clip-path="url(#dsh-wordmark-badge-clip)"]';
+    var TEXT_X = 26.96;     // 原 "deepseek" 字母区左边缘
+    var GLYPH_GAP = 7.83;   // 字母末尾到徽标的间距
+    var BADGE_X = 129.348;  // 徽标 rect 的 x
+    var BADGE_H = 14;       // 徽标 rect 高度（兜底）
+    var BADGE_CY = 12.5;    // 徽标 rect 垂直中心（兜底）
+
+    function swapIcon(g) {
+      if (g.getAttribute("data-wall-brand") === "1") return;
+      g.setAttribute("data-wall-brand", "1");
+      var kids = Array.prototype.slice.call(g.children);
+      for (var i = 0; i < kids.length; i++) { kids[i].style.display = "none"; }
+      var img = document.createElementNS(NS, "image");
+      img.setAttribute("href", WALL);
+      img.setAttribute("x", "0.1416");
+      img.setAttribute("y", "3.52185");
+      img.setAttribute("width", "23.16");
+      img.setAttribute("height", "17.0435");
+      img.setAttribute("preserveAspectRatio", "xMidYMid meet");
+      // 万一被页面 CSP 拦下（罕见），恢复原来的鲸鱼：宁可不换，也不要留空白
+      img.addEventListener("error", function () {
+        for (var j = 0; j < kids.length; j++) { kids[j].style.display = ""; }
+        if (img.parentNode) { img.parentNode.removeChild(img); }
+        g.removeAttribute("data-wall-brand");
+      });
+      g.appendChild(img);
+    }
+
+    // 量出 wall 文字在给定字号下的包围盒
+    function measureTextBBox(svg, size, weight) {
+      var probe = document.createElementNS(NS, "text");
+      probe.setAttribute("x", "-9999");
+      probe.setAttribute("y", "-9999");
+      probe.setAttribute("font-size", String(size));
+      probe.setAttribute("font-weight", String(weight));
+      probe.setAttribute("fill", "currentColor");
+      probe.textContent = LABEL;
+      svg.appendChild(probe);
+      var bb = { width: 0, height: 0 };
+      try { bb = probe.getBBox(); } catch (_) {}
+      if (probe.parentNode) { probe.parentNode.removeChild(probe); }
+      return bb;
+    }
+
+    // 以 HARNESS 徽标字母的实际 path 包围盒作为目标大小
+    function getHarnessMetrics(svg) {
+      var badge = svg.querySelector(BADGE_SEL);
+      if (!badge) return null;
+      try {
+        var bb = badge.getBBox();
+        if (bb.height > 1) {
+          return { height: bb.height, cy: bb.y + bb.height / 2 };
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    function patchSvg(svg) {
+      var whale = svg.querySelector(WHALE_SEL);
+      if (!whale) return;                                   // 不是目标 wordmark
+      if (svg.querySelector("text[data-wall-label]")) return; // 已替换过
+      swapIcon(whale);
+
+      // 隐藏 "deepseek" 字母（svg 直接子级的 path；徽标字母在 g 内不受影响）
+      var kids = Array.prototype.slice.call(svg.children);
+      for (var i = 0; i < kids.length; i++) {
+        if (String(kids[i].tagName).toLowerCase() === "path") {
+          kids[i].style.display = "none";
+        }
+      }
+
+      var metrics = getHarnessMetrics(svg);
+      var targetH = metrics ? metrics.height : BADGE_H;
+      var targetCy = metrics ? metrics.cy : BADGE_CY;
+
+      var weight = "600";
+      var probeSize = 20;
+      var probeBB = measureTextBBox(svg, probeSize, weight);
+      var size = probeSize;
+      if (probeBB.height > 0.5) {
+        size = probeSize * targetH / probeBB.height;
+      }
+      if (!(size > 6 && size < 60)) { size = 20; }
+
+      var t = document.createElementNS(NS, "text");
+      t.setAttribute("data-wall-label", "1");
+      t.setAttribute("x", String(TEXT_X));
+      t.setAttribute("y", String(targetCy));
+      t.setAttribute("dominant-baseline", "middle");
+      t.setAttribute("font-size", String(size));
+      t.setAttribute("font-weight", weight);
+      t.setAttribute("fill", "currentColor");
+      t.textContent = LABEL;
+      svg.appendChild(t);
+
+      // 徽标左移，贴着新文字排，避免中间留一大段空白
+      try {
+        var bb = t.getBBox();
+        var dx = (TEXT_X + bb.width + GLYPH_GAP) - BADGE_X;
+        if (isFinite(dx) && Math.abs(dx) > 0.5) {
+          for (var m = 0; m < kids.length; m++) {
+            var el = kids[m];
+            if (el === whale || el === t) continue;
+            var tag = String(el.tagName).toLowerCase();
+            if (tag === "rect" || tag === "g") {
+              el.setAttribute("transform", "translate(" + dx.toFixed(2) + " 0)");
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    function patch() {
+      var groups = document.querySelectorAll(WHALE_SEL);
+      for (var i = 0; i < groups.length; i++) {
+        var svg = groups[i].ownerSVGElement || groups[i].parentNode;
+        if (svg) { patchSvg(svg); }
+      }
+    }
+
+    var scheduled = false;
+    function schedule() {
+      if (scheduled) return;
+      scheduled = true;
+      setTimeout(function () { scheduled = false; patch(); }, 100);
+    }
+    function start() {
+      patch();
+      new MutationObserver(schedule).observe(document.documentElement, {
+        childList: true,
+        subtree: true
+      });
+    }
+    if (document.documentElement) {
+      start();
+    } else {
+      document.addEventListener("readystatechange", function onReady() {
+        if (!document.documentElement) return;
+        document.removeEventListener("readystatechange", onReady);
+        start();
+      });
+    }
+  } catch (_) {}
+})();
+"#;
+
 const NODE_VERSION: &str = "24.19.0";
-const DSH_VERSION: &str = "0.1.0-rc.6";
+const DSH_VERSION: &str = "0.1.2-rc.1";
 const DSH_PACKAGE: &str = "@deepseek-ai/dsh";
 const RELEASES_URL: &str =
     "https://api.github.com/repos/misswell/deepseek-harness-desk/releases/latest";
@@ -131,6 +346,11 @@ struct HarnessState {
     notify_interaction: Arc<AtomicBool>,
     pending_attention: Arc<AtomicI64>,
     language: Arc<Mutex<String>>,
+    // Set the first time we auto-start the Harness backend from the Rust
+    // side of the app boot (see `auto_start_harness`). Frontend bootstrap
+    // also kicks off a start, so this guard makes the Rust attempt fire at
+    // most once per process even if setup re-runs.
+    auto_started_dsh: Arc<AtomicBool>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -253,11 +473,40 @@ struct DshCommand {
 }
 
 fn is_port_available(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+    // dsh 默认端口场景 webserver 监听 0.0.0.0，改用其他端口时经 cordis patch
+    // 监听 127.0.0.1。macOS/BSD 下 SO_REUSEADDR 会让部分地址组合允许二次绑定，
+    // 单一地址探测可能误判，因此 0.0.0.0 与 127.0.0.1 都必须可绑定才视为可用，
+    // 覆盖两种监听方式及常见的 SO_REUSEADDR 占位场景。
+    std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+        && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-fn first_available_port(start: u16, end: u16) -> Option<u16> {
-    (start..=end).find(|port| is_port_available(*port))
+/// dsh 的 `--port` 参数在 `--profile web` 模式下不控制 webserver 端口
+/// （实测 0.1.1-rc.2 固定绑定 3080）。webserver 端口只能通过 cordis patch
+/// 按 id 覆盖 `webserver` 行的 config 来指定。生成对应 patch 文件。
+fn write_webserver_port_patch(app: &AppHandle, port: u16) -> Option<PathBuf> {
+    let directory = app.path().app_data_dir().ok()?;
+    fs::create_dir_all(&directory).ok()?;
+    let path = directory.join("web-port.patch.yml");
+    let contents = format!(
+        "- id: webserver\n  config:\n    host: '127.0.0.1'\n    port: {port}\n"
+    );
+    fs::write(&path, contents).ok()?;
+    Some(path)
+}
+
+/// 检测当前 dsh 是否支持 `--patch` 顶层选项（老版本可能没有，传了会被
+/// 透传成未知参数导致 web app 解析失败退出）。启动一次约几百毫秒，仅在
+/// 需要非默认端口时调用。
+fn dsh_supports_patch_for_command(command: &DshCommand) -> bool {
+    let mut probe = Command::new(&command.program);
+    probe.arg("--help");
+    apply_no_window(&mut probe);
+    probe
+        .output()
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stdout).contains("--patch"))
+        .unwrap_or(false)
 }
 
 fn version_parts(value: &str) -> (Vec<u64>, Vec<String>) {
@@ -389,7 +638,19 @@ fn is_executable(path: &Path) -> bool {
 
     #[cfg(not(unix))]
     {
-        true
+        // On Windows, only files with executable extensions can be launched
+        // directly. npm generates a shebang script without extension (e.g.
+        // `dsh`) alongside `dsh.cmd`; selecting the shebang script and passing
+        // it to `Command::new` fails with os error 193. Restrict to real
+        // executable extensions so `.cmd` is picked up and routed through
+        // `cmd.exe /C` in `spawn_dsh`.
+        const EXECUTABLE_EXTENSIONS: &[&str] = &["exe", "cmd", "bat", "com"];
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| {
+                EXECUTABLE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -673,11 +934,44 @@ fn dsh_supports_no_open(version: &str) -> bool {
 }
 
 fn dsh_supports_no_open_for_command(command: &DshCommand, app: &AppHandle) -> bool {
-    managed_dsh_version_paths(Some(app))
+    // For managed dsh the installed version is known; compare against the
+    // first release that ships `--no-open`.
+    if let Some((version, _)) = managed_dsh_version_paths(Some(app))
         .into_iter()
         .find(|(_, path)| dsh_executable(path) == command.program)
-        .map(|(version, _)| dsh_supports_no_open(&version))
-        .unwrap_or(true)
+    {
+        return dsh_supports_no_open(&version);
+    }
+    // For a user-provided dsh (DSH_BIN / system PATH) probe its version so
+    // we still pass `--no-open` on a modern binary. Without this, dsh opens
+    // a browser at startup and the client iframe ends up competing with it
+    // for the same backend — both UIs keep their own localStorage / session,
+    // so messages entered in the client appear in the browser instead.
+    // Default to false only when the probe fails, to preserve the existing
+    // safety net for ancient dsh builds that crash on unknown options.
+    dsh_probe_version(&command.program)
+        .map(|version| dsh_supports_no_open(&version))
+        .unwrap_or(false)
+}
+
+/// Read the version of a non-managed `dsh` binary by running `dsh --version`
+/// once and parsing the trailing token. Returns `None` on any failure (bad
+/// exit, unparsable output) so the caller can keep the safe default.
+fn dsh_probe_version(program: &Path) -> Option<String> {
+    let mut probe = Command::new(program);
+    probe.arg("--version");
+    apply_no_window(&mut probe);
+    let output = probe.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let candidate = stdout.split_whitespace().last()?;
+    let stripped = candidate.trim_start_matches(['v', 'V']);
+    if !is_safe_package_version(stripped) {
+        return None;
+    }
+    Some(stripped.to_string())
 }
 
 fn is_managed_harness_command(
@@ -720,14 +1014,31 @@ fn is_managed_harness_command(
         && matches!(trailing_arguments, "" | "--no-open")
 }
 
-fn orphaned_managed_harness_process_ids(app: &AppHandle) -> Vec<u32> {
-    let executable_paths = managed_dsh_version_paths(Some(app))
+fn existing_dsh_web_process_ids(app: &AppHandle) -> Vec<u32> {
+    // Any dsh the user might have launched locally — managed installs,
+    // `~/.local/bin/dsh` wrapper, DSH_BIN, or PATH-resolved dsh — counts as
+    // a candidate. The command-line matcher below keys off the executable
+    // path, so including every candidate keeps the cleanup logic portable
+    // across terminal launches, `dsh web` from a shell, and stale managed
+    // processes.
+    let mut executable_paths: Vec<PathBuf> = dsh_candidates(Some(app))
         .into_iter()
-        .map(|(_, path)| dsh_executable(&path))
-        .collect::<Vec<_>>();
+        .filter(|candidate| is_executable(candidate))
+        .collect();
+    for (_, version_dir) in managed_dsh_version_paths(Some(app)) {
+        push_unique(&mut executable_paths, dsh_executable(&version_dir));
+    }
     if executable_paths.is_empty() {
         return Vec::new();
     }
+
+    // Don't reap the App itself, the Harness child we already manage, or
+    // anything we (the App) are the direct parent of — spawn_dsh uses
+    // process_group(0), so the dsh child's ppid equals std::process::id().
+    let current_pid = std::process::id();
+    let exclude: HashSet<u32> = std::iter::once(current_pid)
+        .chain(tracked_child_pid(app))
+        .collect();
 
     let Ok(output) = Command::new("/bin/ps")
         .args(["-axo", "pid=,ppid=,command="])
@@ -747,18 +1058,60 @@ fn orphaned_managed_harness_process_ids(app: &AppHandle) -> Vec<u32> {
             let pid = pid_text.parse::<u32>().ok()?;
             let parent_pid = parent_pid_text.parse::<u32>().ok()?;
 
-            // A process still owned by the current App or a manually launched
-            // dsh is not an orphan. PPID 1 identifies leftovers from a
-            // previous App instance after macOS has re-parented them.
-            if parent_pid != 1 {
+            // Skip the App, our managed child, and anything we directly
+            // spawned. The remaining set is the "local dsh web server" we
+            // want to clear out before starting our own instance so the
+            // 3080–3099 range is free.
+            if exclude.contains(&pid) || exclude.contains(&parent_pid) {
                 return None;
             }
+
             executable_paths
                 .iter()
                 .any(|path| is_managed_harness_command(command, path, PORT_START, PORT_END))
                 .then_some(pid)
         })
         .collect()
+}
+
+fn tracked_child_pid(app: &AppHandle) -> Option<u32> {
+    let state = app.state::<HarnessState>();
+    state
+        .child
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|child| child.id()))
+}
+
+fn descendant_pids(root_pid: u32) -> Vec<u32> {
+    let Ok(output) = Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut fields = line.trim_start().split_whitespace();
+        let Some(pid) = fields.next().and_then(|p| p.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(ppid) = fields.next().and_then(|p| p.parse::<u32>().ok()) else {
+            continue;
+        };
+        children.entry(ppid).or_default().push(pid);
+    }
+    let mut result = Vec::new();
+    let mut frontier = vec![root_pid];
+    while let Some(pid) = frontier.pop() {
+        if let Some(kids) = children.get(&pid) {
+            for child in kids {
+                result.push(*child);
+                frontier.push(*child);
+            }
+        }
+    }
+    result
 }
 
 fn process_is_alive(pid: u32) -> bool {
@@ -769,14 +1122,19 @@ fn process_is_alive(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
-fn terminate_orphaned_harness_process(pid: u32) {
-    let pid_text = pid.to_string();
-    let process_group = format!("-{pid}");
+fn terminate_dsh_web_process(pid: u32) {
+    // Walk the process tree instead of signalling the whole process group:
+    // user-launched dsh web servers share their parent shell's pgrp, and
+    // TERM to a negative pid would tear down the terminal session. Descendants
+    // fetched via ps only target the dsh subtree (and its node workers).
+    let descendants = descendant_pids(pid);
+    for descendant in &descendants {
+        let _ = Command::new("/bin/kill")
+            .args(["-TERM", &descendant.to_string()])
+            .status();
+    }
     let _ = Command::new("/bin/kill")
-        .args(["-TERM", &process_group])
-        .status();
-    let _ = Command::new("/bin/kill")
-        .args(["-TERM", &pid_text])
+        .args(["-TERM", &pid.to_string()])
         .status();
 
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -784,19 +1142,21 @@ fn terminate_orphaned_harness_process(pid: u32) {
         std::thread::sleep(Duration::from_millis(100));
     }
     if process_is_alive(pid) {
+        for descendant in &descendants {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", &descendant.to_string()])
+                .status();
+        }
         let _ = Command::new("/bin/kill")
-            .args(["-KILL", &process_group])
-            .status();
-        let _ = Command::new("/bin/kill")
-            .args(["-KILL", &pid_text])
+            .args(["-KILL", &pid.to_string()])
             .status();
     }
 }
 
-fn reap_orphaned_managed_harnesses(app: &AppHandle) -> Vec<u32> {
-    let process_ids = orphaned_managed_harness_process_ids(app);
+fn reap_existing_dsh_web_processes(app: &AppHandle) -> Vec<u32> {
+    let process_ids = existing_dsh_web_process_ids(app);
     for pid in &process_ids {
-        terminate_orphaned_harness_process(*pid);
+        terminate_dsh_web_process(*pid);
     }
     process_ids
 }
@@ -808,7 +1168,10 @@ fn process_path(program: &Path, app: &AppHandle) -> String {
     }
     paths.extend(managed_node_bin_directories(Some(app)));
     if let Some(path) = env::var_os("PATH") {
-        paths.extend(env::split_paths(&path));
+        let mut system_paths: Vec<PathBuf> = env::split_paths(&path).collect();
+        #[cfg(windows)]
+        system_paths.retain(|p| !p.to_string_lossy().contains(' '));
+        paths.extend(system_paths);
     }
     if let Some(home) = home_directory() {
         paths.extend([
@@ -832,20 +1195,53 @@ fn process_path(program: &Path, app: &AppHandle) -> String {
         .unwrap_or_default()
 }
 
-fn dsh_web_arguments(port: u16, no_open_supported: bool) -> Vec<String> {
-    let mut arguments = vec![
+fn dsh_web_arguments(
+    port: u16,
+    no_open_supported: bool,
+    port_patch: Option<&Path>,
+) -> Vec<String> {
+    // 注意：--port 在 --profile web 模式下不控制 webserver 端口，但保留它
+    // 一是兼容老版本假设，二是孤儿进程识别（is_managed_harness_command）
+    // 依赖 `--profile web --port <port>` 命令行标记。
+    let mut arguments = Vec::new();
+    // --patch 是 dsh 顶层的未知透传 option，commander 在遇到位置参数
+    // （`web`）后就不再解析后续 option，因此必须放在 --profile 之前，
+    // 否则会被透传给 web app 报 “unknown option '--patch'” 并退出。
+    if let Some(patch) = port_patch {
+        arguments.push("--patch".to_string());
+        arguments.push(patch.to_string_lossy().into_owned());
+    }
+    arguments.extend([
         "--profile".to_string(),
         "web".to_string(),
         "--port".to_string(),
         port.to_string(),
-    ];
+    ]);
     if no_open_supported {
         arguments.push("--no-open".to_string());
     }
     arguments
 }
 
-fn spawn_dsh(command: &DshCommand, port: u16, app: &AppHandle) -> std::io::Result<Child> {
+/// Windows 下 GUI 进程（无控制台）拉起控制台程序（node/npm/taskkill/powershell
+/// 等）时，系统会给子进程分配一个可见的控制台窗口。统一加 CREATE_NO_WINDOW
+/// 让这些后台子进程静默运行，避免启动 Harness / 安装更新时弹出黑色终端。
+#[cfg(windows)]
+fn apply_no_window(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn apply_no_window(_command: &mut Command) {}
+
+fn spawn_dsh(
+    command: &DshCommand,
+    port: u16,
+    port_patch: Option<&Path>,
+    app: &AppHandle,
+) -> std::io::Result<Child> {
     let is_windows_script = cfg!(windows)
         && command
             .program
@@ -856,8 +1252,13 @@ fn spawn_dsh(command: &DshCommand, port: u16, app: &AppHandle) -> std::io::Resul
             });
 
     let mut process = if is_windows_script {
-        let mut process = Command::new("cmd.exe");
-        process.arg("/D").arg("/S").arg("/C").arg(&command.program);
+        let dsh_root = command.program.parent().unwrap();
+        let bin_js = dsh_root.join("node_modules").join("@deepseek-ai").join("dsh").join("lib").join("bin.js");
+        let node_exe = dsh_root.join("node.exe");
+        let managed_node = managed_node_bin_directories(Some(app)).first().map(|dir| dir.join("node.exe"));
+        let node = if node_exe.exists() { node_exe } else { managed_node.unwrap_or_else(|| PathBuf::from("node")) };
+        let mut process = Command::new(&node);
+        process.arg(&bin_js);
         process
     } else {
         Command::new(&command.program)
@@ -870,7 +1271,7 @@ fn spawn_dsh(command: &DshCommand, port: u16, app: &AppHandle) -> std::io::Resul
         .unwrap_or_else(|_| "--max-old-space-size=1024".to_string());
 
     let no_open_supported = dsh_supports_no_open_for_command(command, app);
-    let arguments = dsh_web_arguments(port, no_open_supported);
+    let arguments = dsh_web_arguments(port, no_open_supported, port_patch);
     process
         .args(&arguments)
         .current_dir(home_directory().unwrap_or_else(|| PathBuf::from(".")))
@@ -879,6 +1280,8 @@ fn spawn_dsh(command: &DshCommand, port: u16, app: &AppHandle) -> std::io::Resul
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    apply_no_window(&mut process);
 
     #[cfg(unix)]
     {
@@ -1069,8 +1472,10 @@ fn extract_node_archive(
             shell_literal(archive),
             shell_literal(extraction_directory),
         );
-        Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        let mut expand = Command::new("powershell.exe");
+        expand.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        apply_no_window(&mut expand);
+        expand
             .output()
             .map_err(|error| format!("解压 Node.js 失败：{error}"))?
     } else {
@@ -1179,6 +1584,7 @@ fn install_dsh_package(
     let mut command = if cfg!(target_os = "windows") {
         let mut command = Command::new("cmd.exe");
         command.args(["/D", "/S", "/C", &windows_command_line(&npm, &args)]);
+        apply_no_window(&mut command);
         command
     } else {
         let mut command = Command::new(&npm);
@@ -1224,11 +1630,11 @@ fn install_dsh_package(
         .collect::<String>();
     Err(if details.is_empty() {
         format!(
-            "npm 安装 DeepSeek Harness 失败（退出码 {:?}）。",
+            "npm 安装 Wall Harness 失败（退出码 {:?}）。",
             output.status.code()
         )
     } else {
-        format!("npm 安装 DeepSeek Harness 失败：{details}")
+        format!("npm 安装 Wall Harness 失败：{details}")
     })
 }
 
@@ -1249,7 +1655,7 @@ async fn install_runtime_inner(app: &AppHandle, state: &HarnessState) -> Result<
     emit_runtime_progress(
         app,
         state,
-        "开始安装内置 Node.js 和 DeepSeek Harness…",
+        "开始安装内置 Node.js 和 Wall Harness…",
         Some(0.0),
         false,
         None,
@@ -1307,7 +1713,7 @@ async fn install_runtime_inner(app: &AppHandle, state: &HarnessState) -> Result<
             emit_runtime_progress(
                 app,
                 state,
-                format!("正在安装 DeepSeek Harness {DSH_VERSION}…"),
+                format!("正在安装 Wall Harness {DSH_VERSION}…"),
                 Some(0.78),
                 false,
                 None,
@@ -1333,7 +1739,7 @@ async fn install_runtime_inner(app: &AppHandle, state: &HarnessState) -> Result<
         }
 
         if !is_executable(&dsh_executable(&dsh_root)) {
-            return Err("DeepSeek Harness 安装后未找到 dsh 命令。".to_string());
+            return Err("Wall Harness 安装后未找到 dsh 命令。".to_string());
         }
         Ok(())
     }
@@ -1706,7 +2112,7 @@ fn launch_macos_replacement(
     let _ = output.id();
     emit_update_progress(
         app,
-        "更新完成，正在重启 DeepSeek Harness Desk…",
+        "更新完成，正在重启 Wall Harness Desk…",
         Some(1.0),
         true,
         None,
@@ -1941,7 +2347,12 @@ fn open_external_url(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let result = Command::new("open").arg(url).status();
     #[cfg(target_os = "windows")]
-    let result = Command::new("cmd").args(["/C", "start", "", url]).status();
+    let result = {
+        let mut open_cmd = Command::new("cmd");
+        open_cmd.args(["/C", "start", "", url]);
+        apply_no_window(&mut open_cmd);
+        open_cmd.status()
+    };
     #[cfg(target_os = "linux")]
     let result = Command::new("xdg-open").arg(url).status();
     result
@@ -2000,13 +2411,15 @@ fn spawn_output_reader<R>(
 {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
-        let mut line = String::new();
+        let mut line = Vec::new();
         loop {
             line.clear();
-            match reader.read_line(&mut line) {
+            match reader.read_until(b'\n', &mut line) {
                 Ok(0) => break,
                 Ok(_) => {
-                    let message = line.trim_end_matches(['\r', '\n']).to_string();
+                    let message = String::from_utf8_lossy(&line)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string();
                     if !message.is_empty() {
                         emit_log(&app, &logs, stream, message);
                     }
@@ -2088,7 +2501,9 @@ fn snapshot(state: &HarnessState) -> HarnessStatus {
 
     HarnessStatus {
         running,
-        port: running.then_some(port),
+        // 端口一经选定（无论 dsh 是否已就绪）就公开给前端，启动过程中即可
+        // 显示当前端口；停止或退出后归零，前端显示 “—”。
+        port: (port > 0).then_some(port),
         url,
         pid,
         dsh_path,
@@ -2108,9 +2523,10 @@ fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
             stopped_pid = Some(child.id());
             #[cfg(windows)]
             {
-                let _ = Command::new("taskkill")
-                    .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                    .status();
+                let mut kill = Command::new("taskkill");
+                kill.args(["/PID", &child.id().to_string(), "/T", "/F"]);
+                apply_no_window(&mut kill);
+                let _ = kill.status();
             }
             #[cfg(unix)]
             {
@@ -2165,14 +2581,14 @@ async fn start_harness_inner(
     };
     link_dsh_to_path(app);
 
-    let reaped_processes = reap_orphaned_managed_harnesses(app);
+    let reaped_processes = reap_existing_dsh_web_processes(app);
     if !reaped_processes.is_empty() {
         emit_log(
             app,
             &state.logs,
             "desk",
             format!(
-                "已清理上次遗留的 Harness 进程：{}",
+                "已清理本机残留的 dsh Web 服务进程：{}",
                 reaped_processes
                     .iter()
                     .map(u32::to_string)
@@ -2182,14 +2598,62 @@ async fn start_harness_inner(
         );
     }
 
-    let Some(port) = first_available_port(PORT_START, PORT_END) else {
+    // 从 PORT_START 起逐步探测可用端口；被占用时记录日志，便于用户了解
+    // 为什么最终使用的不是默认端口 3080。
+    let mut chosen_port = None;
+    for port in PORT_START..=PORT_END {
+        if is_port_available(port) {
+            chosen_port = Some(port);
+            break;
+        }
+        emit_log(
+            app,
+            &state.logs,
+            "desk",
+            format!("端口 {port} 已被占用，尝试下一个端口…"),
+        );
+    }
+    let Some(port) = chosen_port else {
         let message = "3080–3099 端口均不可用，请释放端口后重试。";
         set_last_error(state, Some(message.to_string()));
         emit_log(app, &state.logs, "desk", message);
         return Err(message.to_string());
     };
+    if port != PORT_START {
+        emit_log(
+            app,
+            &state.logs,
+            "desk",
+            format!("默认端口 {PORT_START} 被占用，本次使用端口 {port}"),
+        );
+    }
+    // dsh 的 webserver 端口不受 --port 控制，仅默认绑定 3080；改用其他端口
+    // 时必须通过 cordis patch 覆盖 webserver 配置。老版本 dsh 可能不支持
+    // --patch，此时只能提示用户释放默认端口。
+    let port_patch = if port != PORT_START && dsh_supports_patch_for_command(&command) {
+        match write_webserver_port_patch(app, port) {
+            Some(patch) => {
+                emit_log(
+                    app,
+                    &state.logs,
+                    "desk",
+                    format!("已写入端口配置（{port}）：{}", patch.display()),
+                );
+                Some(patch)
+            }
+            None => {
+                emit_log(app, &state.logs, "desk", "写入端口配置文件失败，将按 dsh 默认端口启动。");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    // 端口一经选定立即公开，前端状态轮询即可在启动过程中显示当前端口。
+    state.port.store(port, Ordering::Relaxed);
 
-    let mut child = spawn_dsh(&command, port, app).map_err(|error| {
+    let mut child = spawn_dsh(&command, port, port_patch.as_deref(), app).map_err(|error| {
+        state.port.store(0, Ordering::Relaxed);
         let message = format!("启动 dsh 失败：{error}");
         set_last_error(state, Some(message.clone()));
         message
@@ -2205,7 +2669,6 @@ async fn start_harness_inner(
         set_last_error(state, Some(message.clone()));
         return Err(message);
     }
-    state.port.store(port, Ordering::Relaxed);
     if let Ok(mut path) = state.dsh_path.lock() {
         *path = Some(command.program.clone());
     }
@@ -2230,8 +2693,13 @@ async fn start_harness_inner(
         format!("正在启动 dsh（pid {pid}）：{url}"),
     );
 
+    // 健康检查只探本机回环地址（http://127.0.0.1:{port}）。若用户环境配置了
+    // HTTP(S)_PROXY（例如指向某个本地代理），reqwest 默认会把这次请求也交给代理，
+    // 而代理通常无法转发回环地址，导致探活永远拿不到 200、Harness 被误判为启动失败。
+    // 显式禁用该客户端的代理，保证本地探活直连。
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(1200))
+        .no_proxy()
         .build()
         .map_err(|error| format!("创建健康检查客户端失败：{error}"))?;
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -2647,6 +3115,97 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// Locate the .app bundle that contains the running executable so the
+/// LaunchAgent can relaunch it through `/usr/bin/open -a`, which honours
+/// the bundle's Info.plist (LSUIElement, activation policy, code signing).
+/// Returns `None` when the binary is not inside a bundle (e.g. `cargo run`).
+#[cfg(target_os = "macos")]
+fn macos_app_bundle(executable: &Path) -> Option<PathBuf> {
+    executable
+        .ancestors()
+        .find(|ancestor| {
+            ancestor
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        })
+        .map(PathBuf::from)
+}
+
+/// Pick the best program argument for the LaunchAgent: the enclosing .app
+/// bundle when available, otherwise the raw executable so dev builds still
+/// register a launcher.
+#[cfg(target_os = "macos")]
+fn macos_login_launcher(executable: &Path) -> Option<PathBuf> {
+    if let Some(bundle) = macos_app_bundle(executable) {
+        return Some(bundle);
+    }
+    if executable.exists() {
+        Some(executable.to_path_buf())
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launchctl_uid() -> Option<String> {
+    let output = Command::new("/usr/bin/id").arg("-u").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let uid = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if uid.is_empty() {
+        None
+    } else {
+        Some(format!("gui/{uid}"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launchctl_run(args: &[&str]) {
+    let _ = Command::new("/bin/launchctl")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Make the LaunchAgent take effect immediately so toggling the setting in
+/// the UI does not require logging out and back in. macOS 11+ uses the
+/// `gui/<uid>/<label>` domain with `bootout` + `bootstrap`; older releases
+/// still understand `unload` + `load`. We try the modern path first and
+/// silently fall back to keep dev machines on older SDKs working.
+#[cfg(target_os = "macos")]
+fn macos_launchctl_load(plist: &Path) {
+    let label = "com.deepseek.harnessdesk";
+    let plist_arg = plist.to_string_lossy().into_owned();
+    if let Some(domain) = macos_launchctl_uid() {
+        macos_launchctl_run(&["bootout", &format!("{domain}/{label}")]);
+        if Command::new("/bin/launchctl")
+            .args(["bootstrap", &domain, &plist_arg])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+        {
+            return;
+        }
+    }
+    macos_launchctl_run(&["unload", &plist_arg]);
+    macos_launchctl_run(&["load", &plist_arg]);
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launchctl_unload(plist: &Path) {
+    let label = "com.deepseek.harnessdesk";
+    let plist_arg = plist.to_string_lossy().into_owned();
+    if let Some(domain) = macos_launchctl_uid() {
+        macos_launchctl_run(&["bootout", &format!("{domain}/{label}")]);
+    }
+    macos_launchctl_run(&["unload", &plist_arg]);
+}
+
 #[tauri::command]
 fn set_launch_at_login(enabled: bool) -> Result<(), String> {
     let executable = env::current_exe().map_err(|error| format!("获取应用路径失败：{error}"))?;
@@ -2656,17 +3215,36 @@ fn set_launch_at_login(enabled: bool) -> Result<(), String> {
         let home = home_directory().ok_or("无法确定用户目录。")?;
         let agents = home.join("Library/LaunchAgents");
         let plist = agents.join("com.deepseek.harnessdesk.plist");
+
+        // Prefer launching the .app bundle via /usr/bin/open so launchd
+        // honours the LSUIElement / activation policy the bundle declares.
+        // Fall back to the raw Mach-O when the bundle can't be located (dev
+        // runs via `cargo run`), matching the previous behaviour.
+        let launcher = macos_login_launcher(&executable)
+            .ok_or("无法定位 macOS 应用包，登录启动暂不可用。")?;
+
+        let logs_dir = home.join("Library/Logs").join("DeepSeek Harness Desk");
+        let _ = fs::create_dir_all(&logs_dir);
+        let agent_log = logs_dir.join("launchagent.log");
+
         if enabled {
             fs::create_dir_all(&agents)
                 .map_err(|error| format!("创建登录启动目录失败：{error}"))?;
             let contents = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>com.deepseek.harnessdesk</string><key>ProgramArguments</key><array><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>\n",
-                xml_escape(&executable.to_string_lossy())
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>com.deepseek.harnessdesk</string><key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>{}</string><string>--args</string><string>--launch-at-login</string></array><key>RunAtLoad</key><true/><key>LimitLoadToSessionType</key><string>Aqua</string><key>AssociatedBundleIdentifiers</key><array><string>com.deepseek.harnessdesk</string></array><key>StandardOutPath</key><string>{}</string><key>StandardErrorPath</key><string>{}</string></dict></plist>\n",
+                xml_escape(&launcher.to_string_lossy()),
+                xml_escape(&agent_log.to_string_lossy()),
+                xml_escape(&agent_log.to_string_lossy()),
             );
             fs::write(&plist, contents)
                 .map_err(|error| format!("写入登录启动配置失败：{error}"))?;
-        } else if plist.exists() {
-            fs::remove_file(&plist).map_err(|error| format!("删除登录启动配置失败：{error}"))?;
+            macos_launchctl_load(&plist);
+        } else {
+            macos_launchctl_unload(&plist);
+            if plist.exists() {
+                fs::remove_file(&plist)
+                    .map_err(|error| format!("删除登录启动配置失败：{error}"))?;
+            }
         }
         return Ok(());
     }
@@ -2675,7 +3253,8 @@ fn set_launch_at_login(enabled: bool) -> Result<(), String> {
     {
         let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
         if enabled {
-            let status = Command::new("reg.exe")
+            let mut reg_cmd = Command::new("reg.exe");
+            reg_cmd
                 .args([
                     "ADD",
                     key,
@@ -2687,14 +3266,25 @@ fn set_launch_at_login(enabled: bool) -> Result<(), String> {
                 ])
                 .arg(executable)
                 .arg("/F")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            apply_no_window(&mut reg_cmd);
+            let status = reg_cmd
                 .status()
                 .map_err(|error| format!("设置登录启动失败：{error}"))?;
             if !status.success() {
                 return Err("设置登录启动失败。".to_string());
             }
         } else {
-            let status = Command::new("reg.exe")
+            let mut reg_cmd = Command::new("reg.exe");
+            reg_cmd
                 .args(["DELETE", key, "/V", "DeepSeekHarnessDesk", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            apply_no_window(&mut reg_cmd);
+            let status = reg_cmd
                 .status()
                 .map_err(|error| format!("关闭登录启动失败：{error}"))?;
             if !status.success() && status.code() != Some(1) {
@@ -2713,7 +3303,7 @@ fn set_launch_at_login(enabled: bool) -> Result<(), String> {
             fs::create_dir_all(&autostart)
                 .map_err(|error| format!("创建登录启动目录失败：{error}"))?;
             let contents = format!(
-                "[Desktop Entry]\nType=Application\nName=DeepSeek Harness Desk\nExec=\\\"{}\\\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+                "[Desktop Entry]\nType=Application\nName=Wall Harness Desk\nExec=\\\"{}\\\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
                 executable.to_string_lossy().replace('"', "\\\"")
             );
             fs::write(&desktop, contents)
@@ -2824,7 +3414,7 @@ fn set_dock_visibility(app: AppHandle, visible: bool) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn apply_macos_dock_icon(use_black_variant: bool) {
+fn apply_macos_dock_icon(_use_black_variant: bool) {
     use objc2::{AnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;
@@ -2832,11 +3422,11 @@ fn apply_macos_dock_icon(use_black_variant: bool) {
     let Some(marker) = MainThreadMarker::new() else {
         return;
     };
-    let bytes: &'static [u8] = if use_black_variant {
-        include_bytes!("../../../Assets/DeepSeekHarnessIcon-Black-Prepared-1024.png")
-    } else {
-        include_bytes!("../../../Assets/DeepSeekHarnessIcon-Prepared-1024.png")
-    };
+    // The legacy "blue / black" variant selector still exists in the settings
+    // UI for back-compat, but the brand icon was unified to the wall icon.
+    // Both variants resolve to the same asset until a second custom variant
+    // ships; switching between them is now a cosmetic no-op.
+    let bytes: &[u8] = include_bytes!("../../../Assets/wall-icon-1024.png");
     let data = NSData::with_bytes(bytes);
     let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
         return;
@@ -2868,13 +3458,22 @@ fn set_dock_icon_variant(app: AppHandle, variant: String) -> Result<(), String> 
 fn activate_macos_application() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
+    use objc2_foundation::NSProcessInfo;
 
     let Some(marker) = MainThreadMarker::new() else {
         return;
     };
     let application = NSApplication::sharedApplication(marker);
     application.unhide(None);
-    application.activate();
+    // `NSApplication.activate` 是 macOS 14+ 才引入的 selector；在 macOS 12/13
+    // 上直接调用会触发 unrecognized selector 崩溃（- [TaoApp activate]）。
+    // 旧系统走仍可用（仅标记废弃）的 activateIgnoringOtherApps:。
+    let version = NSProcessInfo::processInfo().operatingSystemVersion();
+    if version.majorVersion >= 14 {
+        application.activate();
+    } else {
+        application.activateIgnoringOtherApps(true);
+    }
     let running = NSRunningApplication::currentApplication();
     let _ = running.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
 }
@@ -2884,7 +3483,7 @@ fn main_window_webview_configuration() -> Retained<WKWebViewConfiguration> {
     let marker = objc2::MainThreadMarker::new()
         .expect("WKWebView configuration must be created on the main thread");
     let config = unsafe { WKWebViewConfiguration::new(marker) };
-    let display_name = NSString::from_str("DeepSeek Harness Desk");
+    let display_name = NSString::from_str("Wall Harness Desk");
 
     // macOS labels the separate WebKit content process with the page origin by
     // default. Set its process display name so Activity Monitor attributes it
@@ -2909,6 +3508,21 @@ fn create_main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<We
     let builder = WebviewWindowBuilder::from_config(app, config)?;
     #[cfg(target_os = "macos")]
     let builder = builder.with_webview_configuration(main_window_webview_configuration());
+    // 品牌图标在 Harness 页面里替换：把内嵌的 wall 图标 data URI 填进脚本模板。
+    let brand_script = HARNESS_BRAND_SCRIPT.replace("__WALL_LOGO_B64__", WALL_LOGO_B64.trim());
+    let builder = builder
+        .initialization_script_for_all_frames(LEGACY_WEBKIT_POLYFILL)
+        .initialization_script_for_all_frames(brand_script)
+        // Harness 后端只跑在本机回环地址（http://127.0.0.1:{port}）。Windows 下的 WebView2
+        // 走系统代理（WinHTTP/IE 设置），即便“代理绕过列表”里写了 127.* ，Chromium 仍可能把
+        // 回环地址交给代理，导致 iframe 加载 127.0.0.1:{port} 报“连接被拒”。
+        // WebView 只承载本地内容、本就不需要代理，直接禁用其代理即可直连。
+        //
+        // 注意：不要在这里追加 --disable-breakpad / --disable-crash-reporter 等崩溃上报禁用项。
+        // 曾排查过 “Error launching CrashSender.exe”：其并非 Chromium 崩溃上报触发，而是第三方
+        // 输入法（微信输入法 wetype_tip_core.dll + CrashRpt1500.dll，经 TSF 注入）抢占异常处理
+        // 后找不到自身上报器所致；这些参数压不住它，反而会绕过 Chromium 自身的崩溃诊断。
+        .additional_browser_args("--no-proxy-server");
     let window = builder.build()?;
     sync_window_background(&window);
     Ok(window)
@@ -3085,7 +3699,7 @@ fn tray_menu_label(lang: &str, id: &str) -> &'static str {
         ("en", "logs") => "Open Run Logs",
         ("en", "check-app") => "Check for App Updates…",
         ("en", "check-dsh") => "Check for Bundled dsh Updates…",
-        ("en", "quit") => "Quit DeepSeek Harness Desk",
+        ("en", "quit") => "Quit Wall Harness Desk",
         (_, "show") => "打开窗口",
         (_, "settings") => "设置…",
         (_, "start") => "启动 Harness",
@@ -3094,7 +3708,7 @@ fn tray_menu_label(lang: &str, id: &str) -> &'static str {
         (_, "logs") => "打开运行日志",
         (_, "check-app") => "检查 App 更新…",
         (_, "check-dsh") => "检查内置 dsh 更新…",
-        (_, "quit") => "退出 DeepSeek Harness Desk",
+        (_, "quit") => "退出 Wall Harness Desk",
         // All known ids are handled above; the fallback is unreachable.
         (_, _) => "",
     }
@@ -3117,13 +3731,20 @@ fn build_tray<R: tauri::Runtime>(app: &AppHandle<R>, lang: &str) -> tauri::Resul
         ])
         .build()?;
 
-    let icon = tauri::image::Image::from_bytes(include_bytes!(
-        "../../../Assets.xcassets/StatusBarIcon.imageset/statusbar_whale@2x.png"
-    ))?;
+    // macOS renders the tray icon as a template (monochrome silhouette), which
+    // needs a transparent single-color glyph — use the extracted white "wall"
+    // wordmark. Windows and Linux show the tray icon as-is, so use the full
+    // color wall icon.
+    let icon_bytes: &[u8] = if cfg!(target_os = "macos") {
+        include_bytes!("../../../Assets/statusbar_wall_mono@2x.png")
+    } else {
+        include_bytes!("../../../Assets/statusbar_wall@2x.png")
+    };
+    let icon = tauri::image::Image::from_bytes(icon_bytes)?;
 
     TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
-        .tooltip("DeepSeek Harness Desk")
+        .tooltip("Wall Harness Desk")
         .icon(icon)
         .icon_as_template(cfg!(target_os = "macos"))
         .show_menu_on_left_click(false)
@@ -3178,6 +3799,30 @@ fn setup_tray<R: tauri::Runtime>(app: &mut tauri::App<R>, state: &HarnessState) 
     build_tray(app.handle(), &current_language(state))
 }
 
+/// Fire-and-forget boot-time launch of the Harness backend so the user lands
+/// on a running instance even when the frontend bootstrap races with the
+/// `setup` hook (e.g. when the app is launched at login before the webview
+/// finishes mounting). The lifecycle mutex in `start_harness_inner`
+/// serialises this with the front-end `startHarness` call, so duplicate
+/// attempts are no-ops rather than double-spawns. No-op when the bundled
+/// runtime has not been installed yet — the front-end install flow handles
+/// that case.
+fn auto_start_harness(app: AppHandle, state: HarnessState) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        if state.auto_started_dsh.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if snapshot(&state).running {
+            return;
+        }
+        if dsh_command(&app).is_none() {
+            return;
+        }
+        let _ = start_harness_inner(&app, &state).await;
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = HarnessState {
@@ -3200,6 +3845,7 @@ pub fn run() {
         notify_interaction: Arc::new(AtomicBool::new(true)),
         pending_attention: Arc::new(AtomicI64::new(0)),
         language: Arc::new(Mutex::new("zh".to_string())),
+        auto_started_dsh: Arc::new(AtomicBool::new(false)),
     };
 
     tauri::Builder::default()
@@ -3219,6 +3865,16 @@ pub fn run() {
                 setup_tray(app, &state)?;
             }
             spawn_task_watcher(app.handle().clone(), app.state::<HarnessState>().inner().clone());
+            // Rust-side safety net: when the app is launched at login (or
+            // any cold boot where the webview might lose the race to the
+            // front-end bootstrap), kick off Harness so the user lands on
+            // a running instance. `start_harness_inner` is idempotent under
+            // the lifecycle mutex, so the front-end bootstrap remains the
+            // primary path and this only fills in when it has not run yet.
+            auto_start_harness(
+                app.handle().clone(),
+                app.state::<HarnessState>().inner().clone(),
+            );
             Ok(())
         })
         .on_menu_event(|app, event| match event.id().as_ref() {

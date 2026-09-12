@@ -1,7 +1,0 @@
-{
-  "images" : [
-    { "filename" : "statusbar_whale.png", "idiom" : "mac", "scale" : "1x" },
-    { "filename" : "statusbar_whale@2x.png", "idiom" : "mac", "scale" : "2x" }
-  ],
-  "info" : { "author" : "xcode", "version" : 1 }
-}

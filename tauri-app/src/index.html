@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <title>DeepSeek Harness Desk</title>
+    <title>Wall Harness Desk</title>
     <script>
       (() => {
         try {
@@ -26,12 +26,12 @@
   </head>
   <body>
     <main class="app-shell">
-      <section class="harness-surface" aria-label="DeepSeek Harness">
+      <section class="harness-surface" aria-label="Wall Harness">
         <div class="frame-container" id="frame-container">
           <div class="frame-loading" id="frame-loading" data-i18n="frame.loading">正在加载 Harness 页面…</div>
           <iframe
             id="harness-frame"
-            title="DeepSeek Harness Web UI"
+            title="Wall Harness Web UI"
             allow="clipboard-read; clipboard-write"
           ></iframe>
         </div>
@@ -40,7 +40,7 @@
           <div class="startup-card">
             <div class="brand-mark" aria-hidden="true">H</div>
             <div class="spinner" id="startup-spinner" aria-hidden="true"></div>
-            <h1 id="startup-title" data-i18n="startup.title.starting">正在启动 DeepSeek Harness…</h1>
+            <h1 id="startup-title" data-i18n="startup.title.starting">正在启动 Wall Harness…</h1>
             <p id="startup-message" data-i18n="startup.message.preparing">正在准备本机运行环境，请稍候。</p>
             <div class="startup-status">
               <div class="status-row">
@@ -66,7 +66,7 @@
         <section class="error-view hidden" id="error-view" aria-live="assertive">
           <div class="startup-card error-card">
             <div class="error-mark" aria-hidden="true">!</div>
-            <h1 data-i18n="startup.title.failed">DeepSeek Harness 无法启动</h1>
+            <h1 data-i18n="startup.title.failed">Wall Harness 无法启动</h1>
             <p id="error-message" data-i18n="startup.error">发生未知错误。</p>
             <div class="startup-actions">
               <button class="primary-button" id="retry-button" data-i18n="common.restart">重新启动</button>
@@ -79,7 +79,7 @@
       <section class="update-banner hidden" id="app-update-banner" aria-live="polite">
         <div class="update-banner-icon" aria-hidden="true">↓</div>
         <div class="update-banner-copy">
-          <strong>DeepSeek Harness Desk</strong>
+          <strong>Wall Harness Desk</strong>
           <span id="app-update-banner-text" data-i18n="update.banner">发现新版本</span>
         </div>
         <button class="primary-button compact-button" id="app-update-banner-install" data-i18n="update.install">更新</button>
@@ -244,7 +244,7 @@
                 </div>
                 <p class="setting-note" data-i18n="updates.note">自动更新不可用或安装失败时，可点击“打开下载页”前往 GitHub Releases 手动下载安装包。</p>
 
-                <div class="settings-section-heading" data-i18n="updates.section.dsh">内置 DeepSeek Harness / dsh</div>
+                <div class="settings-section-heading" data-i18n="updates.section.dsh">内置 Wall Harness / dsh</div>
                 <div class="settings-group">
                   <div class="setting-row stacked update-setting-row">
                     <div class="setting-info-grid">
@@ -316,7 +316,7 @@
                     <button class="toolbar-button" id="open-logs-directory-button" data-i18n="advanced.openLogsDir">打开日志目录</button>
                   </div>
                 </div>
-                <p class="setting-note" id="runtime-install-status" data-i18n="advanced.runtimeNote">首次启动会自动准备隔离的 Node.js 和 DeepSeek Harness，不依赖系统 Node.js 版本。</p>
+                <p class="setting-note" id="runtime-install-status" data-i18n="advanced.runtimeNote">首次启动会自动准备隔离的 Node.js 和 Wall Harness，不依赖系统 Node.js 版本。</p>
                 <div class="settings-section-heading" data-i18n="advanced.section.memory">内存与性能</div>
                 <div class="settings-group">
                   <label class="setting-row">
@@ -373,9 +373,9 @@
             <section class="settings-page hidden" data-settings-page="about" role="tabpanel">
               <div class="about-content">
                 <div class="about-mark" aria-hidden="true">H</div>
-                <h3>DeepSeek Harness Desk</h3>
-                <p data-i18n="about.tagline">原生跨平台 DeepSeek Harness 桌面客户端</p>
-                <p class="about-disclaimer" data-i18n="about.disclaimer">DeepSeek Harness 由 DeepSeek AI 开发。DeepSeek Harness Desk 是独立的第三方项目，不隶属于 DeepSeek AI，也未获得其认可或赞助。</p>
+                <h3>Wall Harness Desk</h3>
+                <p data-i18n="about.tagline">原生跨平台 Wall Harness 桌面客户端</p>
+                <p class="about-disclaimer" data-i18n="about.disclaimer">DeepSeek Harness 由 DeepSeek AI 开发。Wall Harness Desk 是独立的第三方项目，不隶属于 DeepSeek AI，也未获得其认可或赞助。</p>
                 <small id="about-version" data-i18n="about.version">版本检查中…</small>
               </div>
             </section>

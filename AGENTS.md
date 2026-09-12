@@ -4,20 +4,21 @@
 
 - 项目路径：`/Users/guofeng/Code/solo/deepseek-harness-desk`
 - GitHub 仓库：`misswell/deepseek-harness-desk`
-- 当前桌面客户端是 Tauri v2；旧版 SwiftUI 工程的发布事实只作为历史记录参考。
+- 当前桌面客户端是 Tauri v2 跨平台应用，代码位于 `tauri-app/`，支持 macOS、Windows、Linux。
 
 ## 完成、验证与推送
 
-- 用户偏好：本项目每次改动完成并验证通过后，自动提交并推送到 GitHub，创建新的 patch 版本 tag 和正式 GitHub Release；推送完成后在回复中附上 commit、Release 和相关资产链接。
-- 正式发布必须使用认证签名和 Apple 公证后的包，不能把本地未公证 ZIP 当作正式发布包。
+- 用户偏好：**只提交代码，不打 tag、不发布 Release。** 每次改动完成并验证通过后，提交（commit）并推送到 GitHub 即可，推送后附上 commit 链接；不再创建 patch 版本 tag 与正式 GitHub Release。
+- **提交前必须让用户确认待提交文件列表**：先用 `git status` / `git diff --stat` 列出将纳入提交的文件，用户确认无误后再执行 `git commit`；默认排除 `.workbuddy/`、`target/`、本地构建产物与凭据类目录，避免误提交个人/缓存数据。
+- 正式发布（含 tag 与 Release）仅在用户明确要求时才执行，走下方「正式发布与公证」流程，且必须使用认证签名和 Apple 公证后的包，不能把本地未公证产物当作正式发布包。
 - 每次本地编译前，删除项目根目录旧的 `build-test-*`、`build-debug-*`、`build-ui-debug`；不要删除正式发布产物目录。
 
 ## 正式发布与公证
 
-- 正式发布走 `.github/workflows/release.yml`：tag push 或手动指定 tag → Archive → Developer ID Export → zip → Apple notarization → staple/validate → 创建或更新 Release。
+- 正式发布走 `.github/workflows/release.yml`：tag push 或手动指定 tag → 分平台 Tauri 构建（macOS arm64/x64、Windows、Linux）→ Apple 签名与公证（macOS）→ 创建或更新 Release。
 - 工作流优先使用 `APPLE_API_KEY_ID`、`APPLE_API_ISSUER_ID`、`APPLE_API_PRIVATE_KEY`；三者均未配置时回退 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。
 - GitHub Actions runner 无法读取本机 Keychain profile；认证缺失时必须明确指出缺少的 Secret，不得绕过公证。
-- 正式构建必须走 `xcodebuild archive` + `xcodebuild -exportArchive -exportOptionsPlist ExportOptions-DeveloperID.plist`；普通 `xcodebuild build` 产物带 `get-task-allow` 且没有 secure timestamp，不能用于公证。
+- 正式构建在 CI 中通过 `tauri-apps/tauri-action` 执行，本地验证使用 `cd tauri-app && npm run tauri build`；macOS 签名与公证由 CI Secret 驱动，本地未公证包不能当作正式发布。
 - 本机曾验证的签名身份：`Developer ID Application: Guofeng Liu (U8U443D7ZL)`。只有在当前会话实际验证成功后才能复用 `notarytool` profile，不能凭历史名称猜测可用性。
 - 不输出或提交 Apple 密码、API 私钥、Sparkle 私钥或其他签名秘密。
 
@@ -63,7 +64,7 @@
 
 ## 退出与在线更新
 
-- macOS 退出使用 `ApplicationTerminationCoordinator`，优雅停止最多等待 8 秒，超时调用 `forceStopImmediately()`；`NSApp.reply(toApplicationShouldTerminate:)` 只能调用一次。
+- 退出时必须优雅停止 Harness 子进程，超时兜底强制结束；主动退出需同时验证 App 进程与 Harness 子进程消失。
 - 在线更新替换脚本必须通过 `nohup` 脱离旧 App 生命周期，使用 `open -n` 启动新实例，写入 `~/Library/Logs/DeepSeek Harness Desk/update.log`，校验真实 PID 和路径；启动失败必须回滚旧 App。
 
 ## 构建缓存
