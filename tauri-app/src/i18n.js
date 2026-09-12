@@ -18,10 +18,10 @@ export const LANGUAGES = [
 const messages = {
   zh: {
     // Startup / frame
-    "startup.title.starting": "正在启动 DeepSeek Harness…",
+    "startup.title.starting": "正在启动 Wall Harness…",
     "startup.title.running": "Harness 已启动",
-    "startup.title.failed": "DeepSeek Harness 无法启动",
-    "startup.title.stopped": "DeepSeek Harness 已停止",
+    "startup.title.failed": "Wall Harness 无法启动",
+    "startup.title.stopped": "Wall Harness 已停止",
     "startup.message.preparing": "正在准备本机运行环境，请稍候。",
     "startup.message.starting": "正在启动 DeepSeek Harness…（端口 {port}）",
     "startup.message.stopped": "点击启动按钮重新打开 Harness。",
@@ -136,7 +136,7 @@ const messages = {
     "advanced.recheck": "重新检查",
     "advanced.openDir": "打开目录",
     "advanced.openLogsDir": "打开日志目录",
-    "advanced.runtimeNote": "首次启动会自动准备隔离的 Node.js 和 DeepSeek Harness，不依赖系统 Node.js 版本。",
+    "advanced.runtimeNote": "首次启动会自动准备隔离的 Node.js 和 Wall Harness，不依赖系统 Node.js 版本。",
     "advanced.section.memory": "内存与性能",
     "advanced.memorySaver": "窗口隐藏时释放 Harness 页面内存",
     "advanced.memorySaverDesc": "关闭窗口到菜单栏/托盘时销毁主 WebView 以释放渲染进程内存；重新打开窗口时页面会重新加载，需要短暂等待。",
@@ -213,10 +213,10 @@ const messages = {
     "error.unexpected": "发生未知错误，请查看运行日志。",
   },
   en: {
-    "startup.title.starting": "Starting DeepSeek Harness…",
+    "startup.title.starting": "Starting Wall Harness…",
     "startup.title.running": "Harness started",
-    "startup.title.failed": "DeepSeek Harness failed to start",
-    "startup.title.stopped": "DeepSeek Harness stopped",
+    "startup.title.failed": "Wall Harness failed to start",
+    "startup.title.stopped": "Wall Harness stopped",
     "startup.message.preparing": "Preparing your local environment, please wait.",
     "startup.message.starting": "Starting DeepSeek Harness… (port {port})",
     "startup.message.stopped": "Click the start button to reopen Harness.",
@@ -341,8 +341,8 @@ const messages = {
     "advanced.notifyInteractionDesc": "Notify you when the Harness asks a question or requests approval.",
     "advanced.notifyNote": "Notifications only fire while the window is unfocused so they never interrupt your work; the badge clears when you return.",
 
-    "about.tagline": "Native cross-platform DeepSeek Harness desktop client",
-    "about.disclaimer": "DeepSeek Harness is developed by DeepSeek AI. DeepSeek Harness Desk is an independent third-party project, not affiliated with or endorsed by DeepSeek AI.",
+    "about.tagline": "Native cross-platform Wall Harness desktop client",
+    "about.disclaimer": "DeepSeek Harness is developed by DeepSeek AI. Wall Harness Desk is an independent third-party project, not affiliated with or endorsed by DeepSeek AI.",
     "about.version": "Checking version…",
 
     "runtime.builtin": "Bundled Node + dsh",

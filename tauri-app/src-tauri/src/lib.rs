@@ -82,10 +82,10 @@ const LEGACY_WEBKIT_POLYFILL: &str = r#"
   }
 })();
 "#;
-/// wall 品牌图标（128px PNG 的 base64），编译进二进制，供注入脚本内嵌使用。
+/// Wall 品牌图标（128px PNG 的 base64），编译进二进制，供注入脚本内嵌使用。
 const WALL_LOGO_B64: &str = include_str!("../brand/wall-logo-128.b64");
 
-/// 把 Harness 侧边栏的 DeepSeek 标识替换为 wall 品牌标识（图标 + 文字）。
+/// 把 Harness 侧边栏的 DeepSeek 标识替换为 Wall 品牌标识（图标 + 文字）。
 ///
 /// dsh 的 web 前端是 npm 包里的打包产物，升级/重装会被覆盖，所以不在磁盘上改它，
 /// 而是在 App 侧注入脚本、运行时替换 DOM 节点：不碰 dsh 的任何文件，也不影响升级。
@@ -95,14 +95,14 @@ const WALL_LOGO_B64: &str = include_str!("../brand/wall-logo-128.b64");
 ///
 /// 排版常量取自 wordmark SVG（viewBox `0 0 182 24`）的实测几何：字母区左边缘 26.96、
 /// 徽标字母 HARNESS 的 path 包围盒高约 7.2、徽标 rect 的 x 为 129.348。
-/// wall 文字不再去拟合原 deepseek 字母，而是直接按 HARNESS 的实际高度做等比例缩放，
+/// Wall 文字不再去拟合原 deepseek 字母，而是直接按 HARNESS 的实际高度做等比例缩放，
 /// 因此换字体、换平台也不会跑版。
 const HARNESS_BRAND_SCRIPT: &str = r#"
 (function () {
   try {
     var NS = "http://www.w3.org/2000/svg";
     var WALL = "data:image/png;base64,__WALL_LOGO_B64__";
-    var LABEL = "wall";
+    var LABEL = "Wall";
     var WHALE_SEL = 'g[clip-path="url(#dsh-wordmark-whale-clip)"]';
     var BADGE_SEL = 'g[clip-path="url(#dsh-wordmark-badge-clip)"]';
     var TEXT_X = 26.96;     // 原 "deepseek" 字母区左边缘
@@ -1630,11 +1630,11 @@ fn install_dsh_package(
         .collect::<String>();
     Err(if details.is_empty() {
         format!(
-            "npm 安装 DeepSeek Harness 失败（退出码 {:?}）。",
+            "npm 安装 Wall Harness 失败（退出码 {:?}）。",
             output.status.code()
         )
     } else {
-        format!("npm 安装 DeepSeek Harness 失败：{details}")
+        format!("npm 安装 Wall Harness 失败：{details}")
     })
 }
 
@@ -1655,7 +1655,7 @@ async fn install_runtime_inner(app: &AppHandle, state: &HarnessState) -> Result<
     emit_runtime_progress(
         app,
         state,
-        "开始安装内置 Node.js 和 DeepSeek Harness…",
+        "开始安装内置 Node.js 和 Wall Harness…",
         Some(0.0),
         false,
         None,
@@ -1713,7 +1713,7 @@ async fn install_runtime_inner(app: &AppHandle, state: &HarnessState) -> Result<
             emit_runtime_progress(
                 app,
                 state,
-                format!("正在安装 DeepSeek Harness {DSH_VERSION}…"),
+                format!("正在安装 Wall Harness {DSH_VERSION}…"),
                 Some(0.78),
                 false,
                 None,
@@ -1739,7 +1739,7 @@ async fn install_runtime_inner(app: &AppHandle, state: &HarnessState) -> Result<
         }
 
         if !is_executable(&dsh_executable(&dsh_root)) {
-            return Err("DeepSeek Harness 安装后未找到 dsh 命令。".to_string());
+            return Err("Wall Harness 安装后未找到 dsh 命令。".to_string());
         }
         Ok(())
     }
@@ -2112,7 +2112,7 @@ fn launch_macos_replacement(
     let _ = output.id();
     emit_update_progress(
         app,
-        "更新完成，正在重启 DeepSeek Harness Desk…",
+        "更新完成，正在重启 Wall Harness Desk…",
         Some(1.0),
         true,
         None,
@@ -3303,7 +3303,7 @@ fn set_launch_at_login(enabled: bool) -> Result<(), String> {
             fs::create_dir_all(&autostart)
                 .map_err(|error| format!("创建登录启动目录失败：{error}"))?;
             let contents = format!(
-                "[Desktop Entry]\nType=Application\nName=DeepSeek Harness Desk\nExec=\\\"{}\\\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+                "[Desktop Entry]\nType=Application\nName=Wall Harness Desk\nExec=\\\"{}\\\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
                 executable.to_string_lossy().replace('"', "\\\"")
             );
             fs::write(&desktop, contents)
@@ -3483,7 +3483,7 @@ fn main_window_webview_configuration() -> Retained<WKWebViewConfiguration> {
     let marker = objc2::MainThreadMarker::new()
         .expect("WKWebView configuration must be created on the main thread");
     let config = unsafe { WKWebViewConfiguration::new(marker) };
-    let display_name = NSString::from_str("DeepSeek Harness Desk");
+    let display_name = NSString::from_str("Wall Harness Desk");
 
     // macOS labels the separate WebKit content process with the page origin by
     // default. Set its process display name so Activity Monitor attributes it
@@ -3517,7 +3517,9 @@ fn create_main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<We
         // 走系统代理（WinHTTP/IE 设置），即便“代理绕过列表”里写了 127.* ，Chromium 仍可能把
         // 回环地址交给代理，导致 iframe 加载 127.0.0.1:{port} 报“连接被拒”。
         // WebView 只承载本地内容、本就不需要代理，直接禁用其代理即可直连。
-        .additional_browser_args("--no-proxy-server");
+        // 同时禁用 Chromium 的 breakpad/crashpad 崩溃上报，避免某些 WebView2 运行时
+        // 中 CrashSender.exe 缺失或被安全软件误删时弹出 “Error launching CrashSender.exe”。
+        .additional_browser_args("--no-proxy-server --disable-breakpad");
     let window = builder.build()?;
     sync_window_background(&window);
     Ok(window)
@@ -3694,7 +3696,7 @@ fn tray_menu_label(lang: &str, id: &str) -> &'static str {
         ("en", "logs") => "Open Run Logs",
         ("en", "check-app") => "Check for App Updates…",
         ("en", "check-dsh") => "Check for Bundled dsh Updates…",
-        ("en", "quit") => "Quit DeepSeek Harness Desk",
+        ("en", "quit") => "Quit Wall Harness Desk",
         (_, "show") => "打开窗口",
         (_, "settings") => "设置…",
         (_, "start") => "启动 Harness",
@@ -3703,7 +3705,7 @@ fn tray_menu_label(lang: &str, id: &str) -> &'static str {
         (_, "logs") => "打开运行日志",
         (_, "check-app") => "检查 App 更新…",
         (_, "check-dsh") => "检查内置 dsh 更新…",
-        (_, "quit") => "退出 DeepSeek Harness Desk",
+        (_, "quit") => "退出 Wall Harness Desk",
         // All known ids are handled above; the fallback is unreachable.
         (_, _) => "",
     }
@@ -3739,7 +3741,7 @@ fn build_tray<R: tauri::Runtime>(app: &AppHandle<R>, lang: &str) -> tauri::Resul
 
     TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
-        .tooltip("DeepSeek Harness Desk")
+        .tooltip("Wall Harness Desk")
         .icon(icon)
         .icon_as_template(cfg!(target_os = "macos"))
         .show_menu_on_left_click(false)
