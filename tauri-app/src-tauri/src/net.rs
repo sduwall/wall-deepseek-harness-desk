@@ -1,0 +1,80 @@
+#![allow(unused_imports)] // 兄弟模块 glob 导入属有意设计，未用到的不产生告警
+use crate::prelude::*;
+
+use crate::config::*;
+use crate::models::*;
+use crate::version::*;
+use crate::util::*;
+use crate::dsh::*;
+use crate::runtime::*;
+use crate::update::*;
+use crate::window::*;
+use crate::platform::*;
+use crate::tray::*;
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn macos_proxy_url_from_scutil(output: &str, scheme: &str) -> Option<String> {
+    let prefix = if scheme.eq_ignore_ascii_case("https") {
+        "HTTPS"
+    } else {
+        "HTTP"
+    };
+    let value = |key: &str| {
+        output.lines().find_map(|line| {
+            let (candidate, value) = line.trim().split_once(" : ")?;
+            (candidate == key).then(|| value.trim())
+        })
+    };
+
+    if value(&format!("{prefix}Enable"))? != "1" {
+        return None;
+    }
+    let host = value(&format!("{prefix}Proxy"))?;
+    let port = value(&format!("{prefix}Port"))?.parse::<u16>().ok()?;
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    Some(format!("http://{host}:{port}"))
+}
+
+
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_system_proxy_output() -> Option<String> {
+    let output = Command::new("/usr/sbin/scutil")
+        .arg("--proxy")
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+
+pub(crate) fn outbound_http_client(
+    timeout: Duration,
+    user_agent: &str,
+    http1_only: bool,
+) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .user_agent(user_agent);
+    if http1_only {
+        builder = builder.http1_only();
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some(settings) = macos_system_proxy_output() {
+        if let Some(proxy_url) = macos_proxy_url_from_scutil(&settings, "http") {
+            builder = builder.proxy(reqwest::Proxy::http(proxy_url)?);
+        }
+        if let Some(proxy_url) = macos_proxy_url_from_scutil(&settings, "https") {
+            builder = builder.proxy(reqwest::Proxy::https(proxy_url)?);
+        }
+    }
+
+    builder.build()
+}
+
