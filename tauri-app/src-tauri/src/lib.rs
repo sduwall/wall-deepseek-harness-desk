@@ -3517,9 +3517,12 @@ fn create_main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<We
         // 走系统代理（WinHTTP/IE 设置），即便“代理绕过列表”里写了 127.* ，Chromium 仍可能把
         // 回环地址交给代理，导致 iframe 加载 127.0.0.1:{port} 报“连接被拒”。
         // WebView 只承载本地内容、本就不需要代理，直接禁用其代理即可直连。
-        // 同时禁用 Chromium 的 breakpad/crashpad 崩溃上报，避免某些 WebView2 运行时
-        // 中 CrashSender.exe 缺失或被安全软件误删时弹出 “Error launching CrashSender.exe”。
-        .additional_browser_args("--no-proxy-server --disable-breakpad");
+        //
+        // 注意：不要在这里追加 --disable-breakpad / --disable-crash-reporter 等崩溃上报禁用项。
+        // 曾排查过 “Error launching CrashSender.exe”：其并非 Chromium 崩溃上报触发，而是第三方
+        // 输入法（微信输入法 wetype_tip_core.dll + CrashRpt1500.dll，经 TSF 注入）抢占异常处理
+        // 后找不到自身上报器所致；这些参数压不住它，反而会绕过 Chromium 自身的崩溃诊断。
+        .additional_browser_args("--no-proxy-server");
     let window = builder.build()?;
     sync_window_background(&window);
     Ok(window)
