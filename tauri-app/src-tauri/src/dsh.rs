@@ -351,6 +351,55 @@ pub(crate) fn is_managed_harness_command(
 }
 
 
+// Cross-platform process enumeration: returns (pid, parent_pid, command_line)
+// for every visible process. On Windows the legacy /bin/ps path used to fail
+// silently, which caused existing_dsh_web_process_ids to return an empty list
+// and let stale dsh instances keep holding the task-board ledger lock.
+#[cfg(target_os = "windows")]
+fn list_processes() -> Vec<(u32, u32, String)> {
+    let script = "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object { $c = if ($_.CommandLine) { $_.CommandLine } else { '' }; \"$($_.ProcessId)|$($_.ParentProcessId)|$c\" }";
+    let Ok(out) = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut it = line.splitn(3, '|');
+            let pid = it.next()?.trim().parse::<u32>().ok()?;
+            let ppid = it.next()?.trim().parse::<u32>().ok()?;
+            let cmd = it.next().unwrap_or("").to_string();
+            Some((pid, ppid, cmd))
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn list_processes() -> Vec<(u32, u32, String)> {
+    let Ok(out) = Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid=,command="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let fields = line.trim_start();
+            let pid_text = fields.split_whitespace().next()?;
+            let after_pid = fields.strip_prefix(pid_text)?.trim_start();
+            let ppid_text = after_pid.split_whitespace().next()?;
+            let cmd = after_pid.strip_prefix(ppid_text)?.trim_start().to_string();
+            let pid = pid_text.parse::<u32>().ok()?;
+            let ppid = ppid_text.parse::<u32>().ok()?;
+            Some((pid, ppid, cmd))
+        })
+        .collect()
+}
+
+
 pub(crate) fn existing_dsh_web_process_ids(app: &AppHandle) -> Vec<u32> {
     // Any dsh the user might have launched locally — managed installs,
     // `~/.local/bin/dsh` wrapper, DSH_BIN, or PATH-resolved dsh — counts as
@@ -377,35 +426,15 @@ pub(crate) fn existing_dsh_web_process_ids(app: &AppHandle) -> Vec<u32> {
         .chain(tracked_child_pid(app))
         .collect();
 
-    let Ok(output) = Command::new("/bin/ps")
-        .args(["-axo", "pid=,ppid=,command="])
-        .output()
-    else {
-        return Vec::new();
-    };
-
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let fields = line.trim_start();
-            let pid_text = fields.split_whitespace().next()?;
-            let after_pid = fields.strip_prefix(pid_text)?.trim_start();
-            let parent_pid_text = after_pid.split_whitespace().next()?;
-            let command = after_pid.strip_prefix(parent_pid_text)?.trim_start();
-            let pid = pid_text.parse::<u32>().ok()?;
-            let parent_pid = parent_pid_text.parse::<u32>().ok()?;
-
-            // Skip the App, our managed child, and anything we directly
-            // spawned. The remaining set is the "local dsh web server" we
-            // want to clear out before starting our own instance so the
-            // 3080–3099 range is free.
+    list_processes()
+        .into_iter()
+        .filter_map(|(pid, parent_pid, command)| {
             if exclude.contains(&pid) || exclude.contains(&parent_pid) {
                 return None;
             }
-
             executable_paths
                 .iter()
-                .any(|path| is_managed_harness_command(command, path, PORT_START, PORT_END))
+                .any(|path| is_managed_harness_command(&command, path, PORT_START, PORT_END))
                 .then_some(pid)
         })
         .collect()
@@ -422,22 +451,13 @@ pub(crate) fn tracked_child_pid(app: &AppHandle) -> Option<u32> {
 }
 
 
+// Walk the process tree rooted at `root_pid` and return every descendant pid.
+// Only used by the Unix terminate implementation; on Windows `taskkill /T`
+// handles subtree termination natively.
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn descendant_pids(root_pid: u32) -> Vec<u32> {
-    let Ok(output) = Command::new("/bin/ps")
-        .args(["-axo", "pid=,ppid="])
-        .output()
-    else {
-        return Vec::new();
-    };
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let mut fields = line.trim_start().split_whitespace();
-        let Some(pid) = fields.next().and_then(|p| p.parse::<u32>().ok()) else {
-            continue;
-        };
-        let Some(ppid) = fields.next().and_then(|p| p.parse::<u32>().ok()) else {
-            continue;
-        };
+    for (pid, ppid) in list_processes().into_iter().map(|(p, pp, _)| (p, pp)) {
         children.entry(ppid).or_default().push(pid);
     }
     let mut result = Vec::new();
@@ -454,6 +474,22 @@ pub(crate) fn descendant_pids(root_pid: u32) -> Vec<u32> {
 }
 
 
+#[cfg(target_os = "windows")]
+#[allow(dead_code)] // only consumed by the Unix terminate implementation
+pub(crate) fn process_is_alive(pid: u32) -> bool {
+    // tasklist CSV format includes the quoted PID: ...,"<pid>",...
+    Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output()
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|line| line.contains(&format!(",\"{pid}\",")))
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn process_is_alive(pid: u32) -> bool {
     Command::new("/bin/kill")
         .args(["-0", &pid.to_string()])
@@ -463,6 +499,16 @@ pub(crate) fn process_is_alive(pid: u32) -> bool {
 }
 
 
+// Windows has no graceful TERM signal; taskkill /T /F atomically tears down
+// the target process and all of its descendants in a single call.
+#[cfg(target_os = "windows")]
+pub(crate) fn terminate_dsh_web_process(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .status();
+}
+
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn terminate_dsh_web_process(pid: u32) {
     // Walk the process tree instead of signalling the whole process group:
     // user-launched dsh web servers share their parent shell's pgrp, and
@@ -964,7 +1010,7 @@ pub(crate) async fn start_harness_inner(
         .no_proxy()
         .build()
         .map_err(|error| format!("创建健康检查客户端失败：{error}"))?;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
 
     loop {
         if !snapshot(state).running {
@@ -982,7 +1028,7 @@ pub(crate) async fn start_harness_inner(
         }
 
         if Instant::now() >= deadline {
-            let message = format!("dsh 在 30 秒内未就绪：{url}");
+            let message = format!("dsh 在 60 秒内未就绪：{url}");
             stop_harness_inner(app, state);
             set_last_error(state, Some(message.clone()));
             emit_log(app, &state.logs, "desk", &message);

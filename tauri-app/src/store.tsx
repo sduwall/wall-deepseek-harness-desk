@@ -906,8 +906,14 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         const unsubZoomReset = await listen("zoom-reset", () =>
           applyZoom(DEFAULT_ZOOM, { announce: true }),
         );
-        const unsubCheckApp = await listen("check-app-update", () => checkAppUpdate(true));
-        const unsubCheckDsh = await listen("check-dsh-update", () => checkDshUpdate(false, true));
+        const unsubCheckApp = await listen("check-app-update", () => {
+          patch({ settingsOpen: true, settingsTab: "updates" });
+          void checkAppUpdate(true);
+        });
+        const unsubCheckDsh = await listen("check-dsh-update", () => {
+          patch({ settingsOpen: true, settingsTab: "updates" });
+          void checkDshUpdate(false, true);
+        });
         const unsubOpenLogs = await listen("open-logs", () => openLogs());
         const unsubStart = await listen("start-harness", () => startHarness());
         const unsubRestart = await listen("restart-harness", () => restartHarness());
@@ -975,6 +981,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       };
       void register();
     }
+
+    void setup();
 
     return () => {
       cancelled = true;

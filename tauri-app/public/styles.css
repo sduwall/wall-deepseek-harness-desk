@@ -38,6 +38,11 @@ body {
   overflow: hidden;
 }
 
+#root {
+  width: 100%;
+  height: 100%;
+}
+
 body {
   color: var(--ink);
   background: var(--window);

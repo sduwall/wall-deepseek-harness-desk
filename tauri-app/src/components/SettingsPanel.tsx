@@ -428,6 +428,7 @@ function AboutTab() {
 export function SettingsPanel() {
   const { state, t, closePanels } = useHarness();
   if (!state.settingsOpen) return null;
+  const tab = state.settingsTab;
   return (
     <section className="panel settings-panel" id="settings-panel" aria-label={t("settings.title")}>
       <div className="panel-heading">
@@ -446,11 +447,11 @@ export function SettingsPanel() {
           ))}
         </nav>
         <div className="settings-pages">
-          <GeneralTab />
-          <UpdatesTab />
-          <HarnessTab />
-          <AdvancedTab />
-          <AboutTab />
+          {tab === "general" && <GeneralTab />}
+          {tab === "updates" && <UpdatesTab />}
+          {tab === "harness" && <HarnessTab />}
+          {tab === "advanced" && <AdvancedTab />}
+          {tab === "about" && <AboutTab />}
         </div>
       </div>
     </section>

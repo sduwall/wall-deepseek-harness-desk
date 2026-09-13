@@ -1,0 +1,8 @@
+# pnpm v10.26+ 构建脚本审批配置（v11 起旧的 package.json
+# "pnpm.onlyBuiltDependencies" 被移除，统一改到这里的 allowBuilds）。
+# 未列入的依赖默认不允许跑 install/postinstall；strictDepBuilds 默认 true 时会报
+# ERR_PNPM_IGNORED_BUILDS 并使 install 非零退出（tauri 打包前的依赖自检因此失败）。
+# esbuild 的 postinstall 仅校验平台二进制；Windows 上二进制由可选依赖
+# @esbuild/win32-x64 直接提供，这里显式批准以让本地与 CI 的依赖自检通过。
+allowBuilds:
+  esbuild: true

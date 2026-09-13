@@ -5,8 +5,8 @@
   "identifier": "com.deepseek.harnessdesk",
   "mainBinaryName": "deepseek-harness-desk",
   "build": {
-    "beforeDevCommand": "npm run dev",
-    "beforeBuildCommand": "npm run build:ui",
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "pnpm build:ui",
     "devUrl": "http://localhost:1420",
     "frontendDist": "../dist"
   },
