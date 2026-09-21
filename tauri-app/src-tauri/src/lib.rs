@@ -29,6 +29,7 @@ pub fn run() {
         keep_alive_after_window_destroy: Arc::new(AtomicBool::new(false)),
         main_window_recreating: Arc::new(AtomicBool::new(false)),
         dsh_path: Arc::new(Mutex::new(None)),
+        web_token: Arc::new(Mutex::new(None)),
         logs: Arc::new(Mutex::new(VecDeque::new())),
         last_error: Arc::new(Mutex::new(None)),
         last_exit_code: Arc::new(Mutex::new(None)),

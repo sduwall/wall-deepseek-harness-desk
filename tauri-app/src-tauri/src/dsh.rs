@@ -702,6 +702,67 @@ pub(crate) fn emit_log(
 }
 
 
+/// 从 dsh stdout 的 `dsh web: <url>` 行提取 process launch token。
+/// dsh >= 0.1.5 打印的 URL 形如：
+/// `dsh web: http://127.0.0.1:3080/?token=Abc_-123 (LAN: http://10.0.0.5:3080/?token=...)`
+/// 取循环地址那一个 token（第一个 token= 之后到 `&` / 空白 / `)` 为止）。
+pub(crate) fn extract_announced_web_token(message: &str) -> Option<String> {
+    let after_prefix = message.strip_prefix("dsh web:")?.trim_start();
+    // 只解析该 URL 的查询串；URL 到空白结束。
+    let url = after_prefix.split_whitespace().next()?;
+    let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix("token=") {
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// stdout 专用读取器：行为与 `spawn_output_reader` 一致，但额外从
+/// `dsh web:` 行捕获 launch token 写入 `web_token`，并把首屏 URL 重写为
+/// 带 token 的形式落到日志（便于排查）。token 只在首次出现时捕获一次。
+pub(crate) fn spawn_stdout_token_reader<R>(
+    reader: R,
+    app: AppHandle,
+    state: HarnessState,
+) where
+    R: Read + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(reader);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let message = String::from_utf8_lossy(&line)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string();
+                    if message.is_empty() {
+                        continue;
+                    }
+                    if let Some(token) = extract_announced_web_token(&message) {
+                        if let Ok(mut guard) = state.web_token.lock() {
+                            if guard.is_none() {
+                                *guard = Some(token);
+                            }
+                        }
+                    }
+                    emit_log(&app, &state.logs, "stdout", message);
+                }
+                Err(error) => {
+                    emit_log(&app, &state.logs, "stdout", format!("读取进程输出失败：{error}"));
+                    break;
+                }
+            }
+        }
+    });
+}
+
 pub(crate) fn spawn_output_reader<R>(
     reader: R,
     app: AppHandle,
@@ -795,7 +856,17 @@ pub(crate) fn snapshot(state: &HarnessState) -> HarnessStatus {
     }
 
     let port = state.port.load(Ordering::Relaxed);
-    let url = running.then(|| format!("http://127.0.0.1:{port}"));
+    // dsh >= 0.1.5 要求根路径带 launch token，否则 401。把 token 拼进对外
+    // URL，前端 iframe 直接拿到可访问的地址；旧版 dsh 无 token，退化为干净 URL。
+    let token = state
+        .web_token
+        .lock()
+        .ok()
+        .and_then(|token| token.clone());
+    let url = running.then(|| match &token {
+        Some(token) => format!("http://127.0.0.1:{port}/?token={token}"),
+        None => format!("http://127.0.0.1:{port}"),
+    });
     let dsh_path = if running {
         state.dsh_path.lock().ok().and_then(|path| {
             path.as_ref()
@@ -849,6 +920,10 @@ pub(crate) fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
     state.port.store(0, Ordering::Relaxed);
     if let Ok(mut path) = state.dsh_path.lock() {
         *path = None;
+    }
+    // token 与具体进程绑定，进程没了旧 token 即失效，清空以便下次重新捕获。
+    if let Ok(mut token) = state.web_token.lock() {
+        *token = None;
     }
     set_exit_code(state, None);
 
@@ -982,7 +1057,7 @@ pub(crate) async fn start_harness_inner(
     }
 
     if let Some(stdout) = stdout {
-        spawn_output_reader(stdout, app.clone(), state.logs.clone(), "stdout");
+        spawn_stdout_token_reader(stdout, app.clone(), state.clone());
     }
     if let Some(stderr) = stderr {
         spawn_output_reader(stderr, app.clone(), state.logs.clone(), "stderr");
@@ -1005,11 +1080,20 @@ pub(crate) async fn start_harness_inner(
     // HTTP(S)_PROXY（例如指向某个本地代理），reqwest 默认会把这次请求也交给代理，
     // 而代理通常无法转发回环地址，导致探活永远拿不到 200、Harness 被误判为启动失败。
     // 显式禁用该客户端的代理，保证本地探活直连。
+    // 普通健康检查客户端：旧版 dsh（无鉴权）根路径直接 200。
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(1200))
         .no_proxy()
         .build()
         .map_err(|error| format!("创建健康检查客户端失败：{error}"))?;
+    // 鉴权版探测客户端：不跟随重定向。带 token 的根路径校验通过后服务端
+    // 返回 303（Set-Cookie → Location: /），以 303 作为「鉴权可用」信号。
+    let auth_client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(1200))
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| format!("创建鉴权健康检查客户端失败：{error}"))?;
     let deadline = Instant::now() + Duration::from_secs(60);
 
     loop {
@@ -1020,11 +1104,30 @@ pub(crate) async fn start_harness_inner(
             return Err(message);
         }
 
-        if let Ok(response) = client.get(&url).send().await {
-            if response.status().is_success() {
-                emit_log(app, &state.logs, "desk", format!("Harness 已就绪：{url}"));
-                return Ok(snapshot(state));
+        // token 由 stdout 读取器异步写入；每轮取最新值，决定走鉴权探测还是
+        // 旧版 200 探测。token 在服务就绪后才打印，故出现即接近可用。
+        let token = state
+            .web_token
+            .lock()
+            .ok()
+            .and_then(|token| token.clone());
+        let ready = match &token {
+            Some(token) => {
+                let probe = format!("{url}/?token={token}");
+                matches!(
+                    auth_client.get(&probe).send().await,
+                    Ok(response) if response.status() == reqwest::StatusCode::SEE_OTHER
+                )
             }
+            None => matches!(
+                client.get(&url).send().await,
+                Ok(response) if response.status().is_success()
+            ),
+        };
+
+        if ready {
+            emit_log(app, &state.logs, "desk", format!("Harness 已就绪：{url}"));
+            return Ok(snapshot(state));
         }
 
         if Instant::now() >= deadline {

@@ -21,6 +21,11 @@ pub(crate) struct HarnessState {
     pub(crate) keep_alive_after_window_destroy: Arc<AtomicBool>,
     pub(crate) main_window_recreating: Arc<AtomicBool>,
     pub(crate) dsh_path: Arc<Mutex<Option<PathBuf>>>,
+    // dsh >= 0.1.5 在 `dsh web: <url>` 行里附带一个 process launch token
+    // （query 参数 token=...）。浏览器根路径必须带它换取鉴权 cookie，否则
+    // 根页面与 /api 一律 401。desk 从 stdout 解析后存这里；旧版 dsh 没有
+    // token，此字段为 None，整条链路回退到旧的无鉴权行为。
+    pub(crate) web_token: Arc<Mutex<Option<String>>>,
     pub(crate) logs: Arc<Mutex<VecDeque<HarnessLog>>>,
     pub(crate) last_error: Arc<Mutex<Option<String>>>,
     pub(crate) last_exit_code: Arc<Mutex<Option<i32>>>,

@@ -14,6 +14,39 @@ use crate::tray::*;
 
 
 #[test]
+fn web_token_extraction_from_announced_url() {
+    // 标准 loopback URL，无 LAN 段
+    assert_eq!(
+        extract_announced_web_token("dsh web: http://127.0.0.1:3080/?token=Abc_-123xyz"),
+        Some("Abc_-123xyz".to_string())
+    );
+    // 带 LAN 段（token 取 loopback 那个，即第一个 URL）
+    assert_eq!(
+        extract_announced_web_token(
+            "dsh web: http://127.0.0.1:3080/?token=Lp1 (LAN: http://10.0.0.7:3080/?token=Lp2)"
+        ),
+        Some("Lp1".to_string())
+    );
+    // token 不是第一个查询参数
+    assert_eq!(
+        extract_announced_web_token("dsh web: http://127.0.0.1:3080/?foo=1&token=Tk9&bar=2"),
+        Some("Tk9".to_string())
+    );
+    // 旧版 dsh：无 token query → None
+    assert_eq!(
+        extract_announced_web_token("dsh web: http://127.0.0.1:3080/"),
+        None
+    );
+    // 完全不相关的行
+    assert_eq!(extract_announced_web_token("some other stdout line"), None);
+    // 空 token 值不接受
+    assert_eq!(
+        extract_announced_web_token("dsh web: http://127.0.0.1:3080/?token="),
+        None
+    );
+}
+
+#[test]
 fn window_background_colors_follow_system_theme() {
     assert_eq!(
         window_background_color(Theme::Light),

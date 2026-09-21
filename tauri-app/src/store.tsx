@@ -395,6 +395,17 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       const status = (await call("harness_status")) as HarnessStatus;
       const wasRunning = stateRef.current.status?.running === true;
       if (status.running) {
+        // While a start/restart command is in flight, don't let this poller
+        // jump to "running" and navigate early: for token-protected dsh the
+        // snapshot url is token-less until the launch token is parsed, which
+        // would make the iframe hit a 401 before self-healing. The awaited
+        // start/restart command returns the finalized (token) url and drives
+        // the transition; just mirror the raw status meanwhile.
+        if (stateRef.current.busy &&
+            (stateRef.current.busyOperation === "start")) {
+          patch({ status });
+          return;
+        }
         patch({ status, phase: "running" });
         if (!wasRunning) {
           // Switching from not-running/starting to running: clear the frame
