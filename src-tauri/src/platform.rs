@@ -285,7 +285,7 @@ pub(crate) fn apply_macos_dock_icon(_use_black_variant: bool) {
     // UI for back-compat, but the brand icon was unified to the wall icon.
     // Both variants resolve to the same asset until a second custom variant
     // ships; switching between them is now a cosmetic no-op.
-    let bytes: &[u8] = include_bytes!("../../../Assets/wall-icon-1024.png");
+    let bytes: &[u8] = include_bytes!("../assets/wall-icon-1024.png");
     let data = NSData::with_bytes(bytes);
     let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
         return;

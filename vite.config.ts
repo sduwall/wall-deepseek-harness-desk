@@ -34,7 +34,7 @@ export default defineConfig({
   envPrefix: ["VITE_", "TAURI_"],
   build: {
     target: "es2021",
-    // Relative to `root: "src"` → `tauri-app/dist`, matching `frontendDist`.
+    // Relative to `root: "src"` → `dist`, matching `frontendDist`.
     outDir: "../dist",
     emptyOutDir: true,
     sourcemap: false,

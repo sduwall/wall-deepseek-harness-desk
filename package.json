@@ -8,7 +8,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "clean:packages": "node ../scripts/clean_test_packages.mjs",
+    "clean:packages": "node ./scripts/clean_test_packages.mjs",
     "dev": "vite",
     "build:ui": "vite build",
     "typecheck": "tsc --noEmit",
@@ -21,7 +21,7 @@
     "test:update-banner": "node tests/update-banner.test.mjs",
     "test:window-theme": "node tests/window-theme.test.mjs",
     "test:window-reopen-loading": "node tests/window-reopen-loading.test.mjs",
-    "pretauri": "node ../scripts/clean_test_packages.mjs",
+    "pretauri": "node ./scripts/clean_test_packages.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

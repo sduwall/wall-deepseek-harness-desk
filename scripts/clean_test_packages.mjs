@@ -8,8 +8,8 @@ const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, "..");
 const outputDirectories = [
   path.join(repositoryRoot, "dist"),
-  path.join(repositoryRoot, "tauri-app", "src-tauri", "target", "debug", "bundle"),
-  path.join(repositoryRoot, "tauri-app", "src-tauri", "target", "release", "bundle"),
+  path.join(repositoryRoot, "src-tauri", "target", "debug", "bundle"),
+  path.join(repositoryRoot, "src-tauri", "target", "release", "bundle"),
 ];
 
 function uniquePath(directory, name) {

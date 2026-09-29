@@ -42,7 +42,7 @@ except ImportError:
     sys.exit("pillow is required: <venv>/Scripts/python.exe -m pip install pillow")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-WALL_SOURCE = PROJECT_ROOT / "Assets" / "wall-icon-1024.png"
+WALL_SOURCE = PROJECT_ROOT / "src-tauri" / "assets" / "wall-icon-1024.png"
 BACKUP_SUFFIX = ".bak-original"
 
 

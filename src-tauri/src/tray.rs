@@ -98,9 +98,9 @@ pub(crate) fn build_tray<R: tauri::Runtime>(app: &AppHandle<R>, lang: &str) -> t
     // wordmark. Windows and Linux show the tray icon as-is, so use the full
     // color wall icon.
     let icon_bytes: &[u8] = if cfg!(target_os = "macos") {
-        include_bytes!("../../../Assets/statusbar_wall_mono@2x.png")
+        include_bytes!("../assets/statusbar_wall_mono@2x.png")
     } else {
-        include_bytes!("../../../Assets/statusbar_wall@2x.png")
+        include_bytes!("../assets/statusbar_wall@2x.png")
     };
     let icon = tauri::image::Image::from_bytes(icon_bytes)?;
 

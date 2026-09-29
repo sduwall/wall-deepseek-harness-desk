@@ -531,7 +531,7 @@ fn rewrite_location(loc: &str, dsh_port: u16) -> String {
 /// 在多个候选位置中找出包含 `index.html` 的前端 dist 目录。
 ///
 /// - 打包后：Tauri 把 `frontendDist` 复制到应用资源目录，故 `resource_dir()` 根即 dist。
-/// - 开发期：`tauri dev` 下 exe 位于 `src-tauri/target/{profile}/`，dist 在 `tauri-app/dist`。
+/// - 开发期：`tauri dev` 下 exe 位于 `src-tauri/target/{profile}/`，dist 在 `dist`。
 fn resolve_dist_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 

@@ -3,7 +3,7 @@
 > ⚠️ 历史文案：本文案撰写于 v0.2.26 时代，当时应用为原生 SwiftUI macOS 客户端。当前版本已迁移至 Tauri v2 跨平台架构（支持 macOS / Windows / Linux），部分描述（如"原生 SwiftUI"、"macOS 14+"）仅适用于旧版本。
 
 > 项目：DeepSeek Harness Desk v0.2.26（原生 SwiftUI macOS 客户端，承载官方 DeepSeek Harness Web UI）
-> 封面图：`marketing/xiaohongshu-cover-v0.2.10.png`
+> 封面图：`xiaohongshu-cover-v0.2.10.png`
 
 ---
 
