@@ -1,5 +1,5 @@
 /**
- * Minimal internationalization for the DeepSeek Harness Desk shell.
+ * Minimal internationalization for the Wall Harness Desk shell.
  *
  * Supported languages: Chinese (zh) and English (en). The preference is
  * stored as `uiLang`: "auto" (follow the system/browser language), "zh", or
@@ -23,7 +23,7 @@ const messages = {
     "startup.title.failed": "Wall Harness 无法启动",
     "startup.title.stopped": "Wall Harness 已停止",
     "startup.message.preparing": "正在准备本机运行环境，请稍候。",
-    "startup.message.starting": "正在启动 DeepSeek Harness…（端口 {port}）",
+    "startup.message.starting": "正在启动 Wall Harness…（端口 {port}）",
     "startup.message.stopped": "点击启动按钮重新打开 Harness。",
     "startup.error": "发生未知错误。",
     "startup.runtime": "Runtime",
@@ -155,8 +155,8 @@ const messages = {
     "advanced.notifyNote": "仅当窗口未处于聚焦状态时才会提醒，避免打扰正在使用的你；回到窗口后角标会自动清除。",
 
     // About
-    "about.tagline": "原生跨平台 DeepSeek Harness 桌面客户端",
-    "about.disclaimer": "DeepSeek Harness 由 DeepSeek AI 开发。DeepSeek Harness Desk 是独立的第三方项目，不隶属于 DeepSeek AI，也未获得其认可或赞助。",
+    "about.tagline": "原生跨平台 Wall Harness 桌面客户端",
+    "about.disclaimer": "DeepSeek Harness 由 DeepSeek AI 开发。Wall Harness Desk 是独立的第三方项目，不隶属于 DeepSeek AI，也未获得其认可或赞助。",
     "about.version": "版本检查中…",
 
     // Runtime / harness status (JS)
@@ -218,7 +218,7 @@ const messages = {
     "startup.title.failed": "Wall Harness failed to start",
     "startup.title.stopped": "Wall Harness stopped",
     "startup.message.preparing": "Preparing your local environment, please wait.",
-    "startup.message.starting": "Starting DeepSeek Harness… (port {port})",
+    "startup.message.starting": "Starting Wall Harness… (port {port})",
     "startup.message.stopped": "Click the start button to reopen Harness.",
     "startup.error": "An unknown error occurred.",
     "startup.runtime": "Runtime",

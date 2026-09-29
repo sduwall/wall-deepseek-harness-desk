@@ -30,6 +30,6 @@ pub use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 pub use tauri::utils::Theme;
 pub use tauri::window::Color;
 pub use tauri::{
-    AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, Listener, Manager, RunEvent, State, TitleBarStyle, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };

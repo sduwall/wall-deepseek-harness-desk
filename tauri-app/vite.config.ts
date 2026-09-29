@@ -27,11 +27,12 @@ export default defineConfig({
       ignored: ["**/src-tauri/**"],
     },
   },
+  // 前端经应用内同源代理提供：desk 界面挂在 /desk/，dsh 挂在同源根 /。
+  // 相对 base 会让资源落到 /assets 而与 dsh 的 /assets 冲突，故用绝对 /desk/。
+  base: "/desk/",
   // Expose Tauri/App env vars to the client bundle.
   envPrefix: ["VITE_", "TAURI_"],
   build: {
-    // Tauri uses a relative base so the bundle works from the app:// origin.
-    base: "./",
     target: "es2021",
     // Relative to `root: "src"` → `tauri-app/dist`, matching `frontendDist`.
     outDir: "../dist",

@@ -1,3 +1,36 @@
 fn main() {
-    tauri_build::build()
+    tauri_build::try_build(
+        tauri_build::Attributes::new().app_manifest(
+            tauri_build::AppManifest::new().commands(&[
+                "harness_status",
+                "runtime_status",
+                "install_runtime",
+                "check_app_update",
+                "install_app_update",
+                "check_dsh_update",
+                "install_dsh_update",
+                "open_release_page",
+                "open_releases_page",
+                "open_runtime_directory",
+                "open_logs_directory",
+                "set_launch_at_login",
+                "start_harness",
+                "restart_harness",
+                "stop_harness",
+                "harness_logs",
+                "clear_harness_logs",
+                "window_minimize",
+                "window_toggle_maximize",
+                "window_hide",
+                "window_start_dragging",
+                "set_memory_saver",
+                "set_dock_visibility",
+                "set_dock_icon_variant",
+                "set_notification_prefs",
+                "notification_prefs",
+                "set_language",
+            ]),
+        ),
+    )
+    .expect("failed to run tauri-build");
 }

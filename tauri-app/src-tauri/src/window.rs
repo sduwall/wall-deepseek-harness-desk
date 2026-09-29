@@ -61,17 +61,42 @@ pub(crate) fn main_window_webview_configuration() -> Retained<WKWebViewConfigura
 }
 
 
-pub(crate) fn create_main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
-    let config = app
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|window| window.label == "main")
-        .ok_or_else(|| tauri::Error::AssetNotFound("缺少 main 窗口配置".to_string()))?;
-    let builder = WebviewWindowBuilder::from_config(app, config)?;
+pub(crate) fn create_main_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> tauri::Result<WebviewWindow<R>> {
+    // 代理端口来自共享状态（启动期写入），窗口重建路径也能复用，无需重新传参。
+    let proxy_port = app.state::<HarnessState>().inner().proxy_port.load(Ordering::Relaxed);
+    let main_url = format!("http://127.0.0.1:{proxy_port}/desk/");
+    let _ = log_debug(format!("[window] create_main_window proxy_port={proxy_port} url={main_url}"));
+
+    // 主界面经应用内同源代理加载：desk 挂在 /desk/，dsh 挂在同源根 /（由代理反代）。
+    // 这样 iframe 与主窗口同源，dsh 的 SameSite=Strict 鉴权 cookie 为第一方，不再 401。
+    // 注意：Tauri 2 的 WebviewWindowBuilder 没有 .url() setter；之前用 from_config 修改
+    // WindowConfig.url 后发现 webview 实际仍加载 about:blank。这里改用 WebviewWindowBuilder::new
+    // 直接传入 URL，并手动套用 tauri.conf.json 中的窗口属性，保证初始 URL 一定生效。
+    let proxy_url = tauri::WebviewUrl::External(
+        main_url
+            .parse()
+            .expect("代理地址应为合法 URL"),
+    );
+    let builder = WebviewWindowBuilder::new(app, "main", proxy_url)
+        .title("Wall Harness Desk")
+        .inner_size(1280.0, 820.0)
+        .min_inner_size(960.0, 600.0)
+        .center()
+        .decorations(true)
+        .transparent(false)
+        .shadow(true)
+        .resizable(true)
+        .visible(true)
+        .focus();
+
     #[cfg(target_os = "macos")]
-    let builder = builder.with_webview_configuration(main_window_webview_configuration());
+    let builder = builder
+        .title_bar_style(TitleBarStyle::Transparent)
+        .hidden_title(true)
+        .with_webview_configuration(main_window_webview_configuration());
+
     // 品牌图标在 Harness 页面里替换：把内嵌的 wall 图标 data URI 填进脚本模板。
     let brand_script = HARNESS_BRAND_SCRIPT.replace("__WALL_LOGO_B64__", WALL_LOGO_B64.trim());
     let builder = builder
@@ -89,6 +114,33 @@ pub(crate) fn create_main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri
         .additional_browser_args("--no-proxy-server");
     let window = builder.build()?;
     sync_window_background(&window);
+
+    // 调试：记录 webview 加载事件，便于定位黑屏/白屏。
+    let _ = window.listen("tauri://load-start", |_: tauri::Event| {
+        let _ = log_debug("[webview] load-start".to_string());
+    });
+    let _ = window.listen("tauri://load-stop", |_: tauri::Event| {
+        let _ = log_debug("[webview] load-stop".to_string());
+    });
+    let _ = window.listen("tauri://error", |_: tauri::Event| {
+        let _ = log_debug("[webview] load-error".to_string());
+    });
+
+    // 调试：启动后 2s/5s 抓取 webview 当前 URL/title，写入日志。
+    let diag_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for delay in [2000u64, 5000u64] {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            if let Some(w) = diag_app.get_webview_window("main") {
+                let url = w.url().map(|u| u.to_string()).unwrap_or_else(|e| format!("err:{e}"));
+                let title = w.title().unwrap_or_default();
+                let _ = log_debug(format!("[webview] diag after {delay}ms url={url} title={title}"));
+            } else {
+                let _ = log_debug("[webview] diag: main window not found".to_string());
+            }
+        }
+    });
+
     Ok(window)
 }
 

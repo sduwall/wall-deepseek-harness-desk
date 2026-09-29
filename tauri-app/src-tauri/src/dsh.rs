@@ -11,6 +11,7 @@ use crate::update::*;
 use crate::window::*;
 use crate::platform::*;
 use crate::tray::*;
+use tauri_plugin_opener::OpenerExt;
 
 #[derive(Clone, Debug)]
 pub(crate) struct DshCommand {
@@ -661,6 +662,7 @@ pub(crate) fn open_external_url(url: &str) -> Result<(), String> {
 }
 
 
+
 pub(crate) fn remember_log(logs: &Arc<Mutex<VecDeque<HarnessLog>>>, log: HarnessLog) {
     if let Ok(mut logs) = logs.lock() {
         logs.push_back(log);
@@ -938,6 +940,52 @@ pub(crate) fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
 }
 
 
+/// 清理 dsh 因被硬杀（如 desk 的 `taskkill /F /T`）而残留的锁文件。
+///
+/// `dsh-client-connection` 在启动时会通过 `dsh-atomic-write` 获取
+/// `~/.dsh/.credentials.yaml.lock`（文件内容为该持有进程的 PID）。若进程在持有锁
+/// 期间被强制杀死，锁文件不会释放；下一次 `dsh --profile web` 会在抢锁上阻塞约 30s
+/// 后超时退出（`plugin tree failed to load ... timed out waiting for the writer lock`），
+/// 表现为「Wall Harness 无法启动 / dsh 在 60 秒内未就绪」。
+///
+/// 在每次启动前，扫描已知会阻塞启动的锁文件：若其内嵌 PID 已不存在（进程已死），
+/// 则删除该残留锁。PID 仍存活时绝不删除，避免误伤正在运行的 dsh。
+fn cleanup_stale_dsh_locks(app: &AppHandle, logs: &Arc<Mutex<VecDeque<HarnessLog>>>) {
+    let Some(home) = home_directory() else {
+        return;
+    };
+    let dsh_dir = home.join(".dsh");
+    if !dsh_dir.is_dir() {
+        return;
+    }
+    // 已知会在硬杀后残留并阻塞启动的锁文件。
+    let targets = [dsh_dir.join(".credentials.yaml.lock")];
+    for lock in targets {
+        if !lock.is_file() {
+            continue;
+        }
+        let stale = match std::fs::read_to_string(&lock) {
+            Ok(content) => match content.trim().parse::<u32>() {
+                // 内容为持有者 PID：PID 已死即视为残留锁。
+                Ok(pid) => !process_is_alive(pid),
+                // 非 PID 格式：保守不删，避免误删未知锁格式。
+                Err(_) => false,
+            },
+            Err(_) => false,
+        };
+        if stale {
+            if std::fs::remove_file(&lock).is_ok() {
+                emit_log(
+                    app,
+                    logs,
+                    "desk",
+                    format!("已清理残留的 dsh 锁文件：{}", lock.display()),
+                );
+            }
+        }
+    }
+}
+
 pub(crate) async fn start_harness_inner(
     app: &AppHandle,
     state: &HarnessState,
@@ -980,6 +1028,8 @@ pub(crate) async fn start_harness_inner(
             ),
         );
     }
+    // 清理上一次被硬杀 dsh 残留的锁文件（否则本次会在抢锁上超时失败）。
+    cleanup_stale_dsh_locks(app, &state.logs);
 
     // 从 PORT_START 起逐步探测可用端口；被占用时记录日志，便于用户了解
     // 为什么最终使用的不是默认端口 3080。
@@ -1094,7 +1144,10 @@ pub(crate) async fn start_harness_inner(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| format!("创建鉴权健康检查客户端失败：{error}"))?;
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // 冷启动时 dsh 可能需要构建 client bundles，耗时可能超过 60s；放宽到
+    // 120s 避免把仍在初始化的 dsh 误杀（误杀会清空构建缓存、下次仍超时）。
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut last_detail_log = Instant::now() - Duration::from_secs(10);
 
     loop {
         if !snapshot(state).running {
@@ -1111,18 +1164,30 @@ pub(crate) async fn start_harness_inner(
             .lock()
             .ok()
             .and_then(|token| token.clone());
-        let ready = match &token {
+        // 探活明细：用于诊断「进程活但不就绪」。
+        let (ready, detail): (bool, String) = match &token {
             Some(token) => {
                 let probe = format!("{url}/?token={token}");
-                matches!(
-                    auth_client.get(&probe).send().await,
-                    Ok(response) if response.status() == reqwest::StatusCode::SEE_OTHER
-                )
+                match auth_client.get(&probe).send().await {
+                    Ok(response) if response.status() == reqwest::StatusCode::SEE_OTHER => {
+                        (true, "auth 303".to_string())
+                    }
+                    Ok(response) => (
+                        false,
+                        format!("已捕获 token，但 /?token=T 返回 {}", response.status()),
+                    ),
+                    Err(error) => (false, format!("auth 探活失败：{error}")),
+                }
             }
-            None => matches!(
-                client.get(&url).send().await,
-                Ok(response) if response.status().is_success()
-            ),
+            None => match client.get(&url).send().await {
+                Ok(response) if response.status().is_success() => (true, "root 200".to_string()),
+                Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => (
+                    false,
+                    "root 返回 401（鉴权版 dsh 已响应，但 stdout 尚未捕获 token）".to_string(),
+                ),
+                Ok(response) => (false, format!("root 返回 {}", response.status())),
+                Err(error) => (false, format!("root 探活失败：{error}")),
+            },
         };
 
         if ready {
@@ -1130,8 +1195,14 @@ pub(crate) async fn start_harness_inner(
             return Ok(snapshot(state));
         }
 
+        // 每 ~5s 记录一次探活明细，便于定位「活而不就绪」的根因。
+        if Instant::now().duration_since(last_detail_log) >= Duration::from_secs(5) {
+            emit_log(app, &state.logs, "desk", format!("dsh 探活中（{detail}）"));
+            last_detail_log = Instant::now();
+        }
+
         if Instant::now() >= deadline {
-            let message = format!("dsh 在 60 秒内未就绪：{url}");
+            let message = format!("dsh 在 120 秒内未就绪：{url}（{detail}）");
             stop_harness_inner(app, state);
             set_last_error(state, Some(message.clone()));
             emit_log(app, &state.logs, "desk", &message);

@@ -369,6 +369,18 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     patch({ logs: [] });
   }
 
+  // 把 dsh 的回环地址改写成同源相对路径（去掉 scheme+host，仅留 path+query），
+  // 让 iframe 落在应用代理 origin 上：dsh 的 SameSite=Strict 鉴权 cookie 成为
+  // 第一方，WebView2 不再把它当第三方拦截 → 不再 401。
+  function proxyRelativeUrl(url: string): string {
+    try {
+      const parsed = new URL(url);
+      return parsed.pathname + parsed.search;
+    } catch {
+      return url;
+    }
+  }
+
   // Decide whether the iframe needs (re)navigation based on the latest status.
   function syncFrame(status: HarnessStatus | null): void {
     const s = stateRef.current;
@@ -376,8 +388,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       if (s.frameUrl) patch({ frameUrl: "", framePid: null });
       return;
     }
+    const frameUrl = proxyRelativeUrl(status.url);
     const nextPid = status.pid ?? null;
-    const urlChanged = s.frameUrl !== status.url;
+    const urlChanged = s.frameUrl !== frameUrl;
     const pidChanged = nextPid != null && nextPid !== s.framePid;
     if (urlChanged || pidChanged) {
       if (s.windowHidden) {
@@ -385,7 +398,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         // WebView can release its rendering memory; restore on the next show.
         patch({ frameUnloaded: true, framePid: nextPid });
       } else {
-        patch({ frameUrl: status.url, framePid: nextPid });
+        patch({ frameUrl, framePid: nextPid });
       }
     }
   }

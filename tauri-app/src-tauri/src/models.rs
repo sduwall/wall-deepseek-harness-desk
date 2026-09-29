@@ -17,6 +17,9 @@ pub(crate) struct HarnessState {
     pub(crate) lifecycle: Arc<Mutex<()>>,
     pub(crate) child: Arc<Mutex<Option<Child>>>,
     pub(crate) port: Arc<AtomicU16>,
+    // 应用内同源代理监听端口：主窗口经此代理加载 /desk/（desk 界面），iframe 经同源根
+    // / 加载 dsh。两者同 origin，使 dsh 的 SameSite=Strict 鉴权 cookie 为第一方、不再 401。
+    pub(crate) proxy_port: Arc<AtomicU16>,
     pub(crate) memory_saver: Arc<AtomicBool>,
     pub(crate) keep_alive_after_window_destroy: Arc<AtomicBool>,
     pub(crate) main_window_recreating: Arc<AtomicBool>,

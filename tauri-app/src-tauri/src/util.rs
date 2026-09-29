@@ -118,6 +118,29 @@ pub(crate) fn shell_literal(path: &Path) -> String {
 }
 
 
+pub(crate) fn log_debug(message: String) -> std::io::Result<()> {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    let log_path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("wall_harness_debug.log");
+
+    let mut file = OpenOptions::new().create(true).append(true).open(log_path)?;
+    let line = format!(
+        "[{}] {}\n",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        message
+    );
+    file.write_all(line.as_bytes())
+}
+
+
 pub(crate) fn safe_asset_filename(name: &str) -> String {
     Path::new(name)
         .file_name()
