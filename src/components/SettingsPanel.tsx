@@ -1,0 +1,459 @@
+import { useHarness } from "../store";
+
+const TABS = [
+  { id: "general", labelKey: "tabs.general", glyph: "M10 2.7v2M10 15.3v2M17.3 10h-2M4.7 10h-2M15.15 4.85l-1.4 1.4M6.25 13.75l-1.4 1.4M15.15 15.15l-1.4-1.4M6.25 6.25l-1.4-1.4" },
+  { id: "updates", labelKey: "tabs.updates", glyph: "M15.9 7.2A6.4 6.4 0 0 0 4.4 5.1L3 6.5M3 3.6v2.9h2.9M4.1 12.8a6.4 6.4 0 0 0 11.5 2.1l1.4-1.4M17 16.4v-2.9h-2.9" },
+  { id: "harness", labelKey: "tabs.harness", glyph: "M3.2 3.2h13.6v13.6H3.2zM8 7.4l4.7 2.6L8 12.6z" },
+  { id: "advanced", labelKey: "tabs.advanced", glyph: "M3.2 5.2h13.6M3.2 10h13.6M3.2 14.8h13.6" },
+  { id: "about", labelKey: "tabs.about", glyph: "M10 10m-7 0a7 7 0M10 9.1v4.2M10 6.5h.01" },
+] as const;
+
+function TabButton({ id, labelKey, glyph }: (typeof TABS)[number]) {
+  const { state, t, selectSettingsTab } = useHarness();
+  const active = state.settingsTab === id;
+  return (
+    <button
+      className={`settings-tab${active ? " active" : ""}`}
+      data-settings-tab={id}
+      role="tab"
+      aria-selected={active ? "true" : "false"}
+      onClick={() => selectSettingsTab(id)}
+    >
+      <svg className="settings-tab-glyph" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+        <path d={glyph} />
+      </svg>
+      <span>{t(labelKey)}</span>
+    </button>
+  );
+}
+
+function GeneralTab() {
+  const { state, t, toggleLaunchAtLogin, toggleRestoreLastWindow, toggleDockIcon, toggleDockIconVariant, setLanguage } =
+    useHarness();
+  return (
+    <section className="settings-page" data-settings-page="general" role="tabpanel">
+      <div className="settings-list">
+        <div className="settings-section-heading">{t("general.section.startup")}</div>
+        <div className="settings-group">
+          <label className="setting-row">
+            <span>
+              <strong>{t("general.launchAtLogin")}</strong>
+              <small>{t("general.launchAtLoginDesc")}</small>
+            </span>
+            <input
+              type="checkbox"
+              id="launch-at-login-toggle"
+              checked={state.launchAtLogin}
+              onChange={(e) => void toggleLaunchAtLogin(e.target.checked)}
+            />
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("general.restoreWindow")}</strong>
+              <small>{t("general.restoreWindowDesc")}</small>
+            </span>
+            <input
+              type="checkbox"
+              id="restore-last-window-toggle"
+              checked={state.restoreLastWindow}
+              onChange={(e) => toggleRestoreLastWindow(e.target.checked)}
+            />
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("general.dockIcon")}</strong>
+              <small>{t("general.dockIconDesc")}</small>
+            </span>
+            <input
+              type="checkbox"
+              id="dock-icon-toggle"
+              checked={state.showDockIcon}
+              onChange={(e) => void toggleDockIcon(e.target.checked)}
+            />
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("general.dockIconVariant")}</strong>
+              <small>{t("general.dockIconVariantDesc")}</small>
+            </span>
+            <select
+              id="dock-icon-variant-select"
+              value={state.dockIconVariant}
+              onChange={(e) => void toggleDockIconVariant(e.target.value === "black" ? "black" : "blue")}
+            >
+              <option value="blue">{t("general.dockIconBlue")}</option>
+              <option value="black">{t("general.dockIconBlack")}</option>
+            </select>
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("general.language")}</strong>
+              <small>{t("general.languageDesc")}</small>
+            </span>
+            <select id="language-select" value={state.langPref} onChange={(e) => void setLanguage(e.target.value)}>
+              <option value="auto">{t("lang.auto")}</option>
+              <option value="zh">{t("lang.zh")}</option>
+              <option value="en">{t("lang.en")}</option>
+            </select>
+          </label>
+        </div>
+        <p className="setting-note">{t("general.note")}</p>
+      </div>
+    </section>
+  );
+}
+
+function UpdateProgressCard() {
+  const { state, t } = useHarness();
+  const p = state.updateProgress;
+  if (!p) return null;
+  const percent = Math.round(p.fraction * 100);
+  return (
+    <div className="update-progress" id="update-progress-card" role="status" aria-live="polite">
+      <div className="update-progress-heading">
+        <strong>{p.title}</strong>
+        <span>{p.error ? t("update.progress.failed") : `${percent}%`}</span>
+      </div>
+      <span>{p.message}</span>
+      <progress id="update-progress-bar" max={1} value={p.fraction} aria-label={t("update.progress.label")} />
+    </div>
+  );
+}
+
+function UpdatesTab() {
+  const { state, t, call, checkAppUpdate, installAppUpdate, checkDshUpdate, installDshUpdate, setAutoCheckApp, setAutoCheckDsh, setAutoInstallDsh, setAutoCheckInterval } =
+    useHarness();
+  const app = state.appUpdate;
+  const dsh = state.dshUpdate;
+  const appAvailable = app?.available === true;
+  const dshAvailable = dsh?.available === true;
+  return (
+    <section className="settings-page" data-settings-page="updates" role="tabpanel">
+      <div className="settings-list">
+        <UpdateProgressCard />
+        <div className="settings-section-heading">{t("updates.section.app")}</div>
+        <div className="settings-group">
+          <div className="setting-row stacked update-setting-row">
+            <div className="setting-info-grid">
+              <span>
+                <span>{t("updates.currentVersion")}</span>
+                <strong>{app?.current_version || "—"}</strong>
+              </span>
+              <span>
+                <span>{t("updates.latestVersion")}</span>
+                <strong>{app?.configured !== false ? app?.latest_version || t("common.notChecked") : "—"}</strong>
+              </span>
+              <span>
+                <span>{t("updates.status")}</span>
+                <strong>{app?.status || t("common.notChecked")}</strong>
+              </span>
+            </div>
+            <div className="setting-actions">
+              <button className="toolbar-button" id="check-app-update-button" disabled={state.busy} onClick={() => void checkAppUpdate(true)}>
+                {t("updates.checkApp")}
+              </button>
+              <button
+                className="primary-button compact-button hidden"
+                id="install-app-update-button"
+                style={appAvailable ? undefined : { display: "none" }}
+                onClick={() => void installAppUpdate()}
+              >
+                {t("updates.installApp")}
+              </button>
+              <button
+                className="toolbar-button hidden"
+                id="open-releases-page-button"
+                style={app?.configured !== false ? undefined : { display: "none" }}
+                onClick={() => void (async () => { try { await call("open_releases_page"); } catch { } })()}
+              >
+                {t("updates.openDownloads")}
+              </button>
+              <button
+                className="toolbar-button hidden"
+                id="open-release-page-button"
+                style={app?.release_url ? undefined : { display: "none" }}
+                onClick={() => void (async () => { try { await call("open_release_page", { url: app?.release_url }); } catch { } })()}
+              >
+                {t("updates.viewRelease")}
+              </button>
+            </div>
+          </div>
+          <label className="setting-row">
+            <span>
+              <strong>{t("updates.autoCheckApp")}</strong>
+              <small>{t("updates.autoCheckAppDesc")}</small>
+            </span>
+            <input type="checkbox" id="auto-check-app-toggle" checked={state.autoCheckApp} onChange={(e) => setAutoCheckApp(e.target.checked)} />
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("updates.autoCheckInterval")}</strong>
+            </span>
+            <select id="auto-check-interval" value={state.autoCheckInterval} onChange={(e) => setAutoCheckInterval(e.target.value)}>
+              <option value="hourly">{t("updates.interval.hourly")}</option>
+              <option value="daily">{t("updates.interval.daily")}</option>
+              <option value="weekly">{t("updates.interval.weekly")}</option>
+            </select>
+          </label>
+        </div>
+        <p className="setting-note">{t("updates.note")}</p>
+
+        <div className="settings-section-heading">{t("updates.section.dsh")}</div>
+        <div className="settings-group">
+          <div className="setting-row stacked update-setting-row">
+            <div className="setting-info-grid">
+              <span>
+                <span>{t("updates.currentVersion")}</span>
+                <strong>{dsh?.current_version || state.runtime?.version || t("common.notInstalled")}</strong>
+              </span>
+              <span>
+                <span>{t("updates.latestVersion")}</span>
+                <strong>{dsh?.latest_version || t("common.notChecked")}</strong>
+              </span>
+              <span>
+                <span>{t("updates.status")}</span>
+                <strong>{dsh?.status || t("common.notChecked")}</strong>
+              </span>
+            </div>
+            <div className="setting-actions">
+              <button className="toolbar-button" id="check-dsh-update-button" disabled={state.busy || state.runtime?.available !== true} onClick={() => void checkDshUpdate(false, true)}>
+                {t("updates.checkDsh")}
+              </button>
+              <button
+                className="primary-button compact-button hidden"
+                id="install-dsh-update-button"
+                style={dshAvailable ? undefined : { display: "none" }}
+                disabled={state.busy}
+                onClick={() => void installDshUpdate(false)}
+              >
+                {t("updates.updateDsh")}
+              </button>
+            </div>
+          </div>
+          <label className="setting-row">
+            <span>
+              <strong>{t("updates.autoCheckDsh")}</strong>
+              <small>{t("updates.autoCheckDshDesc")}</small>
+            </span>
+            <input type="checkbox" id="auto-check-dsh-toggle" checked={state.autoCheckDsh} onChange={(e) => setAutoCheckDsh(e.target.checked)} />
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("updates.autoInstallDsh")}</strong>
+              <small>{t("updates.autoInstallDshDesc")}</small>
+            </span>
+            <input type="checkbox" id="auto-install-dsh-toggle" checked={state.autoInstallDsh} onChange={(e) => setAutoInstallDsh(e.target.checked)} />
+          </label>
+        </div>
+        <p className="setting-note">{t("updates.note2")}</p>
+      </div>
+    </section>
+  );
+}
+
+function HarnessTab() {
+  const { state, t, startHarness, restartHarness, stopHarness, openLogs, refreshStatus } = useHarness();
+  const running = state.status?.running === true;
+  return (
+    <section className="settings-page" data-settings-page="harness" role="tabpanel">
+      <div className="settings-list">
+        <div className="settings-section-heading">{t("harness.section.current")}</div>
+        <div className="settings-group">
+          <div className="setting-row stacked">
+            <div className="setting-info-grid">
+              <span>
+                <span>{t("harness.status")}</span>
+                <strong>{running ? t("common.running") : t("common.stopped")}</strong>
+              </span>
+              <span>
+                <span>{t("harness.version")}</span>
+                <strong>{state.runtime?.version || "—"}</strong>
+              </span>
+              <span>
+                PID<strong>{state.status?.pid ? String(state.status.pid) : "—"}</strong>
+              </span>
+              <span>
+                <span>{t("harness.port")}</span>
+                <strong>{state.status?.port ? String(state.status.port) : "—"}</strong>
+              </span>
+            </div>
+            <div className="setting-actions">
+              <button className="primary-button compact-button" id="settings-start-harness-button" disabled={state.busy || running} onClick={() => void startHarness()}>
+                {t("harness.start")}
+              </button>
+              <button className="toolbar-button" id="settings-restart-harness-button" disabled={state.busy || !running} onClick={() => void restartHarness()}>
+                {t("harness.restart")}
+              </button>
+              <button className="toolbar-button" id="settings-stop-harness-button" disabled={state.busy || !running} onClick={() => void stopHarness()}>
+                {t("harness.stop")}
+              </button>
+              <button className="toolbar-button" id="settings-open-logs-button" onClick={openLogs}>
+                {t("harness.openLogs")}
+              </button>
+            </div>
+          </div>
+          <div className="setting-row stacked">
+            <span>
+              <strong>{t("harness.executable")}</strong>
+              <small id="settings-harness-path">{state.status?.dsh_path || "—"}</small>
+            </span>
+            <button className="toolbar-button" id="settings-refresh-harness-button" onClick={() => void refreshStatus()}>
+              {t("harness.refresh")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function AdvancedTab() {
+  const { state, t, installRuntime, refreshRuntime, openRuntimeDirectory, openLogsDirectory, setMemorySaver, setMemorySaverUnfocus, setMemorySaverRecycle, setNotifyEnabled, setNotifyTask, setNotifyInteraction } =
+    useHarness();
+  return (
+    <section className="settings-page" data-settings-page="advanced" role="tabpanel">
+      <div className="settings-list">
+        <div className="settings-section-heading">{t("advanced.section.runtime")}</div>
+        <div className="settings-group">
+          <div className="setting-row stacked">
+            <span>
+              <strong>{t("advanced.runtimeDir")}</strong>
+              <small id="settings-runtime-path">{state.runtime?.runtime_root || state.runtime?.path || state.runtime?.message || t("runtime.pathDefault")}</small>
+            </span>
+            <div className="setting-actions">
+              <button
+                className="toolbar-button hidden"
+                id="runtime-install-button"
+                style={state.runtime?.available && !state.runtime?.installing ? { display: "none" } : undefined}
+                disabled={state.busy || state.runtime?.installing === true}
+                onClick={() => void installRuntime()}
+              >
+                {state.runtime?.installing ? t("runtime.installButtonBusy") : t("runtime.installButton")}
+              </button>
+              <button className="toolbar-button" id="refresh-runtime-button" onClick={() => void refreshRuntime()}>
+                {t("advanced.recheck")}
+              </button>
+              <button className="toolbar-button" id="open-runtime-directory-button" onClick={() => void openRuntimeDirectory()}>
+                {t("advanced.openDir")}
+              </button>
+            </div>
+          </div>
+          <div className="setting-row stacked">
+            <span>
+              <strong>{t("advanced.logsDir")}</strong>
+              <small id="settings-log-directory">{state.runtime?.logs_directory || "—"}</small>
+            </span>
+            <button className="toolbar-button" id="open-logs-directory-button" onClick={() => void openLogsDirectory()}>
+              {t("advanced.openLogsDir")}
+            </button>
+          </div>
+        </div>
+        <p className="setting-note" id="runtime-install-status">
+          {state.runtime?.message || (state.runtime?.available ? t("runtime.ready") : t("runtime.installHint"))}
+        </p>
+
+        <div className="settings-section-heading">{t("advanced.section.memory")}</div>
+        <div className="settings-group">
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.memorySaver")}</strong>
+              <small>{t("advanced.memorySaverDesc")}</small>
+            </span>
+            <input type="checkbox" id="memory-saver-toggle" checked={state.memorySaver} onChange={(e) => setMemorySaver(e.target.checked)} />
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.memorySaverUnfocus")}</strong>
+              <small>{t("advanced.memorySaverUnfocusDesc")}</small>
+            </span>
+            <input type="checkbox" id="memory-saver-unfocus-toggle" checked={state.memorySaverUnfocus} onChange={(e) => setMemorySaverUnfocus(e.target.checked)} />
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.memorySaverRecycle")}</strong>
+              <small>{t("advanced.memorySaverRecycleDesc")}</small>
+            </span>
+            <input type="checkbox" id="memory-saver-recycle-toggle" checked={state.memorySaverRecycle} onChange={(e) => setMemorySaverRecycle(e.target.checked)} />
+          </label>
+        </div>
+        <p className="setting-note">{t("advanced.memorySaverNote")}</p>
+
+        <div className="settings-section-heading">{t("advanced.section.notify")}</div>
+        <div className="settings-group">
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.notifyEnabled")}</strong>
+              <small>{t("advanced.notifyEnabledDesc")}</small>
+            </span>
+            <input type="checkbox" id="notify-enabled-toggle" checked={state.notifyEnabled} onChange={(e) => setNotifyEnabled(e.target.checked)} />
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.notifyTask")}</strong>
+              <small>{t("advanced.notifyTaskDesc")}</small>
+            </span>
+            <input type="checkbox" id="notify-task-toggle" checked={state.notifyTask} onChange={(e) => setNotifyTask(e.target.checked)} />
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.notifyInteraction")}</strong>
+              <small>{t("advanced.notifyInteractionDesc")}</small>
+            </span>
+            <input type="checkbox" id="notify-interaction-toggle" checked={state.notifyInteraction} onChange={(e) => setNotifyInteraction(e.target.checked)} />
+          </label>
+        </div>
+        <p className="setting-note">{t("advanced.notifyNote")}</p>
+      </div>
+    </section>
+  );
+}
+
+function AboutTab() {
+  const { state, t } = useHarness();
+  return (
+    <section className="settings-page" data-settings-page="about" role="tabpanel">
+      <div className="about-content">
+        <div className="about-mark" aria-hidden="true">H</div>
+        <h3>Wall Harness Desk</h3>
+        <p>{t("about.tagline")}</p>
+        <p className="about-disclaimer">{t("about.disclaimer")}</p>
+        <small id="about-version">
+          {state.appUpdate?.current_version ? t("about.versionLabel", { version: state.appUpdate.current_version }) : t("about.version")}
+        </small>
+      </div>
+    </section>
+  );
+}
+
+export function SettingsPanel() {
+  const { state, t, closePanels } = useHarness();
+  if (!state.settingsOpen) return null;
+  const tab = state.settingsTab;
+  return (
+    <section className="panel settings-panel" id="settings-panel" aria-label={t("settings.title")}>
+      <div className="panel-heading">
+        <div>
+          <span className="panel-kicker">PREFERENCES</span>
+          <h2>{t("settings.title")}</h2>
+        </div>
+        <button className="icon-button" id="close-settings-button" title={t("settings.closeTitle")} onClick={closePanels}>
+          ×
+        </button>
+      </div>
+      <div className="settings-layout">
+        <nav className="settings-tabs" aria-label={t("settings.category")} role="tablist">
+          {TABS.map((tab) => (
+            <TabButton key={tab.id} {...tab} />
+          ))}
+        </nav>
+        <div className="settings-pages">
+          {tab === "general" && <GeneralTab />}
+          {tab === "updates" && <UpdatesTab />}
+          {tab === "harness" && <HarnessTab />}
+          {tab === "advanced" && <AdvancedTab />}
+          {tab === "about" && <AboutTab />}
+        </div>
+      </div>
+    </section>
+  );
+}

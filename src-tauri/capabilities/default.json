@@ -1,0 +1,42 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capability for the main window",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*"]
+  },
+  "permissions": [
+    "core:default",
+    "core:webview:allow-set-webview-zoom",
+    "opener:default",
+    "notification:default",
+    "allow-harness-status",
+    "allow-runtime-status",
+    "allow-install-runtime",
+    "allow-check-app-update",
+    "allow-install-app-update",
+    "allow-check-dsh-update",
+    "allow-install-dsh-update",
+    "allow-open-release-page",
+    "allow-open-releases-page",
+    "allow-open-runtime-directory",
+    "allow-open-logs-directory",
+    "allow-set-launch-at-login",
+    "allow-start-harness",
+    "allow-restart-harness",
+    "allow-stop-harness",
+    "allow-harness-logs",
+    "allow-clear-harness-logs",
+    "allow-window-minimize",
+    "allow-window-toggle-maximize",
+    "allow-window-hide",
+    "allow-window-start-dragging",
+    "allow-set-memory-saver",
+    "allow-set-dock-visibility",
+    "allow-set-dock-icon-variant",
+    "allow-set-notification-prefs",
+    "allow-notification-prefs",
+    "allow-set-language"
+  ]
+}

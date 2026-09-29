@@ -1,0 +1,573 @@
+#![allow(unused_imports)] // 兄弟模块 glob 导入属有意设计，未用到的不产生告警
+use crate::prelude::*;
+
+use crate::config::*;
+use crate::models::*;
+use crate::net::*;
+use crate::version::*;
+use crate::util::*;
+use crate::dsh::*;
+use crate::update::*;
+use crate::window::*;
+use crate::platform::*;
+use crate::tray::*;
+
+pub(crate) fn legacy_runtime_root() -> Option<PathBuf> {
+    home_directory().map(|home| {
+        if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/DeepSeek Harness Desk/runtime")
+        } else if cfg!(windows) {
+            env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("AppData/Roaming"))
+                .join("DeepSeek Harness Desk/runtime")
+        } else {
+            home.join(".local/share/DeepSeek Harness Desk/runtime")
+        }
+    })
+}
+
+
+pub(crate) fn application_runtime_root(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|path| path.join("runtime"))
+}
+
+
+pub(crate) fn runtime_roots(app: Option<&AppHandle>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(root) = legacy_runtime_root() {
+        push_unique(&mut roots, root);
+    }
+    if let Some(app) = app {
+        if let Some(root) = application_runtime_root(app) {
+            push_unique(&mut roots, root);
+        }
+    }
+    roots
+}
+
+
+pub(crate) fn preferred_runtime_root(app: &AppHandle) -> PathBuf {
+    let roots = runtime_roots(Some(app));
+    roots
+        .iter()
+        .find(|root| root.exists())
+        .cloned()
+        .or_else(|| roots.first().cloned())
+        .or_else(|| home_directory().map(|home| home.join(".deepseek-harness-desk/runtime")))
+        .unwrap_or_else(|| PathBuf::from("runtime"))
+}
+
+
+pub(crate) fn managed_node_bin_directories(app: Option<&AppHandle>) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    for runtime_root in runtime_roots(app) {
+        let runtime_node = runtime_root.join("node");
+        if let Ok(versions) = fs::read_dir(runtime_node) {
+            for version in versions.flatten() {
+                let bin = if cfg!(windows) {
+                    version.path()
+                } else {
+                    version.path().join("bin")
+                };
+                if bin.is_dir() {
+                    directories.push(bin);
+                }
+            }
+        }
+    }
+    directories
+}
+
+
+pub(crate) fn runtime_status_snapshot(app: &AppHandle, state: &HarnessState) -> RuntimeStatus {
+    let command = dsh_command(app);
+    RuntimeStatus {
+        available: command.is_some(),
+        version: managed_dsh_version(Some(app)),
+        node_version: NODE_VERSION.to_string(),
+        runtime_root: preferred_runtime_root(app).to_string_lossy().into_owned(),
+        logs_directory: logs_directory(app).to_string_lossy().into_owned(),
+        path: command.map(|command| command.program.to_string_lossy().into_owned()),
+        installing: state.runtime_installing.load(Ordering::Acquire),
+        message: state
+            .runtime_message
+            .lock()
+            .map(|message| message.clone())
+            .unwrap_or_default(),
+    }
+}
+
+
+pub(crate) fn emit_runtime_progress(
+    app: &AppHandle,
+    state: &HarnessState,
+    message: impl Into<String>,
+    fraction: Option<f64>,
+    done: bool,
+    error: Option<String>,
+) {
+    let message = message.into();
+    if let Ok(mut current) = state.runtime_message.lock() {
+        *current = message.clone();
+    }
+    let _ = app.emit(
+        "runtime-progress",
+        RuntimeProgress {
+            message,
+            fraction,
+            done,
+            error,
+        },
+    );
+}
+
+
+pub(crate) struct NodeDistribution {
+    pub(crate) archive_name: String,
+    pub(crate) extracted_directory: String,
+}
+
+
+pub(crate) fn node_distribution() -> Result<NodeDistribution, String> {
+    #[cfg(target_os = "macos")]
+    let platform = "darwin";
+    #[cfg(target_os = "linux")]
+    let platform = "linux";
+    #[cfg(target_os = "windows")]
+    let platform = "win";
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    return Err("当前系统暂不支持自动安装 Node.js 运行时。".to_string());
+
+    let architecture = match env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        "x86" => "x86",
+        other => return Err(format!("当前 CPU 架构不支持自动安装 Node.js：{other}")),
+    };
+
+    let extension = if cfg!(target_os = "windows") {
+        "zip"
+    } else if cfg!(target_os = "linux") {
+        "tar.xz"
+    } else {
+        "tar.gz"
+    };
+    let base = format!("node-v{NODE_VERSION}-{platform}-{architecture}");
+    Ok(NodeDistribution {
+        archive_name: format!("{base}.{extension}"),
+        extracted_directory: base,
+    })
+}
+
+
+pub(crate) async fn download_runtime_archive(
+    app: &AppHandle,
+    state: &HarnessState,
+    url: &str,
+    destination: &Path,
+) -> Result<(), String> {
+    for attempt in 0..2 {
+        match download_runtime_archive_once(app, state, url, destination).await {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt == 0 && is_retryable_download_error(&error) => {
+                let _ = fs::remove_file(destination);
+                emit_runtime_progress(
+                    app,
+                    state,
+                    "下载连接中断，正在重新尝试…",
+                    Some(0.05),
+                    false,
+                    None,
+                );
+            }
+            Err(error) => {
+                let _ = fs::remove_file(destination);
+                return Err(error);
+            }
+        }
+    }
+
+    let _ = fs::remove_file(destination);
+    Err("下载 Node.js 失败：下载连接重试次数已用尽。".to_string())
+}
+
+
+pub(crate) async fn download_runtime_archive_once(
+    app: &AppHandle,
+    state: &HarnessState,
+    url: &str,
+    destination: &Path,
+) -> Result<(), String> {
+    let client = outbound_http_client(Duration::from_secs(300), "DeepSeek Harness Desk", true)
+        .map_err(|error| format!("创建运行时下载客户端失败：{error}"))?;
+    let response = client
+        .get(url)
+        .header("Accept-Encoding", "identity")
+        .send()
+        .await
+        .map_err(|error| format!("下载 Node.js 失败：{error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("下载 Node.js 失败（HTTP {}）。", response.status()));
+    }
+    let total = response.content_length();
+    let mut response = response;
+    let mut file = fs::File::create(destination)
+        .map_err(|error| format!("创建 Node.js 安装包文件失败：{error}"))?;
+    let mut downloaded = 0_u64;
+    let mut last_fraction = 0.05_f64;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("读取 Node.js 下载内容失败：{error}"))?
+    {
+        file.write_all(&chunk)
+            .map_err(|error| format!("保存 Node.js 安装包失败：{error}"))?;
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if let Some(total) = total.filter(|total| *total > 0) {
+            let fraction = 0.05 + (downloaded as f64 / total as f64).min(1.0) * 0.55;
+            if fraction - last_fraction >= 0.02 || downloaded >= total {
+                let percent = (fraction * 100.0).round() as u8;
+                emit_runtime_progress(
+                    app,
+                    state,
+                    format!("正在下载 Node.js… {percent}%"),
+                    Some(fraction),
+                    false,
+                    None,
+                );
+                last_fraction = fraction;
+            }
+        }
+    }
+    file.flush()
+        .map_err(|error| format!("保存 Node.js 安装包失败：{error}"))?;
+    Ok(())
+}
+
+
+pub(crate) fn extract_node_archive(
+    archive: &Path,
+    extraction_directory: &Path,
+    archive_name: &str,
+) -> Result<(), String> {
+    fs::create_dir_all(extraction_directory)
+        .map_err(|error| format!("创建 Node.js 解压目录失败：{error}"))?;
+
+    let output = if cfg!(target_os = "windows") {
+        let script = format!(
+            "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            shell_literal(archive),
+            shell_literal(extraction_directory),
+        );
+        let mut expand = Command::new("powershell.exe");
+        expand.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        apply_no_window(&mut expand);
+        expand
+            .output()
+            .map_err(|error| format!("解压 Node.js 失败：{error}"))?
+    } else {
+        let flag = if archive_name.ends_with(".tar.xz") {
+            "-xJf"
+        } else {
+            "-xzf"
+        };
+        Command::new("tar")
+            .args([
+                flag,
+                &archive.to_string_lossy(),
+                "-C",
+                &extraction_directory.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|error| format!("解压 Node.js 失败：{error}"))?
+    };
+
+    if output.status.success() {
+        return Ok(());
+    }
+    let details = String::from_utf8_lossy(&output.stderr)
+        .trim()
+        .chars()
+        .take(1200)
+        .collect::<String>();
+    Err(if details.is_empty() {
+        "解压 Node.js 失败。".to_string()
+    } else {
+        format!("解压 Node.js 失败：{details}")
+    })
+}
+
+
+pub(crate) fn node_executable(node_root: &Path) -> PathBuf {
+    if cfg!(target_os = "windows") {
+        node_root.join("node.exe")
+    } else {
+        node_root.join("bin/node")
+    }
+}
+
+
+pub(crate) fn dsh_executable(dsh_root: &Path) -> PathBuf {
+    if cfg!(target_os = "windows") {
+        dsh_root.join("node_modules/.bin/dsh.cmd")
+    } else {
+        dsh_root.join("node_modules/.bin/dsh")
+    }
+}
+
+
+pub(crate) fn runtime_node_path(node_root: &Path) -> String {
+    let node_bin = if cfg!(target_os = "windows") {
+        node_root.to_path_buf()
+    } else {
+        node_root.join("bin")
+    };
+    let mut paths = vec![node_bin];
+    if let Some(existing) = env::var_os("PATH") {
+        paths.extend(env::split_paths(&existing));
+    }
+    env::join_paths(paths)
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+
+pub(crate) fn install_dsh_package(
+    app: &AppHandle,
+    state: &HarnessState,
+    node_root: &Path,
+    dsh_staging: &Path,
+    version: &str,
+) -> Result<(), String> {
+    let npm = if cfg!(target_os = "windows") {
+        node_root.join("npm.cmd")
+    } else {
+        node_root.join("bin/npm")
+    };
+    if !is_executable(&npm) {
+        return Err("Node.js 安装完成，但没有找到 npm。".to_string());
+    }
+
+    // Keep the bundled runtime independent from the user's global npm cache.
+    // A stale or root-owned ~/.npm cache can make an otherwise valid install
+    // fail with EACCES/EEXIST while npm is renaming cache entries.
+    let npm_cache = preferred_runtime_root(app).join("npm-cache");
+    fs::create_dir_all(&npm_cache).map_err(|error| format!("创建 npm 缓存目录失败：{error}"))?;
+
+    let args = vec![
+        "install".to_string(),
+        "--prefix".to_string(),
+        dsh_staging.to_string_lossy().into_owned(),
+        "--no-audit".to_string(),
+        "--no-fund".to_string(),
+        "--no-update-notifier".to_string(),
+        "--no-package-lock".to_string(),
+        format!("{DSH_PACKAGE}@{version}"),
+    ];
+    let mut command = if cfg!(target_os = "windows") {
+        let mut command = Command::new("cmd.exe");
+        command.args(["/D", "/S", "/C", &windows_command_line(&npm, &args)]);
+        apply_no_window(&mut command);
+        command
+    } else {
+        let mut command = Command::new(&npm);
+        command.args(&args);
+        command
+    };
+    let output = command
+        .current_dir(dsh_staging)
+        .env("PATH", runtime_node_path(node_root))
+        .env("npm_config_cache", &npm_cache)
+        .env("NPM_CONFIG_CACHE", &npm_cache)
+        .output()
+        .map_err(|error| format!("执行 npm 安装失败：{error}"))?;
+
+    for (stream, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+        for line in String::from_utf8_lossy(bytes).lines() {
+            let line = line.trim();
+            if !line.is_empty() {
+                emit_runtime_progress(app, state, format!("npm: {line}"), None, false, None);
+            }
+        }
+        if !bytes.is_empty() {
+            emit_log(
+                app,
+                &state.logs,
+                &format!("runtime-{stream}"),
+                String::from_utf8_lossy(bytes).trim().to_string(),
+            );
+        }
+    }
+
+    if output.status.success() {
+        return Ok(());
+    }
+    let details = String::from_utf8_lossy(&output.stderr)
+        .trim()
+        .chars()
+        .rev()
+        .take(1800)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
+    Err(if details.is_empty() {
+        format!(
+            "npm 安装 Wall Harness 失败（退出码 {:?}）。",
+            output.status.code()
+        )
+    } else {
+        format!("npm 安装 Wall Harness 失败：{details}")
+    })
+}
+
+
+pub(crate) async fn install_runtime_inner(app: &AppHandle, state: &HarnessState) -> Result<(), String> {
+    if dsh_command(app).is_some() {
+        return Ok(());
+    }
+    if state.runtime_installing.swap(true, Ordering::AcqRel) {
+        return Err("运行时正在安装，请等待当前安装完成。".to_string());
+    }
+
+    let runtime_root = preferred_runtime_root(app);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let staging = runtime_root.join(format!(".staging-{}-{nonce}", std::process::id()));
+    emit_runtime_progress(
+        app,
+        state,
+        "开始安装内置 Node.js 和 Wall Harness…",
+        Some(0.0),
+        false,
+        None,
+    );
+
+    let result = async {
+        let distribution = node_distribution()?;
+        let archive = staging.join(&distribution.archive_name);
+        let extraction = staging.join("node-extracted");
+        let node_root = runtime_root.join("node").join(NODE_VERSION);
+        let dsh_root = runtime_root.join("dsh").join(DSH_VERSION);
+
+        fs::create_dir_all(&staging).map_err(|error| format!("创建运行时目录失败：{error}"))?;
+        fs::create_dir_all(runtime_root.join("node"))
+            .map_err(|error| format!("创建 Node.js 目录失败：{error}"))?;
+        fs::create_dir_all(runtime_root.join("dsh"))
+            .map_err(|error| format!("创建 Harness 目录失败：{error}"))?;
+
+        if !is_executable(&node_executable(&node_root)) {
+            emit_runtime_progress(
+                app,
+                state,
+                format!("正在下载 Node.js {NODE_VERSION}…"),
+                Some(0.05),
+                false,
+                None,
+            );
+            let url = format!(
+                "https://nodejs.org/dist/v{NODE_VERSION}/{}",
+                distribution.archive_name
+            );
+            download_runtime_archive(app, state, &url, &archive).await?;
+            emit_runtime_progress(app, state, "正在解压 Node.js…", Some(0.68), false, None);
+            extract_node_archive(&archive, &extraction, &distribution.archive_name)?;
+            let extracted_root = extraction.join(&distribution.extracted_directory);
+            if !extracted_root.is_dir() {
+                return Err("Node.js 安装包内容不完整。".to_string());
+            }
+            if node_root.exists() {
+                fs::remove_dir_all(&node_root)
+                    .map_err(|error| format!("替换 Node.js 运行时失败：{error}"))?;
+            }
+            fs::rename(&extracted_root, &node_root)
+                .map_err(|error| format!("保存 Node.js 运行时失败：{error}"))?;
+        }
+
+        if !is_executable(&node_executable(&node_root)) {
+            return Err("Node.js 安装后未找到可执行文件。".to_string());
+        }
+
+        if !is_executable(&dsh_executable(&dsh_root)) {
+            let dsh_staging = staging.join("dsh");
+            fs::create_dir_all(&dsh_staging)
+                .map_err(|error| format!("创建 Harness 安装目录失败：{error}"))?;
+            emit_runtime_progress(
+                app,
+                state,
+                format!("正在安装 Wall Harness {DSH_VERSION}…"),
+                Some(0.78),
+                false,
+                None,
+            );
+            install_dsh_package(app, state, &node_root, &dsh_staging, DSH_VERSION)?;
+            emit_runtime_progress(
+                app,
+                state,
+                "正在整理 Harness 运行时…",
+                Some(0.93),
+                false,
+                None,
+            );
+            if !is_executable(&dsh_executable(&dsh_staging)) {
+                return Err("npm 安装完成，但没有生成 dsh 命令。".to_string());
+            }
+            if dsh_root.exists() {
+                fs::remove_dir_all(&dsh_root)
+                    .map_err(|error| format!("替换 Harness 运行时失败：{error}"))?;
+            }
+            fs::rename(&dsh_staging, &dsh_root)
+                .map_err(|error| format!("保存 Harness 运行时失败：{error}"))?;
+        }
+
+        if !is_executable(&dsh_executable(&dsh_root)) {
+            return Err("Wall Harness 安装后未找到 dsh 命令。".to_string());
+        }
+        Ok(())
+    }
+    .await;
+
+    let _ = fs::remove_dir_all(&staging);
+    state.runtime_installing.store(false, Ordering::Release);
+    match result {
+        Ok(()) => {
+            link_dsh_to_path(app);
+            emit_runtime_progress(app, state, "运行时安装完成。", Some(1.0), true, None);
+            Ok(())
+        }
+        Err(error) => {
+            emit_runtime_progress(
+                app,
+                state,
+                "运行时安装失败。",
+                None,
+                true,
+                Some(error.clone()),
+            );
+            Err(error)
+        }
+    }
+}
+
+
+#[tauri::command]
+pub fn runtime_status(app: AppHandle, state: State<'_, HarnessState>) -> RuntimeStatus {
+    runtime_status_snapshot(&app, &state)
+}
+
+
+#[tauri::command]
+pub async fn install_runtime(
+    app: AppHandle,
+    state: State<'_, HarnessState>,
+) -> Result<RuntimeStatus, String> {
+    install_runtime_inner(&app, &state).await?;
+    Ok(runtime_status_snapshot(&app, &state))
+}
+

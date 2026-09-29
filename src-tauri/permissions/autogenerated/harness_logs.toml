@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-harness-logs"
+description = "Enables the harness_logs command without any pre-configured scope."
+commands.allow = ["harness_logs"]
+
+[[permission]]
+identifier = "deny-harness-logs"
+description = "Denies the harness_logs command without any pre-configured scope."
+commands.deny = ["harness_logs"]

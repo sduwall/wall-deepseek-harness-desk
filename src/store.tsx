@@ -1,0 +1,1111 @@
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { invoke, listen, webview } from "./lib/tauri";
+import { makeTranslator, resolveLang } from "./lib/i18n";
+import { storedLanguagePreference, LANG_PREF_STORAGE_KEY } from "./i18n.js";
+import { applyColorScheme, watchColorScheme, rememberColorScheme } from "./lib/theme";
+import { DEFAULT_ZOOM, ZOOM_STEP, clampZoom, zoomFromShortcut } from "./zoom.js";
+import { notificationPrefsPayload } from "./notification-prefs.js";
+import { shouldShowAppUpdateBanner } from "./update-banner.js";
+import type {
+  AppUpdateStatus,
+  BusyOperation,
+  DshUpdateStatus,
+  HarnessLog,
+  HarnessStatus,
+  Lang,
+  NotificationPrefs,
+  Phase,
+  ProgressView,
+  RuntimeStatus,
+  ToastView,
+  UpdateKind,
+} from "./types";
+
+const ZOOM_STORAGE_KEY = "uiZoom";
+const DOCK_ICON_VARIANT_STORAGE_KEY = "dockIconVariant";
+const THEME_STORAGE_KEY = "windowTheme";
+
+const UPDATE_INTERVALS: Record<string, number> = {
+  hourly: 60 * 60 * 1000,
+  daily: 24 * 60 * 60 * 1000,
+  weekly: 7 * 24 * 60 * 60 * 1000,
+};
+
+// How long the window may stay unfocused before the Harness page is unloaded
+// to release memory; the page reloads automatically when you return.
+const UNFOCUS_UNLOAD_DELAY = 20 * 1000;
+
+// Idle page recycling ("extreme" memory mode): while the window is visible and
+// focused, if the Harness produces no backend events and the shell sees no
+// interaction for this long, reload the page so the WebKit renderer flushes the
+// memory it accumulated while rendering long sessions.
+const PAGE_RECYCLE_IDLE_MS = 10 * 60 * 1000;
+const PAGE_RECYCLE_COOLDOWN_MS = 10 * 60 * 1000;
+const PAGE_RECYCLE_CHECK_MS = 30 * 1000;
+
+const INTERACTION_EVENTS = ["mousedown", "mousemove", "keydown", "wheel", "touchstart", "pointerdown"];
+
+interface StoreState {
+  phase: Phase;
+  status: HarnessStatus | null;
+  runtime: RuntimeStatus | null;
+  logs: HarnessLog[];
+  busy: boolean;
+  busyOperation: BusyOperation;
+  frameUrl: string;
+  framePid: number | null;
+  frameUnloaded: boolean;
+  appUpdate: AppUpdateStatus | null;
+  dshUpdate: DshUpdateStatus | null;
+  updateKind: UpdateKind;
+  updateProgress: ProgressView | null;
+  updateChecking: boolean;
+  autoCheckApp: boolean;
+  autoCheckDsh: boolean;
+  autoInstallDsh: boolean;
+  autoCheckInterval: string;
+  settingsTab: string;
+  zoom: number;
+  memorySaver: boolean;
+  memorySaverUnfocus: boolean;
+  memorySaverRecycle: boolean;
+  notifyEnabled: boolean;
+  notifyTask: boolean;
+  notifyInteraction: boolean;
+  windowHidden: boolean;
+  windowFocused: boolean;
+  lang: Lang;
+  langPref: string;
+  showDockIcon: boolean;
+  dockIconVariant: "blue" | "black";
+  launchAtLogin: boolean;
+  restoreLastWindow: boolean;
+  logsOpen: boolean;
+  settingsOpen: boolean;
+  toast: ToastView | null;
+}
+
+function boolPref(key: string, fallback: boolean): boolean {
+  const value = localStorage.getItem(key);
+  if (value === null) return fallback;
+  return value !== "false";
+}
+
+function storedZoom(): number {
+  const value = Number.parseFloat(localStorage.getItem(ZOOM_STORAGE_KEY) || "");
+  return Number.isFinite(value) ? clampZoom(value) : DEFAULT_ZOOM;
+}
+
+function createInitialState(): StoreState {
+  return {
+    phase: "idle",
+    status: null,
+    runtime: null,
+    logs: [],
+    busy: false,
+    busyOperation: null,
+    frameUrl: "",
+    framePid: null,
+    frameUnloaded: false,
+    appUpdate: null,
+    dshUpdate: null,
+    updateKind: null,
+    updateProgress: null,
+    updateChecking: false,
+    autoCheckApp: boolPref("autoCheckForUpdates", true),
+    autoCheckDsh: boolPref("autoCheckHarnessUpdates", true),
+    autoInstallDsh: boolPref("autoInstallHarnessUpdates", true),
+    autoCheckInterval: localStorage.getItem("autoCheckInterval") || "hourly",
+    settingsTab: localStorage.getItem("settingsTab") || "general",
+    zoom: storedZoom(),
+    memorySaver: boolPref("memorySaver", true),
+    memorySaverUnfocus: boolPref("memorySaverUnfocus", true),
+    memorySaverRecycle: boolPref("memorySaverRecycle", true),
+    notifyEnabled: boolPref("notifyEnabled", true),
+    notifyTask: boolPref("notifyTask", true),
+    notifyInteraction: boolPref("notifyInteraction", true),
+    windowHidden: false,
+    windowFocused: true,
+    lang: resolveLang(storedLanguagePreference()),
+    langPref: storedLanguagePreference(),
+    showDockIcon: boolPref("showDockIcon", true),
+    dockIconVariant: localStorage.getItem(DOCK_ICON_VARIANT_STORAGE_KEY) === "black" ? "black" : "blue",
+    launchAtLogin: boolPref("launchAtLogin", false),
+    restoreLastWindow: boolPref("restoreLastWindow", true),
+    logsOpen: false,
+    settingsOpen: false,
+    toast: null,
+  };
+}
+
+interface StoreContextValue {
+  state: StoreState;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+  call: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+  // actions
+  startHarness: () => Promise<void>;
+  restartHarness: () => Promise<void>;
+  stopHarness: () => Promise<void>;
+  installRuntime: () => Promise<void>;
+  checkAppUpdate: (interactive?: boolean) => Promise<AppUpdateStatus | null>;
+  installAppUpdate: () => Promise<void>;
+  checkDshUpdate: (automaticallyInstall?: boolean, interactive?: boolean) => Promise<DshUpdateStatus | null>;
+  installDshUpdate: (automatically?: boolean) => Promise<void>;
+  refreshStatus: () => Promise<void>;
+  refreshRuntime: () => Promise<void>;
+  loadLogs: () => Promise<void>;
+  setLanguage: (pref: string) => Promise<void>;
+  toggleDockIcon: (visible: boolean) => Promise<void>;
+  toggleDockIconVariant: (variant: "blue" | "black") => Promise<void>;
+  toggleLaunchAtLogin: (enabled: boolean) => Promise<void>;
+  toggleRestoreLastWindow: (enabled: boolean) => void;
+  syncNotificationPrefs: () => Promise<void>;
+  openRuntimeDirectory: () => Promise<void>;
+  openLogsDirectory: () => Promise<void>;
+  selectSettingsTab: (tab: string) => void;
+  openLogs: () => void;
+  closePanels: () => void;
+  clearLogs: () => Promise<void>;
+  setMemorySaver: (enabled: boolean) => void;
+  setMemorySaverUnfocus: (enabled: boolean) => void;
+  setMemorySaverRecycle: (enabled: boolean) => void;
+  setNotifyEnabled: (enabled: boolean) => void;
+  setNotifyTask: (enabled: boolean) => void;
+  setNotifyInteraction: (enabled: boolean) => void;
+  setAutoCheckApp: (enabled: boolean) => void;
+  setAutoCheckDsh: (enabled: boolean) => void;
+  setAutoInstallDsh: (enabled: boolean) => void;
+  setAutoCheckInterval: (value: string) => void;
+  applyZoom: (zoom: number, opts?: { persist?: boolean; announce?: boolean }) => Promise<number>;
+  showUpdatesPanel: () => void;
+  unloadHarnessFrame: () => void;
+  restoreHarnessFrame: () => void;
+  bindFrameZoomShortcuts: (frameWindow: Window | null) => void;
+}
+
+const StoreContext = createContext<StoreContextValue | null>(null);
+
+export function useHarness(): StoreContextValue {
+  const ctx = useContext(StoreContext);
+  if (!ctx) throw new Error("useHarness must be used within HarnessProvider");
+  return ctx;
+}
+
+export function HarnessProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<StoreState>(createInitialState);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const timers = useRef({
+    statusInterval: null as number | null,
+    recycleTimer: null as number | null,
+    unfocusTimer: null as number | null,
+    toastTimer: null as number | null,
+    updateProgressTimer: null as number | null,
+    automaticUpdateTimer: null as number | null,
+    lastInteractionAt: Date.now(),
+    lastRecycleAt: 0,
+  });
+
+  const patch = (partial: Partial<StoreState>) =>
+    setState((prev) => ({ ...prev, ...partial }));
+
+  const t = makeTranslator(state.lang);
+
+  function errorMessage(error: unknown): string {
+    if (typeof error === "string") return error;
+    if (error && typeof error === "object" && "message" in error) {
+      return String((error as { message: unknown }).message);
+    }
+    try {
+      return JSON.stringify(error);
+    } catch {
+      return t("common.unknown");
+    }
+  }
+
+  async function call(command: string, args?: Record<string, unknown>): Promise<unknown> {
+    if (!invoke) throw new Error(t("error.notTauri"));
+    return invoke(command, args);
+  }
+
+  function setToast(message: string, isError = false): void {
+    if (!message) return;
+    patch({ toast: { message, error: isError } });
+    if (timers.current.toastTimer) window.clearTimeout(timers.current.toastTimer);
+    timers.current.toastTimer = window.setTimeout(() => {
+      patch({ toast: null });
+    }, 3800);
+  }
+
+  async function applyZoom(
+    zoom: number,
+    opts: { persist?: boolean; announce?: boolean } = {},
+  ): Promise<number> {
+    const { persist = true, announce = false } = opts;
+    const nextZoom = clampZoom(zoom);
+    patch({ zoom: nextZoom });
+    if (persist) localStorage.setItem(ZOOM_STORAGE_KEY, String(nextZoom));
+
+    let appliedByWebview = false;
+    if (webview?.setZoom) {
+      try {
+        await webview.setZoom(nextZoom);
+        appliedByWebview = true;
+      } catch (error) {
+        console.warn("无法设置原生 WebView 缩放，改用页面缩放", error);
+      }
+    }
+    if (!appliedByWebview) {
+      document.documentElement.style.zoom = String(nextZoom);
+    }
+
+    if (announce) setToast(t("toast.zoom", { percent: `${Math.round(nextZoom * 100)}%` }));
+    return nextZoom;
+  }
+
+  function handleZoomShortcut(event: KeyboardEvent): void {
+    const nextZoom = zoomFromShortcut(event, stateRef.current.zoom);
+    if (nextZoom === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void applyZoom(nextZoom, { announce: true }).catch((error) => {
+      setToast(errorMessage(error), true);
+    });
+  }
+
+  function setUpdateProgress(p: {
+    title?: string;
+    message?: string;
+    fraction?: number;
+    done?: boolean;
+    error?: string | null;
+  }): void {
+    if (timers.current.updateProgressTimer) {
+      window.clearTimeout(timers.current.updateProgressTimer);
+      timers.current.updateProgressTimer = null;
+    }
+    const current = stateRef.current.updateProgress;
+    const baseFraction = current?.fraction ?? 0;
+    const value = typeof p.fraction === "number"
+      ? Math.min(1, Math.max(0, p.fraction))
+      : baseFraction;
+    const error = p.error ?? null;
+    patch({
+      updateProgress: {
+        title: error ? t("update.progress.failedTitle") : p.title ?? t("update.progress.updating"),
+        message: error || p.message || t("update.progress.preparing"),
+        fraction: value,
+        done: p.done ?? false,
+        error,
+      },
+    });
+    if (p.done && !error) {
+      timers.current.updateProgressTimer = window.setTimeout(() => {
+        patch({ updateProgress: null });
+        timers.current.updateProgressTimer = null;
+      }, 2400);
+    }
+  }
+
+  function showUpdatesPanel(): void {
+    patch({ settingsOpen: true, settingsTab: "updates" });
+  }
+
+  function closePanels(): void {
+    patch({ logsOpen: false, settingsOpen: false });
+  }
+
+  function openLogs(): void {
+    patch({ logsOpen: true, settingsTab: stateRef.current.settingsTab });
+    void loadLogs();
+  }
+
+  function selectSettingsTab(tab: string): void {
+    patch({ settingsTab: tab, settingsOpen: true });
+    localStorage.setItem("settingsTab", tab);
+  }
+
+  async function refreshRuntime(): Promise<void> {
+    try {
+      const runtime = (await call("runtime_status")) as RuntimeStatus;
+      patch({ runtime });
+    } catch (error) {
+      patch({ runtime: { available: false, message: errorMessage(error) } });
+    }
+  }
+
+  async function loadLogs(): Promise<void> {
+    try {
+      const logs = (await call("harness_logs")) as HarnessLog[];
+      patch({ logs: Array.isArray(logs) ? logs : [] });
+    } catch {
+      patch({ logs: [] });
+    }
+  }
+
+  function appendLog(log: HarnessLog): void {
+    setState((prev) => {
+      const logs = [...prev.logs, log];
+      if (logs.length > 500) logs.shift();
+      return { ...prev, logs };
+    });
+  }
+
+  async function clearLogs(): Promise<void> {
+    try {
+      await call("clear_harness_logs");
+    } catch (error) {
+      setToast(errorMessage(error), true);
+      return;
+    }
+    patch({ logs: [] });
+  }
+
+  // 把 dsh 的回环地址改写成同源相对路径（去掉 scheme+host，仅留 path+query），
+  // 让 iframe 落在应用代理 origin 上：dsh 的 SameSite=Strict 鉴权 cookie 成为
+  // 第一方，WebView2 不再把它当第三方拦截 → 不再 401。
+  function proxyRelativeUrl(url: string): string {
+    try {
+      const parsed = new URL(url);
+      return parsed.pathname + parsed.search;
+    } catch {
+      return url;
+    }
+  }
+
+  // Decide whether the iframe needs (re)navigation based on the latest status.
+  function syncFrame(status: HarnessStatus | null): void {
+    const s = stateRef.current;
+    if (!status?.running || !status.url) {
+      if (s.frameUrl) patch({ frameUrl: "", framePid: null });
+      return;
+    }
+    const frameUrl = proxyRelativeUrl(status.url);
+    const nextPid = status.pid ?? null;
+    const urlChanged = s.frameUrl !== frameUrl;
+    const pidChanged = nextPid != null && nextPid !== s.framePid;
+    if (urlChanged || pidChanged) {
+      if (s.windowHidden) {
+        // Keep the heavy Harness UI unloaded while the window is hidden so the
+        // WebView can release its rendering memory; restore on the next show.
+        patch({ frameUnloaded: true, framePid: nextPid });
+      } else {
+        patch({ frameUrl, framePid: nextPid });
+      }
+    }
+  }
+
+  async function refreshStatus(): Promise<void> {
+    try {
+      const status = (await call("harness_status")) as HarnessStatus;
+      const wasRunning = stateRef.current.status?.running === true;
+      if (status.running) {
+        // While a start/restart command is in flight, don't let this poller
+        // jump to "running" and navigate early: for token-protected dsh the
+        // snapshot url is token-less until the launch token is parsed, which
+        // would make the iframe hit a 401 before self-healing. The awaited
+        // start/restart command returns the finalized (token) url and drives
+        // the transition; just mirror the raw status meanwhile.
+        if (stateRef.current.busy &&
+            (stateRef.current.busyOperation === "start")) {
+          patch({ status });
+          return;
+        }
+        patch({ status, phase: "running" });
+        if (!wasRunning) {
+          // Switching from not-running/starting to running: clear the frame
+          // marker so the iframe re-navigates even if the URL is unchanged.
+          syncFrame({ ...status, url: "" });
+          patch({ frameUrl: "", framePid: null });
+        }
+      } else if (!stateRef.current.busy && stateRef.current.phase === "running") {
+        patch({ status, phase: "idle", frameUrl: "", framePid: null });
+      } else {
+        patch({ status });
+      }
+      syncFrame(status);
+    } catch (error) {
+      if (!stateRef.current.busy) setToast(errorMessage(error), true);
+    }
+  }
+
+  async function startHarness(): Promise<void> {
+    const s = stateRef.current;
+    if (s.busy || s.status?.running) return;
+    patch({ phase: "starting", busy: true, busyOperation: "start", status: { running: false } });
+    try {
+      if (!s.runtime?.available) {
+        const runtime = (await call("install_runtime")) as RuntimeStatus;
+        patch({ runtime });
+      }
+      const status = (await call("start_harness")) as HarnessStatus;
+      if (!status.running) throw new Error(status.error || t("startup.failedToStart"));
+      patch({ status, phase: "running" });
+      setToast(t("toast.harnessStarted"));
+    } catch (error) {
+      patch({
+        status: { running: false, error: errorMessage(error) },
+        phase: "error",
+      });
+      setToast(errorMessage(error), true);
+    } finally {
+      patch({ busy: false, busyOperation: null });
+      await loadLogs();
+      await refreshRuntime();
+      await refreshStatus();
+    }
+  }
+
+  async function restartHarness(): Promise<void> {
+    const s = stateRef.current;
+    if (s.busy) return;
+    patch({ phase: "starting", busy: true, busyOperation: "start", status: { running: false } });
+    try {
+      const status = (await call("restart_harness")) as HarnessStatus;
+      if (!status.running) throw new Error(status.error || t("startup.failedToStart"));
+      patch({ status, phase: "running" });
+      setToast(t("toast.harnessRestarted"));
+    } catch (error) {
+      patch({ status: { running: false, error: errorMessage(error) }, phase: "error" });
+      setToast(errorMessage(error), true);
+    } finally {
+      patch({ busy: false, busyOperation: null });
+      await loadLogs();
+      await refreshStatus();
+    }
+  }
+
+  async function stopHarness(): Promise<void> {
+    const s = stateRef.current;
+    if (s.busy || !s.status?.running) return;
+    patch({ busy: true, busyOperation: "stop" });
+    try {
+      const status = (await call("stop_harness")) as HarnessStatus;
+      patch({ status, phase: "idle", frameUrl: "", framePid: null });
+      setToast(t("toast.harnessStopped"));
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    } finally {
+      patch({ busy: false, busyOperation: null });
+      await loadLogs();
+      await refreshStatus();
+    }
+  }
+
+  async function installRuntime(): Promise<void> {
+    const s = stateRef.current;
+    if (s.busy) return;
+    patch({ busy: true, busyOperation: "runtime-install" });
+    setState((prev) => ({ ...prev, runtime: prev.runtime ? { ...prev.runtime, installing: true } : prev.runtime }));
+    try {
+      const runtime = (await call("install_runtime")) as RuntimeStatus;
+      patch({ runtime });
+      setToast(t("toast.runtimeInstalled"));
+    } catch (error) {
+      setState((prev) => ({
+        ...prev,
+        runtime: prev.runtime
+          ? { ...prev.runtime, installing: false, message: errorMessage(error) }
+          : prev.runtime,
+      }));
+      setToast(errorMessage(error), true);
+    } finally {
+      patch({ busy: false, busyOperation: null });
+      await refreshRuntime();
+      await refreshStatus();
+    }
+  }
+
+  async function checkAppUpdate(interactive = true): Promise<AppUpdateStatus | null> {
+    const s = stateRef.current;
+    if (s.updateChecking) return s.appUpdate;
+    patch({ updateChecking: true });
+    try {
+      const update = (await call("check_app_update")) as AppUpdateStatus;
+      patch({ appUpdate: update });
+      if (update.available && interactive) {
+        showUpdatesPanel();
+        setToast(t("toast.appNewVersion", { version: update.latest_version ?? "" }));
+      } else if (interactive) {
+        setToast(update.status || t("toast.appUpToDate"));
+      }
+      return update;
+    } catch (error) {
+      setToast(errorMessage(error), true);
+      return null;
+    } finally {
+      patch({ updateChecking: false });
+    }
+  }
+
+  async function installAppUpdate(): Promise<void> {
+    const s = stateRef.current;
+    if (s.busy) return;
+    showUpdatesPanel();
+    patch({ updateKind: "app" });
+    setUpdateProgress({ title: t("update.app.title"), message: t("update.app.preparing"), fraction: 0.01 });
+    try {
+      const update = (await call("install_app_update")) as AppUpdateStatus;
+      patch({ appUpdate: update });
+      if (update?.status) setToast(update.status);
+    } catch (error) {
+      const message = errorMessage(error);
+      setUpdateProgress({ title: t("update.app.failed"), message, error: message, done: true });
+      setToast(message, true);
+    }
+  }
+
+  async function checkDshUpdate(
+    automaticallyInstall = false,
+    interactive = true,
+  ): Promise<DshUpdateStatus | null> {
+    const s = stateRef.current;
+    if (s.updateChecking) return s.dshUpdate;
+    patch({ updateChecking: true });
+    try {
+      const update = (await call("check_dsh_update")) as DshUpdateStatus;
+      patch({ dshUpdate: update });
+      if (update.available && automaticallyInstall) {
+        await installDshUpdate(true);
+      } else if (interactive) {
+        showUpdatesPanel();
+        setToast(update.status || t("toast.appUpToDate"));
+      }
+      return update;
+    } catch (error) {
+      setToast(errorMessage(error), true);
+      return null;
+    } finally {
+      patch({ updateChecking: false });
+    }
+  }
+
+  async function installDshUpdate(automatically = false): Promise<void> {
+    const s = stateRef.current;
+    const version = s.dshUpdate?.latest_version;
+    if (s.busy || !version) return;
+    if (!automatically) showUpdatesPanel();
+    patch({ updateKind: "dsh", busy: true, busyOperation: "dsh-update" });
+    setUpdateProgress({
+      title: t("update.dsh.title"),
+      message: t("update.dsh.preparing", { version }),
+      fraction: 0.02,
+    });
+    try {
+      const runtime = (await call("install_dsh_update", { version })) as RuntimeStatus;
+      patch({
+        runtime,
+        dshUpdate: {
+          ...(s.dshUpdate || {}),
+          current_version: runtime.version,
+          available: false,
+          status: t("update.dsh.done", { version: runtime.version || version }),
+        },
+      });
+      setToast(
+        automatically ? t("update.dsh.autoToast", { version }) : t("update.dsh.toast", { version }),
+      );
+    } catch (error) {
+      const message = errorMessage(error);
+      setUpdateProgress({ title: t("update.dsh.failed"), message, error: message, done: true });
+      setToast(message, true);
+    } finally {
+      patch({ busy: false, busyOperation: null });
+      await refreshStatus();
+      await loadLogs();
+      await refreshRuntime();
+      await refreshStatus();
+    }
+  }
+
+  function scheduleAutomaticUpdateChecks(): void {
+    if (timers.current.automaticUpdateTimer) {
+      window.clearTimeout(timers.current.automaticUpdateTimer);
+      window.clearInterval(timers.current.automaticUpdateTimer);
+      timers.current.automaticUpdateTimer = null;
+    }
+    const s = stateRef.current;
+    const appEnabled = s.autoCheckApp;
+    const dshEnabled = s.autoCheckDsh;
+    if (!appEnabled && !dshEnabled) return;
+    const interval = UPDATE_INTERVALS[s.autoCheckInterval] || UPDATE_INTERVALS.hourly;
+    timers.current.automaticUpdateTimer = window.setTimeout(async () => {
+      if (s.autoCheckApp) await checkAppUpdate(false);
+      if (s.autoCheckDsh) await checkDshUpdate(true, false);
+      timers.current.automaticUpdateTimer = window.setInterval(async () => {
+        if (stateRef.current.autoCheckApp) await checkAppUpdate(false);
+        if (stateRef.current.autoCheckDsh) await checkDshUpdate(true, false);
+      }, interval);
+    }, 3500);
+  }
+
+  function unloadHarnessFrame(): void {
+    const s = stateRef.current;
+    if (!s.status?.running || s.frameUnloaded) return;
+    patch({ frameUnloaded: true, frameUrl: "", framePid: null });
+  }
+
+  function restoreHarnessFrame(): void {
+    if (!stateRef.current.frameUnloaded) return;
+    patch({ frameUnloaded: false });
+    void refreshStatus();
+  }
+
+  function pauseStatusPolling(): void {
+    if (timers.current.statusInterval) {
+      window.clearInterval(timers.current.statusInterval);
+      timers.current.statusInterval = null;
+    }
+  }
+
+  function resumeStatusPolling(): void {
+    if (timers.current.statusInterval) return;
+    timers.current.statusInterval = window.setInterval(() => {
+      void refreshStatus();
+    }, 2500);
+  }
+
+  function recycleHarnessFrame(): void {
+    const s = stateRef.current;
+    if (!s.status?.running || !s.status?.url) return;
+    patch({ frameUrl: "", framePid: null });
+    void refreshStatus();
+  }
+
+  function checkPageRecycle(): void {
+    const s = stateRef.current;
+    if (!s.memorySaverRecycle) return;
+    if (s.windowHidden || !s.windowFocused) return;
+    if (s.phase !== "running" || !s.status?.running || s.busy) return;
+    if (s.frameUnloaded || !s.frameUrl) return;
+    const now = Date.now();
+    if (now - timers.current.lastInteractionAt < PAGE_RECYCLE_IDLE_MS) return;
+    const lastEventAt = s.status?.last_event_at ?? 0;
+    if (lastEventAt > 0 && now - lastEventAt < PAGE_RECYCLE_IDLE_MS) return;
+    if (now - timers.current.lastRecycleAt < PAGE_RECYCLE_COOLDOWN_MS) return;
+    recycleHarnessFrame();
+    timers.current.lastRecycleAt = now;
+    setToast(t("toast.memoryRecycled"));
+  }
+
+  function scheduleUnfocusUnload(): void {
+    if (!stateRef.current.memorySaverUnfocus) return;
+    if (timers.current.unfocusTimer) window.clearTimeout(timers.current.unfocusTimer);
+    timers.current.unfocusTimer = window.setTimeout(() => {
+      timers.current.unfocusTimer = null;
+      const s = stateRef.current;
+      if (!s.windowFocused && !s.windowHidden) {
+        unloadHarnessFrame();
+        pauseStatusPolling();
+      }
+    }, UNFOCUS_UNLOAD_DELAY);
+  }
+
+  function cancelUnfocusUnload(): void {
+    if (timers.current.unfocusTimer) {
+      window.clearTimeout(timers.current.unfocusTimer);
+      timers.current.unfocusTimer = null;
+    }
+  }
+
+  async function setLanguage(pref: string): Promise<void> {
+    const lang = resolveLang(pref);
+    localStorage.setItem(LANG_PREF_STORAGE_KEY, pref);
+    patch({ lang, langPref: pref });
+    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    await call("set_language", { language: lang }).catch(() => {});
+  }
+
+  async function toggleDockIcon(visible: boolean): Promise<void> {
+    localStorage.setItem("showDockIcon", String(visible));
+    patch({ showDockIcon: visible });
+    try {
+      await call("set_dock_visibility", { visible });
+      setToast(visible ? t("toast.dockOn") : t("toast.dockOff"));
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  async function toggleDockIconVariant(variant: "blue" | "black"): Promise<void> {
+    const previousVariant = variant === "black" ? "blue" : "black";
+    localStorage.setItem(DOCK_ICON_VARIANT_STORAGE_KEY, variant);
+    patch({ dockIconVariant: variant });
+    try {
+      await call("set_dock_icon_variant", { variant });
+      setToast(variant === "black" ? t("toast.dockIconBlack") : t("toast.dockIconBlue"));
+    } catch (error) {
+      localStorage.setItem(DOCK_ICON_VARIANT_STORAGE_KEY, previousVariant);
+      patch({ dockIconVariant: previousVariant });
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  async function toggleLaunchAtLogin(enabled: boolean): Promise<void> {
+    localStorage.setItem("launchAtLogin", String(enabled));
+    patch({ launchAtLogin: enabled });
+    try {
+      await call("set_launch_at_login", { enabled });
+      setToast(enabled ? t("toast.launchOn") : t("toast.launchOff"));
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  function toggleRestoreLastWindow(enabled: boolean): void {
+    localStorage.setItem("restoreLastWindow", String(enabled));
+    patch({ restoreLastWindow: enabled });
+  }
+
+  async function syncNotificationPrefs(): Promise<void> {
+    const s = stateRef.current;
+    const payload: NotificationPrefs = {
+      enabled: s.notifyEnabled,
+      taskCompleted: s.notifyTask,
+      interaction: s.notifyInteraction,
+    };
+    try {
+      await call("set_notification_prefs", notificationPrefsPayload(payload));
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  async function openRuntimeDirectory(): Promise<void> {
+    try {
+      await call("open_runtime_directory");
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  async function openLogsDirectory(): Promise<void> {
+    try {
+      await call("open_logs_directory");
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  function setMemorySaver(enabled: boolean): void {
+    patch({ memorySaver: enabled });
+    localStorage.setItem("memorySaver", String(enabled));
+    void call("set_memory_saver", { enabled }).catch((error) => setToast(errorMessage(error), true));
+  }
+
+  function setMemorySaverUnfocus(enabled: boolean): void {
+    patch({ memorySaverUnfocus: enabled });
+    localStorage.setItem("memorySaverUnfocus", String(enabled));
+    if (!enabled) cancelUnfocusUnload();
+  }
+
+  function setMemorySaverRecycle(enabled: boolean): void {
+    patch({ memorySaverRecycle: enabled });
+    localStorage.setItem("memorySaverRecycle", String(enabled));
+  }
+
+  function setNotifyEnabled(enabled: boolean): void {
+    patch({ notifyEnabled: enabled });
+    localStorage.setItem("notifyEnabled", String(enabled));
+    void syncNotificationPrefs();
+  }
+
+  function setNotifyTask(enabled: boolean): void {
+    patch({ notifyTask: enabled });
+    localStorage.setItem("notifyTask", String(enabled));
+    void syncNotificationPrefs();
+  }
+
+  function setNotifyInteraction(enabled: boolean): void {
+    patch({ notifyInteraction: enabled });
+    localStorage.setItem("notifyInteraction", String(enabled));
+    void syncNotificationPrefs();
+  }
+
+  function setAutoCheckApp(enabled: boolean): void {
+    patch({ autoCheckApp: enabled });
+    localStorage.setItem("autoCheckForUpdates", String(enabled));
+    scheduleAutomaticUpdateChecks();
+  }
+
+  function setAutoCheckDsh(enabled: boolean): void {
+    patch({ autoCheckDsh: enabled });
+    localStorage.setItem("autoCheckHarnessUpdates", String(enabled));
+    scheduleAutomaticUpdateChecks();
+  }
+
+  function setAutoInstallDsh(enabled: boolean): void {
+    patch({ autoInstallDsh: enabled });
+    localStorage.setItem("autoInstallHarnessUpdates", String(enabled));
+  }
+
+  function setAutoCheckInterval(value: string): void {
+    patch({ autoCheckInterval: value });
+    localStorage.setItem("autoCheckInterval", value);
+    scheduleAutomaticUpdateChecks();
+  }
+
+  function bindFrameZoomShortcuts(frameWindow: Window | null): void {
+    try {
+      frameWindow?.addEventListener("keydown", handleZoomShortcut as EventListener, true);
+    } catch {
+      // Cross-origin Harness frames do not expose their event target; the
+      // native menu accelerators still handle shortcuts while the frame is focused.
+    }
+  }
+
+  // ---- Effects: global wiring (run once) ----
+
+  useEffect(() => {
+    window.addEventListener("keydown", handleZoomShortcut as EventListener, true);
+    const interactionHandler = () => {
+      timers.current.lastInteractionAt = Date.now();
+    };
+    for (const eventName of INTERACTION_EVENTS) {
+      window.addEventListener(eventName, interactionHandler, { capture: true, passive: true });
+    }
+    return () => {
+      window.removeEventListener("keydown", handleZoomShortcut as EventListener, true);
+      for (const eventName of INTERACTION_EVENTS) {
+        window.removeEventListener(eventName, interactionHandler);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    let unlisteners: Array<() => void> = [];
+    let cancelled = false;
+
+    async function setup() {
+      const register = async () => {
+        const unsub = await listen("harness-output", (event: { payload: HarnessLog }) => {
+          appendLog(event.payload);
+        });
+        const unsubRuntime = await listen("runtime-progress", (event: { payload: unknown }) => {
+          const progress = (event.payload as { done?: boolean; message?: string; fraction?: number; error?: string }) || {};
+          const s = stateRef.current;
+          if (s.runtime) {
+            patch({
+              runtime: {
+                ...s.runtime,
+                installing: !progress.done,
+                message: progress.message || s.runtime.message || "",
+              },
+            });
+          }
+          if (s.phase === "starting" && progress.message) {
+            // surfaced via startup view re-render
+          }
+          if (progress.message && s.busy) {
+            // dsh update status text handled by updateProgress
+          }
+          if (s.updateKind === "dsh") {
+            setUpdateProgress({
+              title: progress.error ? t("update.dsh.failed") : t("update.dsh.title"),
+              message: progress.message ?? "",
+              fraction: progress.fraction,
+              done: progress.done === true,
+              error: progress.error,
+            });
+            if (progress.error) setToast(progress.error, true);
+          }
+          void refreshRuntime();
+        });
+        const unsubOpenSettings = await listen("open-settings", () => patch({ settingsOpen: true }));
+        const unsubZoomIn = await listen("zoom-in", () =>
+          applyZoom(stateRef.current.zoom + ZOOM_STEP, { announce: true }),
+        );
+        const unsubZoomOut = await listen("zoom-out", () =>
+          applyZoom(stateRef.current.zoom - ZOOM_STEP, { announce: true }),
+        );
+        const unsubZoomReset = await listen("zoom-reset", () =>
+          applyZoom(DEFAULT_ZOOM, { announce: true }),
+        );
+        const unsubCheckApp = await listen("check-app-update", () => {
+          patch({ settingsOpen: true, settingsTab: "updates" });
+          void checkAppUpdate(true);
+        });
+        const unsubCheckDsh = await listen("check-dsh-update", () => {
+          patch({ settingsOpen: true, settingsTab: "updates" });
+          void checkDshUpdate(false, true);
+        });
+        const unsubOpenLogs = await listen("open-logs", () => openLogs());
+        const unsubStart = await listen("start-harness", () => startHarness());
+        const unsubRestart = await listen("restart-harness", () => restartHarness());
+        const unsubStop = await listen("stop-harness", () => stopHarness());
+        const unsubRefresh = await listen("refresh-status", () =>
+          Promise.all([refreshStatus(), refreshRuntime()]),
+        );
+        const unsubUpdateProgress = await listen("update-progress", (event: { payload: unknown }) => {
+          const progress = (event.payload as { done?: boolean; message?: string; fraction?: number; error?: string }) || {};
+          setUpdateProgress({
+            title: t("update.app.title"),
+            message: progress.message ?? "",
+            fraction: progress.fraction,
+            done: progress.done === true,
+            error: progress.error,
+          });
+          if (progress.error) setToast(progress.error, true);
+          else if (progress.done && progress.message) setToast(progress.message);
+          if (progress.message && stateRef.current.settingsTab === "updates") {
+            // app update status text handled by checkAppUpdate render
+          }
+        });
+        const unsubHidden = await listen("window-hidden", () => {
+          rememberColorScheme();
+          patch({ windowHidden: true, windowFocused: false });
+          cancelUnfocusUnload();
+          pauseStatusPolling();
+          if (stateRef.current.memorySaver) unloadHarnessFrame();
+        });
+        const unsubShown = await listen("window-shown", () => {
+          patch({ windowHidden: false, windowFocused: true });
+          resumeStatusPolling();
+          restoreHarnessFrame();
+        });
+        const unsubUnfocused = await listen("window-unfocused", () => {
+          patch({ windowFocused: false });
+          scheduleUnfocusUnload();
+        });
+        const unsubFocused = await listen("window-focused", () => {
+          patch({ windowFocused: true });
+          cancelUnfocusUnload();
+          resumeStatusPolling();
+          restoreHarnessFrame();
+        });
+        unlisteners = [
+          unsub,
+          unsubRuntime,
+          unsubOpenSettings,
+          unsubZoomIn,
+          unsubZoomOut,
+          unsubZoomReset,
+          unsubCheckApp,
+          unsubCheckDsh,
+          unsubOpenLogs,
+          unsubStart,
+          unsubRestart,
+          unsubStop,
+          unsubRefresh,
+          unsubUpdateProgress,
+          unsubHidden,
+          unsubShown,
+          unsubUnfocused,
+          unsubFocused,
+        ];
+      };
+      void register();
+    }
+
+    void setup();
+
+    return () => {
+      cancelled = true;
+      for (const u of unlisteners) u();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Initial startup sequence.
+  useEffect(() => {
+    let mounted = true;
+    async function initialize() {
+      watchColorScheme(() => applyColorScheme());
+      rememberColorScheme();
+      await applyZoom(stateRef.current.zoom, { persist: false });
+      document.documentElement.lang = stateRef.current.lang === "zh" ? "zh-CN" : "en";
+      await call("set_memory_saver", { enabled: stateRef.current.memorySaver }).catch((error) => {
+        setToast(errorMessage(error), true);
+      });
+      await Promise.all([refreshStatus(), refreshRuntime(), loadLogs()]);
+      await syncNotificationPrefs();
+      await call("set_language", { language: stateRef.current.lang }).catch(() => {});
+
+      const s = stateRef.current;
+      if (s.status?.running) {
+        patch({ phase: "running" });
+      } else {
+        await startHarness();
+      }
+
+      if (!s.memorySaver) {
+        // dock visibility handled below
+      }
+      await call("set_dock_visibility", { visible: false }).catch((error) => setToast(errorMessage(error), true));
+      const variant = localStorage.getItem(DOCK_ICON_VARIANT_STORAGE_KEY) === "black" ? "black" : "blue";
+      await call("set_dock_icon_variant", { variant }).catch((error) => setToast(errorMessage(error), true));
+      await call("set_launch_at_login", { enabled: boolPref("launchAtLogin", false) }).catch(() => {});
+      if (boolPref("autoCheckForUpdates", true)) await checkAppUpdate(false);
+      if (boolPref("autoCheckHarnessUpdates", true)) await checkDshUpdate(false, false);
+      scheduleAutomaticUpdateChecks();
+      timers.current.recycleTimer = window.setInterval(checkPageRecycle, PAGE_RECYCLE_CHECK_MS);
+      resumeStatusPolling();
+    }
+    void initialize();
+    return () => {
+      mounted = false;
+      if (timers.current.statusInterval) window.clearInterval(timers.current.statusInterval);
+      if (timers.current.recycleTimer) window.clearInterval(timers.current.recycleTimer);
+      if (timers.current.automaticUpdateTimer) {
+        window.clearTimeout(timers.current.automaticUpdateTimer);
+        window.clearInterval(timers.current.automaticUpdateTimer);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const value: StoreContextValue = {
+    state,
+    t,
+    call,
+    startHarness,
+    restartHarness,
+    stopHarness,
+    installRuntime,
+    checkAppUpdate,
+    installAppUpdate,
+    checkDshUpdate,
+    installDshUpdate,
+    refreshStatus,
+    refreshRuntime,
+    loadLogs,
+    setLanguage,
+    toggleDockIcon,
+    toggleDockIconVariant,
+    toggleLaunchAtLogin,
+    toggleRestoreLastWindow,
+    syncNotificationPrefs,
+    openRuntimeDirectory,
+    openLogsDirectory,
+    selectSettingsTab,
+    openLogs,
+    closePanels,
+    clearLogs,
+    setMemorySaver,
+    setMemorySaverUnfocus,
+    setMemorySaverRecycle,
+    setNotifyEnabled,
+    setNotifyTask,
+    setNotifyInteraction,
+    setAutoCheckApp,
+    setAutoCheckDsh,
+    setAutoInstallDsh,
+    setAutoCheckInterval,
+    applyZoom,
+    showUpdatesPanel,
+    unloadHarnessFrame,
+    restoreHarnessFrame,
+    bindFrameZoomShortcuts,
+  };
+
+  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+}

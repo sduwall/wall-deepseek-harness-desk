@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Wall Harness Desk</title>
+    <script>
+      // Applied before paint so a reopened WebView never flashes a white,
+      // wrong-theme frame. Must run before the stylesheet below loads.
+      (() => {
+        try {
+          const stored = localStorage.getItem("windowTheme");
+          const theme = stored === "dark" || stored === "light"
+            ? stored
+            : window.matchMedia("(prefers-color-scheme: dark)").matches
+              ? "dark"
+              : "light";
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.style.colorScheme = theme;
+        } catch {
+          // Keep the light CSS fallback if storage is unavailable.
+        }
+      })();
+    </script>
+    <link rel="icon" type="image/png" href="./favicon.png" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <!-- React mounts the live UI here. The static shell below is the
+         first-paint placeholder (matches the running UI) so the window shows
+         the correct loading state immediately and never flashes unstyled. -->
+    <div id="root">
+      <main class="app-shell">
+        <section class="harness-surface" aria-label="Wall Harness">
+          <div class="frame-container" id="frame-container">
+            <div class="frame-loading" id="frame-loading" data-i18n="frame.loading">正在加载 Harness 页面…</div>
+            <iframe
+              id="harness-frame"
+              title="Wall Harness Web UI"
+              allow="clipboard-read; clipboard-write"
+            ></iframe>
+          </div>
+
+          <section class="startup-view hidden" id="startup-view" aria-live="polite">
+            <div class="startup-card">
+              <div class="brand-mark" aria-hidden="true">H</div>
+              <div class="spinner" id="startup-spinner" aria-hidden="true"></div>
+              <h1 id="startup-title" data-i18n="startup.title.starting">正在启动 Wall Harness…</h1>
+              <p id="startup-message" data-i18n="startup.message.preparing">正在准备本机运行环境，请稍候。</p>
+              <div class="startup-status">
+                <div class="status-row">
+                  <span data-i18n="startup.runtime">Runtime</span>
+                  <strong id="runtime-status" data-i18n="common.checking">检查中…</strong>
+                </div>
+                <div class="status-row">
+                  <span data-i18n="startup.harness">Harness</span>
+                  <strong id="harness-status" data-i18n="common.starting">启动中…</strong>
+                </div>
+                <div class="status-row">
+                  <span data-i18n="startup.port">Port</span>
+                  <strong id="port-status">—</strong>
+                </div>
+              </div>
+              <div class="startup-actions">
+                <button class="primary-button" id="start-button" data-i18n="common.restart">重新启动</button>
+                <button class="secondary-button" id="startup-logs-button" data-i18n="common.viewLogs">查看日志</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="error-view hidden" id="error-view" aria-live="assertive">
+            <div class="startup-card error-card">
+              <div class="error-mark" aria-hidden="true">!</div>
+              <h1 data-i18n="startup.title.failed">Wall Harness 无法启动</h1>
+              <p id="error-message" data-i18n="startup.error">发生未知错误。</p>
+              <div class="startup-actions">
+                <button class="primary-button" id="retry-button" data-i18n="common.restart">重新启动</button>
+                <button class="secondary-button" id="error-logs-button" data-i18n="common.viewLogs">查看日志</button>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <section class="update-banner hidden" id="app-update-banner" aria-live="polite">
+          <div class="update-banner-icon" aria-hidden="true">↓</div>
+          <div class="update-banner-copy">
+            <strong>Wall Harness Desk</strong>
+            <span id="app-update-banner-text" data-i18n="update.banner">发现新版本</span>
+          </div>
+          <button class="primary-button compact-button" id="app-update-banner-install" data-i18n="update.install">更新</button>
+          <button class="icon-button compact-icon-button" id="app-update-banner-ignore" title="忽略此版本" data-i18n-title="update.ignoreTitle">⌁</button>
+          <button class="icon-button compact-icon-button" id="app-update-banner-dismiss" title="关闭提醒" data-i18n-title="update.dismissTitle">×</button>
+        </section>
+
+        <section class="panel hidden" id="logs-panel" aria-label="运行日志" data-i18n-aria-label="logs.title">
+          <div class="panel-heading">
+            <div>
+              <span class="panel-kicker">PROCESS OUTPUT</span>
+              <h2 data-i18n="logs.title">运行日志</h2>
+            </div>
+            <div class="panel-actions">
+              <button class="toolbar-button" id="clear-logs-button" data-i18n="logs.clear">清空</button>
+              <button class="icon-button" id="close-logs-button" title="关闭日志" data-i18n-title="logs.closeTitle">×</button>
+            </div>
+          </div>
+          <div class="log-list" id="log-list"></div>
+        </section>
+
+        <section class="panel settings-panel hidden" id="settings-panel" aria-label="设置" data-i18n-aria-label="settings.title">
+          <div class="panel-heading">
+            <div>
+              <span class="panel-kicker">PREFERENCES</span>
+              <h2 data-i18n="settings.title">设置</h2>
+            </div>
+            <button class="icon-button" id="close-settings-button" title="关闭设置" data-i18n-title="settings.closeTitle">×</button>
+          </div>
+          <div class="settings-layout">
+            <nav class="settings-tabs" aria-label="设置分类" role="tablist" data-i18n-aria-label="settings.category">
+              <button class="settings-tab active" data-settings-tab="general" role="tab" aria-selected="true">
+                <span data-i18n="tabs.general">通用</span>
+              </button>
+              <button class="settings-tab" data-settings-tab="updates" role="tab" aria-selected="false">
+                <span data-i18n="tabs.updates">更新</span>
+              </button>
+              <button class="settings-tab" data-settings-tab="harness" role="tab" aria-selected="false">
+                <span data-i18n="tabs.harness">Harness</span>
+              </button>
+              <button class="settings-tab" data-settings-tab="advanced" role="tab" aria-selected="false">
+                <span data-i18n="tabs.advanced">高级</span>
+              </button>
+              <button class="settings-tab" data-settings-tab="about" role="tab" aria-selected="false">
+                <span data-i18n="tabs.about">关于</span>
+              </button>
+            </nav>
+            <div class="settings-pages">
+              <section class="settings-page" data-settings-page="general" role="tabpanel">
+                <div class="settings-list">
+                  <div class="settings-section-heading" data-i18n="general.section.startup">启动与窗口</div>
+                  <div class="settings-group">
+                    <label class="setting-row">
+                      <span>
+                        <strong data-i18n="general.launchAtLogin">登录时启动</strong>
+                        <small data-i18n="general.launchAtLoginDesc">登录 macOS、Windows 或 Linux 桌面后自动启动应用。</small>
+                      </span>
+                      <input type="checkbox" id="launch-at-login-toggle" />
+                    </label>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <div class="toast hidden" id="toast" role="status"></div>
+    </div>
+
+    <script type="module" src="/main.tsx"></script>
+  </body>
+</html>

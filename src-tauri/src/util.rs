@@ -1,0 +1,212 @@
+#![allow(unused_imports)] // 兄弟模块 glob 导入属有意设计，未用到的不产生告警
+use crate::prelude::*;
+
+use crate::config::*;
+use crate::models::*;
+use crate::net::*;
+use crate::version::*;
+use crate::dsh::*;
+use crate::runtime::*;
+use crate::update::*;
+use crate::window::*;
+use crate::platform::*;
+use crate::tray::*;
+
+pub(crate) fn home_directory() -> Option<PathBuf> {
+    if let Some(home) = env::var_os("HOME") {
+        return Some(PathBuf::from(home));
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(home) = env::var_os("USERPROFILE") {
+            return Some(PathBuf::from(home));
+        }
+        if let (Some(drive), Some(path)) = (env::var_os("HOMEDRIVE"), env::var_os("HOMEPATH")) {
+            return Some(PathBuf::from(drive).join(path));
+        }
+    }
+
+    None
+}
+
+
+pub(crate) fn is_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return path
+            .metadata()
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false);
+    }
+
+    #[cfg(not(unix))]
+    {
+        // On Windows, only files with executable extensions can be launched
+        // directly. npm generates a shebang script without extension (e.g.
+        // `dsh`) alongside `dsh.cmd`; selecting the shebang script and passing
+        // it to `Command::new` fails with os error 193. Restrict to real
+        // executable extensions so `.cmd` is picked up and routed through
+        // `cmd.exe /C` in `spawn_dsh`.
+        const EXECUTABLE_EXTENSIONS: &[&str] = &["exe", "cmd", "bat", "com"];
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| {
+                EXECUTABLE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+            })
+            .unwrap_or(false)
+    }
+}
+
+
+pub(crate) fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.iter().any(|existing| existing == &path) {
+        paths.push(path);
+    }
+}
+
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Quote a path for a POSIX shell single-quoted string.
+pub(crate) fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+
+pub(crate) fn process_path(program: &Path, app: &AppHandle) -> String {
+    let mut paths = Vec::new();
+    if let Some(parent) = program.parent() {
+        paths.push(parent.to_path_buf());
+    }
+    paths.extend(managed_node_bin_directories(Some(app)));
+    if let Some(path) = env::var_os("PATH") {
+        let mut system_paths: Vec<PathBuf> = env::split_paths(&path).collect();
+        #[cfg(windows)]
+        system_paths.retain(|p| !p.to_string_lossy().contains(' '));
+        paths.extend(system_paths);
+    }
+    if let Some(home) = home_directory() {
+        paths.extend([
+            home.join(".local/bin"),
+            home.join(".volta/bin"),
+            home.join("Library/pnpm"),
+        ]);
+    }
+    #[cfg(unix)]
+    paths.extend([
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+    ]);
+
+    let mut seen = HashSet::new();
+    paths.retain(|path| seen.insert(path.to_string_lossy().into_owned()));
+    env::join_paths(paths)
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+
+pub(crate) fn shell_literal(path: &Path) -> String {
+    path.to_string_lossy().replace('\'', "''")
+}
+
+
+pub(crate) fn log_debug(message: String) -> std::io::Result<()> {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    let log_path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("wall_harness_debug.log");
+
+    let mut file = OpenOptions::new().create(true).append(true).open(log_path)?;
+    let line = format!(
+        "[{}] {}\n",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        message
+    );
+    file.write_all(line.as_bytes())
+}
+
+
+pub(crate) fn safe_asset_filename(name: &str) -> String {
+    Path::new(name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("DeepSeekHarnessDesk-update")
+        .to_string()
+}
+
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn current_app_bundle() -> Option<PathBuf> {
+    let executable = env::current_exe().ok()?;
+    executable
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|extension| extension == "app"))
+        .map(Path::to_path_buf)
+}
+
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn find_app_bundle(root: &Path) -> Option<PathBuf> {
+    if root.extension().is_some_and(|extension| extension == "app") {
+        return Some(root.to_path_buf());
+    }
+    let entries = fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(app) = find_app_bundle(&path) {
+                return Some(app);
+            }
+        }
+    }
+    None
+}
+
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn shell_quote(value: &Path) -> String {
+    format!("'{}'", value.to_string_lossy().replace('\'', "'\\''"))
+}
+
+
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_app_version(app: &Path) -> Option<String> {
+    let info = app.join("Contents/Info.plist");
+    let output = Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
+        .arg(info)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+

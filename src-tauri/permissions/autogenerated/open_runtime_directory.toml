@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-runtime-directory"
+description = "Enables the open_runtime_directory command without any pre-configured scope."
+commands.allow = ["open_runtime_directory"]
+
+[[permission]]
+identifier = "deny-open-runtime-directory"
+description = "Denies the open_runtime_directory command without any pre-configured scope."
+commands.deny = ["open_runtime_directory"]

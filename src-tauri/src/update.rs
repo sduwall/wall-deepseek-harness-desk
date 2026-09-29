@@ -1,0 +1,690 @@
+#![allow(unused_imports)] // 兄弟模块 glob 导入属有意设计，未用到的不产生告警
+use crate::prelude::*;
+
+use crate::config::*;
+use crate::models::*;
+use crate::net::*;
+use crate::version::*;
+use crate::util::*;
+use crate::dsh::*;
+use crate::runtime::*;
+use crate::window::*;
+use crate::platform::*;
+use crate::tray::*;
+
+#[derive(Deserialize, Debug)]
+pub(crate) struct NpmMetadata {
+    #[serde(rename = "dist-tags")]
+    pub(crate) dist_tags: NpmDistTags,
+}
+
+
+#[derive(Deserialize, Debug)]
+pub(crate) struct NpmDistTags {
+    pub(crate) latest: Option<String>,
+    pub(crate) next: Option<String>,
+}
+
+
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct RuntimeProgress {
+    pub(crate) message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fraction: Option<f64>,
+    pub(crate) done: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+}
+
+
+pub(crate) fn emit_update_progress(
+    app: &AppHandle,
+    message: impl Into<String>,
+    fraction: Option<f64>,
+    done: bool,
+    error: Option<String>,
+) {
+    let _ = app.emit(
+        "update-progress",
+        UpdateProgress {
+            message: message.into(),
+            fraction,
+            done,
+            error,
+        },
+    );
+}
+
+
+pub(crate) fn is_retryable_download_error(error: &str) -> bool {
+    [
+        "error decoding response body",
+        "error reading a body",
+        "unexpected end of file",
+        "connection reset",
+        "connection closed",
+        "timed out",
+        "error sending request",
+    ]
+    .iter()
+    .any(|fragment| error.to_ascii_lowercase().contains(fragment))
+}
+
+
+/// 为更新源请求附加鉴权：Gitee 用 query `access_token`（附件下载 302 跳转
+/// 到对象存储时，令牌只作用于 gitee.com 这一跳，不会被带到 OSS）；
+/// GitHub 用 `Authorization: Bearer` 头。
+pub(crate) fn attach_update_auth(
+    request: reqwest::RequestBuilder,
+    cfg: &UpdateSourceConfig,
+) -> reqwest::RequestBuilder {
+    if cfg.access_token.is_empty() {
+        return request;
+    }
+    if cfg.is_gitee() {
+        request.query(&[("access_token", &cfg.access_token)])
+    } else {
+        request.bearer_auth(&cfg.access_token)
+    }
+}
+
+
+pub(crate) async fn fetch_latest_release(cfg: &UpdateSourceConfig) -> Result<GithubRelease, String> {
+    let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
+    let client = outbound_http_client(Duration::from_secs(20), &user_agent, false)
+        .map_err(|error| format!("创建更新检查客户端失败：{error}"))?;
+    let request = attach_update_auth(
+        client
+            .get(cfg.releases_latest_url())
+            .header("Accept", "application/json"),
+        cfg,
+    );
+    let response = request
+        .send()
+        .await
+        .map_err(|error| format!("检查 App 更新失败：{error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "更新源返回 HTTP {}（请检查仓库是否存在、私人令牌权限与有效期）",
+            response.status()
+        ));
+    }
+    response
+        .json::<GithubRelease>()
+        .await
+        .map_err(|error| format!("解析 App 更新信息失败：{error}"))
+}
+
+
+pub(crate) fn platform_app_asset<'a>(release: &'a GithubRelease) -> Option<&'a GithubAsset> {
+    let asset = |predicate: &dyn Fn(&str) -> bool| {
+        release
+            .assets
+            .iter()
+            .find(|asset| predicate(&asset.name.to_ascii_lowercase()))
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        #[cfg(target_arch = "aarch64")]
+        let architecture_asset = asset(&|name| name.ends_with("_aarch64.app.tar.gz"));
+        #[cfg(target_arch = "x86_64")]
+        let architecture_asset = asset(&|name| name.ends_with("_x64.app.tar.gz"));
+
+        architecture_asset
+            .or_else(|| asset(&|name| name.ends_with("_universal.app.tar.gz")))
+            .or_else(|| asset(&|name| name.ends_with(".app.tar.gz")))
+            .or_else(|| asset(&|name| name.ends_with(".dmg")))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        asset(&|name| name.ends_with(".exe") && name.contains("setup"))
+            .or_else(|| asset(&|name| name.ends_with(".msi")))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        asset(&|name| name.ends_with(".appimage")).or_else(|| asset(&|name| name.ends_with(".deb")))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = asset;
+        None
+    }
+}
+
+
+pub(crate) fn app_update_status(release: &GithubRelease) -> AppUpdateStatus {
+    let latest_version = release_version(release);
+    let asset = platform_app_asset(release);
+    if !is_newer_version(&latest_version, APP_VERSION) {
+        return AppUpdateStatus {
+            configured: true,
+            current_version: APP_VERSION.to_string(),
+            latest_version: Some(latest_version),
+            available: false,
+            status: format!("已是最新版本 {APP_VERSION}"),
+            release_url: Some(release.html_url.clone()),
+            download_url: asset.map(|asset| asset.browser_download_url.clone()),
+            asset_name: asset.map(|asset| asset.name.clone()),
+            notes: release.body.clone(),
+        };
+    }
+
+    let (available, status) = if asset.is_some() {
+        (true, format!("发现新版本 {latest_version}"))
+    } else {
+        (
+            false,
+            format!("发现新版本 {latest_version}，但暂无当前系统安装包"),
+        )
+    };
+    AppUpdateStatus {
+        configured: true,
+        current_version: APP_VERSION.to_string(),
+        latest_version: Some(latest_version),
+        available,
+        status,
+        release_url: Some(release.html_url.clone()),
+        download_url: asset.map(|asset| asset.browser_download_url.clone()),
+        asset_name: asset.map(|asset| asset.name.clone()),
+        notes: release.body.clone(),
+    }
+}
+
+
+pub(crate) async fn download_update_asset(
+    app: &AppHandle,
+    cfg: &UpdateSourceConfig,
+    asset: &GithubAsset,
+    destination: &Path,
+) -> Result<(), String> {
+    for attempt in 0..2 {
+        match download_update_asset_once(app, cfg, asset, destination).await {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt == 0 && is_retryable_download_error(&error) => {
+                let _ = fs::remove_file(destination);
+                emit_update_progress(app, "下载连接中断，正在重新尝试…", Some(0.05), false, None);
+            }
+            Err(error) => {
+                let _ = fs::remove_file(destination);
+                return Err(error);
+            }
+        }
+    }
+
+    let _ = fs::remove_file(destination);
+    Err("下载 App 更新失败：下载连接重试次数已用尽。".to_string())
+}
+
+
+pub(crate) async fn download_update_asset_once(
+    app: &AppHandle,
+    cfg: &UpdateSourceConfig,
+    asset: &GithubAsset,
+    destination: &Path,
+) -> Result<(), String> {
+    emit_update_progress(app, "正在下载 App 更新…", Some(0.05), false, None);
+    let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
+    let client = outbound_http_client(Duration::from_secs(300), &user_agent, true)
+        .map_err(|error| format!("创建 App 下载客户端失败：{error}"))?;
+    let request = attach_update_auth(
+        client
+            .get(&asset.browser_download_url)
+            .header("Accept", "application/octet-stream")
+            .header("Accept-Encoding", "identity"),
+        cfg,
+    );
+    let response = request
+        .send()
+        .await
+        .map_err(|error| format!("下载 App 更新失败：{error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("下载 App 更新失败（HTTP {}）", response.status()));
+    }
+    let total = response.content_length().or(asset.size);
+    let mut response = response;
+    let mut file =
+        fs::File::create(destination).map_err(|error| format!("创建 App 更新文件失败：{error}"))?;
+    let mut downloaded = 0_u64;
+    let mut last_fraction = 0.05_f64;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("读取 App 更新失败：{error}"))?
+    {
+        file.write_all(&chunk)
+            .map_err(|error| format!("保存 App 更新失败：{error}"))?;
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if let Some(total) = total.filter(|total| *total > 0) {
+            let fraction = 0.05 + (downloaded as f64 / total as f64).min(1.0) * 0.70;
+            if fraction - last_fraction >= 0.02 || downloaded >= total {
+                let percent = (fraction * 100.0).round() as u8;
+                emit_update_progress(
+                    app,
+                    format!("正在下载 App 更新… {percent}%"),
+                    Some(fraction),
+                    false,
+                    None,
+                );
+                last_fraction = fraction;
+            }
+        }
+    }
+    file.flush()
+        .map_err(|error| format!("保存 App 更新失败：{error}"))?;
+    emit_update_progress(app, "正在校验 App 更新…", Some(0.8), false, None);
+    if let Some(expected) = asset.digest.as_deref() {
+        verify_sha256(destination, expected)?;
+    }
+    emit_update_progress(app, "App 更新包校验通过。", Some(0.9), false, None);
+    Ok(())
+}
+
+
+pub(crate) fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|error| format!("读取更新包失败：{error}"))?;
+    let digest = Sha256::digest(bytes);
+    let actual = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let expected = expected
+        .split_once(':')
+        .map(|(_, digest)| digest)
+        .unwrap_or(expected);
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err("更新包完整性校验失败，请重试。".to_string())
+    }
+}
+
+
+pub(crate) fn update_root() -> PathBuf {
+    env::temp_dir().join(format!(
+        "DeepSeekHarnessDesk-Update-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default()
+    ))
+}
+
+
+#[cfg(target_os = "macos")]
+pub(crate) fn launch_macos_replacement(
+    app: &AppHandle,
+    archive: &Path,
+    expected_version: &str,
+    update_root: &Path,
+) -> Result<(), String> {
+    let current_app = current_app_bundle().ok_or("当前 App 不是可自动替换的 macOS 应用包。")?;
+    let extraction = update_root.join("extracted");
+    fs::create_dir_all(&extraction).map_err(|error| format!("创建更新目录失败：{error}"))?;
+    let output = Command::new("/usr/bin/tar")
+        .args(["-xzf"])
+        .arg(archive)
+        .args(["-C"])
+        .arg(&extraction)
+        .output()
+        .map_err(|error| format!("解压 App 更新失败：{error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "解压 App 更新失败：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let updated_app = find_app_bundle(&extraction).ok_or("更新包中没有找到 macOS App。")?;
+    let updated_version = macos_app_version(&updated_app).ok_or("更新包中的 App 缺少版本信息。")?;
+    if updated_version != expected_version {
+        return Err("更新包版本与 Release 不一致。".to_string());
+    }
+    let signature = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(&updated_app)
+        .output()
+        .map_err(|error| format!("校验 App 签名失败：{error}"))?;
+    if !signature.status.success() {
+        return Err(format!(
+            "更新包签名校验失败：{}",
+            String::from_utf8_lossy(&signature.stderr).trim()
+        ));
+    }
+    let script = update_root.join("replace-app.sh");
+    let current_pid = std::process::id();
+    let contents = format!(
+        "#!/bin/sh\nset -eu\nold_pid={current_pid}\nwhile kill -0 \"$old_pid\" 2>/dev/null; do sleep 0.25; done\nrm -rf {current}\nmv {updated} {current}\nopen -n {current}\nrm -f \"$0\"\n",
+        current = shell_quote(&current_app),
+        updated = shell_quote(&updated_app),
+    );
+    fs::write(&script, contents).map_err(|error| format!("准备 App 替换程序失败：{error}"))?;
+    let output = Command::new("/bin/sh")
+        .arg(&script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("启动 App 替换程序失败：{error}"))?;
+    let _ = output.id();
+    emit_update_progress(
+        app,
+        "更新完成，正在重启 Wall Harness Desk…",
+        Some(1.0),
+        true,
+        None,
+    );
+    app.exit(0);
+    Ok(())
+}
+
+
+pub(crate) async fn install_app_update_inner(
+    app: &AppHandle,
+    state: &HarnessState,
+    cfg: &UpdateSourceConfig,
+) -> Result<AppUpdateStatus, String> {
+    if state.app_update_installing.swap(true, Ordering::AcqRel) {
+        return Err("App 更新正在进行，请等待当前更新完成。".to_string());
+    }
+    let result: Result<AppUpdateStatus, String> = async {
+        let release = fetch_latest_release(cfg).await?;
+        let status = app_update_status(&release);
+        if !status.available {
+            return Ok(status);
+        }
+        let asset = platform_app_asset(&release).ok_or("最新 Release 没有当前系统的安装包。")?;
+        let root = update_root();
+        fs::create_dir_all(&root).map_err(|error| format!("创建更新目录失败：{error}"))?;
+        let archive = root.join(safe_asset_filename(&asset.name));
+        download_update_asset(app, cfg, asset, &archive).await?;
+
+        #[cfg(target_os = "macos")]
+        {
+            let version = release_version(&release);
+            if asset.name.to_ascii_lowercase().ends_with(".app.tar.gz") {
+                launch_macos_replacement(app, &archive, &version, &root)?;
+            } else {
+                open_external_url(&asset.browser_download_url)?;
+                emit_update_progress(app, "已打开 macOS 安装包下载。", Some(1.0), true, None);
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if asset.name.to_ascii_lowercase().ends_with(".msi") {
+                Command::new("msiexec.exe")
+                    .args(["/i"])
+                    .arg(&archive)
+                    .spawn()
+                    .map_err(|error| format!("启动 Windows 安装程序失败：{error}"))?;
+            } else {
+                Command::new(&archive)
+                    .spawn()
+                    .map_err(|error| format!("启动 Windows 安装程序失败：{error}"))?;
+            }
+            emit_update_progress(
+                app,
+                "安装程序已启动，正在退出旧版本…",
+                Some(1.0),
+                true,
+                None,
+            );
+            app.exit(0);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if asset.name.to_ascii_lowercase().ends_with(".appimage") {
+                let mut permissions = fs::metadata(&archive)
+                    .map_err(|error| format!("读取 AppImage 权限失败：{error}"))?
+                    .permissions();
+                use std::os::unix::fs::PermissionsExt;
+                permissions.set_mode(permissions.mode() | 0o755);
+                fs::set_permissions(&archive, permissions)
+                    .map_err(|error| format!("设置 AppImage 权限失败：{error}"))?;
+                Command::new(&archive)
+                    .spawn()
+                    .map_err(|error| format!("启动 AppImage 失败：{error}"))?;
+                emit_update_progress(app, "新版本 AppImage 已启动。", Some(1.0), true, None);
+            } else {
+                open_external_url(&asset.browser_download_url)?;
+                emit_update_progress(app, "已打开 Linux 安装包下载。", Some(1.0), true, None);
+            }
+        }
+        Ok(status)
+    }
+    .await;
+    state.app_update_installing.store(false, Ordering::Release);
+    if let Err(error) = &result {
+        emit_update_progress(app, "App 更新失败。", None, true, Some(error.clone()));
+    }
+    result
+}
+
+
+pub(crate) async fn check_dsh_update_inner(app: &AppHandle) -> Result<DshUpdateStatus, String> {
+    let current_version = managed_dsh_version(Some(app));
+    if current_version.is_none() {
+        return Ok(DshUpdateStatus {
+            managed: false,
+            current_version: None,
+            latest_version: None,
+            available: false,
+            status: "尚未安装内置 dsh，完成一键安装后可检查更新。".to_string(),
+        });
+    }
+    let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
+    let client = outbound_http_client(Duration::from_secs(20), &user_agent, false)
+        .map_err(|error| format!("创建 dsh 更新检查客户端失败：{error}"))?;
+    let response = client
+        .get(NPM_METADATA_URL)
+        .send()
+        .await
+        .map_err(|error| format!("检查 dsh 更新失败：{error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("npm 返回 HTTP {}", response.status()));
+    }
+    let metadata = response
+        .json::<NpmMetadata>()
+        .await
+        .map_err(|error| format!("解析 dsh 更新信息失败：{error}"))?;
+    let latest = newest_published_version(
+        metadata
+            .dist_tags
+            .latest
+            .filter(|version| !version.is_empty())
+            .as_deref(),
+        metadata
+            .dist_tags
+            .next
+            .filter(|version| !version.is_empty())
+            .as_deref(),
+    )
+    .ok_or("npm 未返回 dsh 的可用版本（latest/next）。")?;
+    let current = current_version.unwrap_or_default();
+    let available = is_newer_version(&latest, &current);
+    Ok(DshUpdateStatus {
+        managed: true,
+        current_version: Some(current.clone()),
+        latest_version: Some(latest.clone()),
+        available,
+        status: if available {
+            format!("发现内置 dsh 新版本 {latest}")
+        } else {
+            format!("内置 dsh 已是最新版本 {current}")
+        },
+    })
+}
+
+
+pub(crate) async fn install_dsh_update_inner(
+    app: &AppHandle,
+    state: &HarnessState,
+    version: String,
+) -> Result<RuntimeStatus, String> {
+    if !is_safe_package_version(&version) {
+        return Err("dsh 版本号无效。".to_string());
+    }
+    if state.runtime_installing.swap(true, Ordering::AcqRel) {
+        return Err("运行时更新正在进行，请等待当前更新完成。".to_string());
+    }
+    let was_running = snapshot(state).running;
+    let result = async {
+        let node_root =
+            managed_node_root(Some(app)).ok_or("未找到内置 Node.js，请先安装运行时。")?;
+        let runtime_root = preferred_runtime_root(app);
+        let staging = runtime_root.join(format!(".dsh-update-{}-{}", std::process::id(), version));
+        let dsh_root = runtime_root.join("dsh").join(&version);
+        fs::create_dir_all(&staging).map_err(|error| format!("创建 dsh 更新目录失败：{error}"))?;
+        let dsh_staging = staging.join("dsh");
+        fs::create_dir_all(&dsh_staging)
+            .map_err(|error| format!("创建 dsh 临时目录失败：{error}"))?;
+        // 先下载并安装到临时目录，期间 Harness 保持运行、用户可继续使用。
+        // 下载/安装全部完成、确认新版本可用之后，才短暂停止 Harness 来替换
+        // 版本目录，替换完成后由调用方重新启动，把打断用户的时间压到最短。
+        emit_runtime_progress(
+            app,
+            state,
+            format!("正在下载并安装内置 dsh {version}…（Harness 可继续使用）"),
+            Some(0.08),
+            false,
+            None,
+        );
+        install_dsh_package(app, state, &node_root, &dsh_staging, &version)?;
+        emit_runtime_progress(
+            app,
+            state,
+            "下载完成，正在校验内置 dsh…",
+            Some(0.82),
+            false,
+            None,
+        );
+        if !is_executable(&dsh_executable(&dsh_staging)) {
+            return Err("npm 安装完成，但没有生成 dsh 命令。".to_string());
+        }
+        // 下载与校验已完成，此时才停止 Harness，随即替换版本目录。
+        if was_running {
+            stop_harness_inner(app, state);
+        }
+        fs::create_dir_all(runtime_root.join("dsh"))
+            .map_err(|error| format!("创建 dsh 版本目录失败：{error}"))?;
+        if dsh_root.exists() {
+            fs::remove_dir_all(&dsh_root).map_err(|error| format!("替换 dsh 版本失败：{error}"))?;
+        }
+        fs::rename(&dsh_staging, &dsh_root)
+            .map_err(|error| format!("保存 dsh 更新失败：{error}"))?;
+        let _ = fs::remove_dir_all(&staging);
+        emit_runtime_progress(app, state, "内置 dsh 更新完成。", Some(1.0), true, None);
+        Ok(())
+    }
+    .await;
+    state.runtime_installing.store(false, Ordering::Release);
+    if let Err(error) = &result {
+        // 下载阶段失败时 Harness 仍在运行，start_harness_inner 检测到已运行
+        // 会直接返回，不会重复启动；替换阶段失败时则在这里重新拉起 Harness。
+        if was_running {
+            let _ = start_harness_inner(app, state).await;
+        }
+        emit_runtime_progress(
+            app,
+            state,
+            "内置 dsh 更新失败。",
+            None,
+            true,
+            Some(error.clone()),
+        );
+    }
+    result?;
+    link_dsh_to_path(app);
+    if was_running {
+        start_harness_inner(app, state).await?;
+    }
+    Ok(runtime_status_snapshot(app, state))
+}
+
+
+pub(crate) fn disabled_app_update_status() -> AppUpdateStatus {
+    AppUpdateStatus {
+        configured: false,
+        current_version: APP_VERSION.to_string(),
+        latest_version: None,
+        available: false,
+        status: "未配置更新源，已跳过更新检查。".to_string(),
+        release_url: None,
+        download_url: None,
+        asset_name: None,
+        notes: None,
+    }
+}
+
+
+#[tauri::command]
+pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateStatus, String> {
+    let Some(cfg) = load_update_source_config(&app) else {
+        return Ok(disabled_app_update_status());
+    };
+    let release = fetch_latest_release(&cfg).await?;
+    Ok(app_update_status(&release))
+}
+
+
+#[tauri::command]
+pub async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, HarnessState>,
+) -> Result<AppUpdateStatus, String> {
+    let Some(cfg) = load_update_source_config(&app) else {
+        return Err("未配置更新源，无法安装更新。".to_string());
+    };
+    install_app_update_inner(&app, &state, &cfg).await
+}
+
+
+#[tauri::command]
+pub async fn check_dsh_update(app: AppHandle) -> Result<DshUpdateStatus, String> {
+    check_dsh_update_inner(&app).await
+}
+
+
+#[tauri::command]
+pub async fn install_dsh_update(
+    app: AppHandle,
+    state: State<'_, HarnessState>,
+    version: String,
+) -> Result<RuntimeStatus, String> {
+    install_dsh_update_inner(&app, &state, version).await
+}
+
+
+#[tauri::command]
+pub fn open_release_page(url: String) -> Result<(), String> {
+    open_external_url(&url)
+}
+
+
+#[tauri::command]
+pub fn open_releases_page(app: AppHandle) -> Result<(), String> {
+    let cfg = load_update_source_config(&app)
+        .ok_or_else(|| "未配置更新源，没有可打开的下载页。".to_string())?;
+    open_external_url(&cfg.releases_page_url())
+}
+
+
+pub(crate) fn logs_directory(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .map(|path| path.join("logs"))
+        .unwrap_or_else(|_| preferred_runtime_root(app).join("../logs"))
+}
+
+
+#[tauri::command]
+pub fn open_runtime_directory(app: AppHandle) -> Result<(), String> {
+    open_directory(&preferred_runtime_root(&app))
+}
+
+
+#[tauri::command]
+pub fn open_logs_directory(app: AppHandle) -> Result<(), String> {
+    open_directory(&logs_directory(&app))
+}
+

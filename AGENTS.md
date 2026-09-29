@@ -4,7 +4,7 @@
 
 - 项目路径：`/Users/guofeng/Code/solo/deepseek-harness-desk`
 - GitHub 仓库：`misswell/deepseek-harness-desk`
-- 当前桌面客户端是 Tauri v2 跨平台应用，代码位于 `tauri-app/`，支持 macOS、Windows、Linux。
+- 当前桌面客户端是 Tauri v2 跨平台应用，代码位于仓库根目录，支持 macOS、Windows、Linux。
 
 ## 完成、验证与推送
 
@@ -18,7 +18,7 @@
 - 正式发布走 `.github/workflows/release.yml`：tag push 或手动指定 tag → 分平台 Tauri 构建（macOS arm64/x64、Windows、Linux）→ Apple 签名与公证（macOS）→ 创建或更新 Release。
 - 工作流优先使用 `APPLE_API_KEY_ID`、`APPLE_API_ISSUER_ID`、`APPLE_API_PRIVATE_KEY`；三者均未配置时回退 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。
 - GitHub Actions runner 无法读取本机 Keychain profile；认证缺失时必须明确指出缺少的 Secret，不得绕过公证。
-- 正式构建在 CI 中通过 `tauri-apps/tauri-action` 执行，本地验证使用 `cd tauri-app && npm run tauri build`；macOS 签名与公证由 CI Secret 驱动，本地未公证包不能当作正式发布。
+- 正式构建在 CI 中通过 `tauri-apps/tauri-action` 执行，本地验证使用 `pnpm tauri build`；macOS 签名与公证由 CI Secret 驱动，本地未公证包不能当作正式发布。
 - 本机曾验证的签名身份：`Developer ID Application: Guofeng Liu (U8U443D7ZL)`。只有在当前会话实际验证成功后才能复用 `notarytool` profile，不能凭历史名称猜测可用性。
 - 不输出或提交 Apple 密码、API 私钥、Sparkle 私钥或其他签名秘密。
 
@@ -69,5 +69,5 @@
 
 ## 构建缓存
 
-- `tauri-app/src-tauri/target` 是本项目最大的可清理构建缓存；任务结束时检查并清理，移动到废纸篓即可，下次构建会自动重建。
-- 历史上曾清理过约 7.6G 的 `/Users/guofeng/Code/solo/deepseek-harness-desk/tauri-app/src-tauri/target`；不要把正式发布产物目录误删。
+- `src-tauri/target` 是本项目最大的可清理构建缓存；任务结束时检查并清理，移动到废纸篓即可，下次构建会自动重建。
+- 历史上曾清理过约 7.6G 的 `/Users/guofeng/Code/solo/deepseek-harness-desk/src-tauri/target`；不要把正式发布产物目录误删。
