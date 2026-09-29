@@ -89,7 +89,7 @@ pub(crate) fn create_main_window<R: tauri::Runtime>(
         .shadow(true)
         .resizable(true)
         .visible(true)
-        .focus();
+        .focused(true);
 
     #[cfg(target_os = "macos")]
     let builder = builder

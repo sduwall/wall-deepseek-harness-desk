@@ -30,6 +30,9 @@ pub use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 pub use tauri::utils::Theme;
 pub use tauri::window::Color;
 pub use tauri::{
-    AppHandle, Emitter, Listener, Manager, RunEvent, State, TitleBarStyle, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Listener, Manager, RunEvent, State, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
+// 仅在 macOS 下被 window.rs 的 title_bar_style() 使用；非 macOS 编译时排除，避免 unused import 告警。
+#[cfg(target_os = "macos")]
+pub use tauri::TitleBarStyle;
