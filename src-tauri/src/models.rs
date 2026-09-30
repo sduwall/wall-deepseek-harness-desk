@@ -50,6 +50,12 @@ pub(crate) struct HarnessState {
     // also kicks off a start, so this guard makes the Rust attempt fire at
     // most once per process even if setup re-runs.
     pub(crate) auto_started_dsh: Arc<AtomicBool>,
+    // 用户主动停止 Harness（stop 命令 / 退出）时置 true；崩溃自愈守护据此跳过
+    // 自愈，避免把"故意停掉"误判成崩溃去反复拉起。内部临时停止（更新/探活超时）不置。
+    pub(crate) stop_requested: Arc<AtomicBool>,
+    // 连续崩溃计数；达到上限后停止自愈，等待用户手动干预。用户主动 start/restart
+    // 或登录自启成功时清零。
+    pub(crate) consecutive_crashes: Arc<AtomicU16>,
 }
 
 
@@ -173,6 +179,11 @@ pub(crate) struct UpdateSourceConfig {
     /// Gitee 私人令牌（scope: projects）；私有库必填，公开库可留空。
     #[serde(default)]
     pub(crate) access_token: String,
+    /// 可选备用下载源（基址，形如 https://mirror.example.com）。与主源同路径、
+    /// 不同 host：主源不可达时回退到此源下载同一更新包，实现双源更新。
+    /// 仅接受 https，其它值视为未配置（走单源）。
+    #[serde(default)]
+    pub(crate) mirror: String,
 }
 
 
@@ -199,6 +210,23 @@ impl UpdateSourceConfig {
         } else {
             format!("https://github.com/{}/{}/releases", self.owner, self.repo)
         }
+    }
+
+    /// 备用源的同一资产下载地址：把主 URL 的 `scheme://host[:port]` 替换为
+    /// `mirror` 基址，保留 `/path?query`。`mirror` 为空或非 https 时返回 None，
+    /// 表示不启用备用源（单源模式）。
+    pub(crate) fn mirror_asset_url(&self, asset: &GithubAsset) -> Option<String> {
+        let mirror = self.mirror.trim();
+        if mirror.is_empty() || !mirror.starts_with("https://") {
+            return None;
+        }
+        // 跳过 scheme://，再取首个 / 之后的 path+query。
+        let after_scheme = asset
+            .browser_download_url
+            .find("://")
+            .map(|i| &asset.browser_download_url[i + 3..])?;
+        let path = after_scheme.find('/').map(|j| &after_scheme[j..]).unwrap_or("");
+        Some(format!("{}{}", mirror.trim_end_matches('/'), path))
     }
 }
 

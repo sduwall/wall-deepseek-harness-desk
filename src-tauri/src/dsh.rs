@@ -1216,6 +1216,10 @@ pub(crate) async fn start_harness_inner(
 
 pub(crate) const MAX_SEEN_INTERACTIONS: usize = 256;
 
+/// 崩溃自愈守护在放弃前最多自动重启的次数；超过后停止自愈并提示用户检查日志，
+/// 避免对持续崩溃的进程无限拉起（restart loop）。
+pub(crate) const MAX_AUTO_RESTARTS: u16 = 5;
+
 
 /// Start the background watcher that tails the Harness's live event streams
 /// (`/api/events.mux` + `/api/events.host`) and turns "needs interaction" and
@@ -1237,6 +1241,83 @@ pub(crate) fn spawn_task_watcher(app: AppHandle, state: HarnessState) {
             )
             .await;
             tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
+    });
+}
+
+/// 崩溃自愈守护：监控 Harness 子进程，当它不是用户主动停止而退出时自动重启，
+/// 采用指数退避、最多 `MAX_AUTO_RESTARTS` 次；超限后停止自愈并提示用户检查日志。
+///
+/// 自愈动作通过系统通知中心告知用户（见 `notify_system`，走原生 OS 通知，
+/// 与业界桌面客户端一致，不依赖任何外部通知插件）。守护本身只负责"拉起"，
+/// 真正的启动逻辑复用 `start_harness_inner`，因此端口探测、健康检查、日志
+/// 全部沿用既有路径，不会重复实现一套启动流程。
+pub(crate) fn spawn_crash_supervisor(app: AppHandle, state: HarnessState) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            // 没有活跃子进程时轻量轮询，避免空转占用。
+            if !snapshot(&state).running {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            // 子进程存活中：轮询等待其退出（不持锁，避免阻塞启动 / 停止路径）。
+            while snapshot(&state).running {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            // 用户主动停止或受控维护（更新 / 探活超时）期间的退出：不自愈。
+            if state.stop_requested.load(Ordering::Acquire) {
+                continue;
+            }
+            // 非预期退出 → 自愈：先累加崩溃计数，再退避重启。
+            let crashes = state.consecutive_crashes.fetch_add(1, Ordering::AcqRel) + 1;
+            let english = current_language(&state) == "en";
+            let title = if english {
+                "Harness stopped unexpectedly"
+            } else {
+                "Harness 异常退出"
+            };
+            let body = if english {
+                format!(
+                    "Wall Harness will restart automatically (attempt {crashes}/{MAX_AUTO_RESTARTS})."
+                )
+            } else {
+                format!("Wall Harness 将自动重启（第 {crashes}/{MAX_AUTO_RESTARTS} 次）。")
+            };
+            notify_system(&app, &state, title, &body);
+            emit_log(
+                &app,
+                &state.logs,
+                "desk",
+                format!("Harness 异常退出，正在自动重启（第 {crashes}/{MAX_AUTO_RESTARTS} 次）…"),
+            );
+            if crashes >= MAX_AUTO_RESTARTS {
+                let give_up = if english {
+                    "Harness keeps stopping. Automatic restart is disabled — check the logs."
+                } else {
+                    "Harness 反复异常退出，已停止自动重启，请检查日志。"
+                };
+                notify_system(&app, &state, title, give_up);
+                emit_log(&app, &state.logs, "desk", "Harness 反复崩溃，已停止自动重启。");
+                // 挂起自愈，直到用户手动启动成功（running 重新为真）再恢复计数。
+                loop {
+                    if snapshot(&state).running {
+                        state.consecutive_crashes.store(0, Ordering::Release);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                continue;
+            }
+            // 指数退避：1s、2s、4s、8s（封顶 8s）。
+            let backoff = Duration::from_secs(1)
+                .mul_f64(2_f64.powi((crashes as i32) - 1))
+                .min(Duration::from_secs(8));
+            tokio::time::sleep(backoff).await;
+            // 退避期间若发生退出 / 受控维护，放弃本次拉起，避免与关机竞态。
+            if state.stop_requested.load(Ordering::Acquire) {
+                continue;
+            }
+            let _ = start_harness_inner(&app, &state).await;
         }
     });
 }
@@ -1404,6 +1485,16 @@ pub(crate) fn raise_attention(app: &AppHandle, state: &HarnessState, title: &str
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
+/// 系统通知（OS 通知中心）。与业界桌面客户端一致，直接走 Tauri 通知插件，
+/// 不经由任何外部通知插件 / 服务（例如 SMTP / 飞书 webhook 类桥接）。
+/// 仅在用户开启了系统通知总开关时弹出，尊重用户的静默偏好。
+pub(crate) fn notify_system(app: &AppHandle, state: &HarnessState, title: &str, body: &str) {
+    if !state.notify_enabled.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
 
 /// The shell's chosen UI language ("zh" or "en"), synced from the frontend.
 pub(crate) fn current_language(state: &HarnessState) -> String {
@@ -1543,6 +1634,9 @@ pub async fn start_harness(
     app: AppHandle,
     state: State<'_, HarnessState>,
 ) -> Result<HarnessStatus, String> {
+    // 用户主动启动：复位受控停止标记与崩溃计数，使后续非预期退出可被自愈。
+    state.stop_requested.store(false, Ordering::Release);
+    state.consecutive_crashes.store(0, Ordering::Release);
     start_harness_inner(&app, &state).await
 }
 
@@ -1552,13 +1646,18 @@ pub async fn restart_harness(
     app: AppHandle,
     state: State<'_, HarnessState>,
 ) -> Result<HarnessStatus, String> {
+    // 受控重启期间标记 stop_requested，避免自愈守护在 stop→start 的间隙误拉起。
+    state.stop_requested.store(true, Ordering::Release);
     stop_harness_inner(&app, &state);
+    state.stop_requested.store(false, Ordering::Release);
     start_harness_inner(&app, &state).await
 }
 
 
 #[tauri::command]
 pub fn stop_harness(app: AppHandle, state: State<'_, HarnessState>) -> Result<HarnessStatus, String> {
+    // 用户主动停止：标记后自愈守护会跳过自动重启。
+    state.stop_requested.store(true, Ordering::Release);
     stop_harness_inner(&app, &state);
     Ok(snapshot(&state))
 }

@@ -198,30 +198,58 @@ pub(crate) async fn download_update_asset(
     asset: &GithubAsset,
     destination: &Path,
 ) -> Result<(), String> {
-    for attempt in 0..2 {
-        match download_update_asset_once(app, cfg, asset, destination).await {
-            Ok(()) => return Ok(()),
-            Err(error) if attempt == 0 && is_retryable_download_error(&error) => {
-                let _ = fs::remove_file(destination);
-                emit_update_progress(app, "下载连接中断，正在重新尝试…", Some(0.05), false, None);
-            }
-            Err(error) => {
-                let _ = fs::remove_file(destination);
-                return Err(error);
+    // 双源更新：主源 + 可选备用源（mirror）。任一源下载成功并通过校验即返回；
+    // 主源失败且存在备用源时自动切换回退，提升弱网 / 单源故障时的更新韧性。
+    let mut sources = vec![asset.browser_download_url.clone()];
+    if let Some(mirror) = cfg.mirror_asset_url(asset) {
+        sources.push(mirror);
+    }
+    let mut last_error: Option<String> = None;
+    for (index, url) in sources.iter().enumerate() {
+        // 单源内最多重试一次：仅当错误属于可重试的瞬断类时回退重试，
+        // 避免把不可恢复的 HTTP 错误（如 404）误判为瞬断反复拉起。
+        let mut source_error: Option<String> = None;
+        for attempt in 0..2 {
+            match download_update_asset_from(app, cfg, asset, destination, url).await {
+                Ok(()) => {
+                    if index > 0 {
+                        emit_update_progress(app, "已通过备用源完成下载。", Some(0.9), false, None);
+                    }
+                    return Ok(());
+                }
+                Err(error) if attempt == 0 && is_retryable_download_error(&error) => {
+                    source_error = Some(error.clone());
+                    let _ = fs::remove_file(destination);
+                    emit_update_progress(app, "下载连接中断，正在重新尝试…", Some(0.05), false, None);
+                }
+                Err(error) => {
+                    source_error = Some(error);
+                    break;
+                }
             }
         }
+        last_error = source_error;
+        if index + 1 < sources.len() {
+            let _ = fs::remove_file(destination);
+            emit_update_progress(
+                app,
+                "主下载源失败，正在切换备用源…",
+                Some(0.05),
+                false,
+                None,
+            );
+        }
     }
-
-    let _ = fs::remove_file(destination);
-    Err("下载 App 更新失败：下载连接重试次数已用尽。".to_string())
+    Err(last_error.unwrap_or_else(|| "下载 App 更新失败。".to_string()))
 }
 
 
-pub(crate) async fn download_update_asset_once(
+pub(crate) async fn download_update_asset_from(
     app: &AppHandle,
     cfg: &UpdateSourceConfig,
     asset: &GithubAsset,
     destination: &Path,
+    url: &str,
 ) -> Result<(), String> {
     emit_update_progress(app, "正在下载 App 更新…", Some(0.05), false, None);
     let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
@@ -229,7 +257,7 @@ pub(crate) async fn download_update_asset_once(
         .map_err(|error| format!("创建 App 下载客户端失败：{error}"))?;
     let request = attach_update_auth(
         client
-            .get(&asset.browser_download_url)
+            .get(url)
             .header("Accept", "application/octet-stream")
             .header("Accept-Encoding", "identity"),
         cfg,
@@ -273,11 +301,66 @@ pub(crate) async fn download_update_asset_once(
     file.flush()
         .map_err(|error| format!("保存 App 更新失败：{error}"))?;
     emit_update_progress(app, "正在校验 App 更新…", Some(0.8), false, None);
-    if let Some(expected) = asset.digest.as_deref() {
-        verify_sha256(destination, expected)?;
-    }
+    // 双源 + sha256：无论来自主源还是备用源，都按同一 digest / 同源 `.sha256`
+    // 旁注文件校验，保证落到本地的更新包完整、未被篡改。
+    verify_update_asset_sha256(app, cfg, asset, destination, url).await?;
     emit_update_progress(app, "App 更新包校验通过。", Some(0.9), false, None);
     Ok(())
+}
+
+
+/// 校验已下载更新包的 sha256：优先用更新源直接提供的 digest；若资产未附带
+/// digest（GitHub / Gitee 默认都不带），则按业界常见做法回退到与主包同路径的
+/// `.sha256` 旁注文件（主源与备用源都尝试）。两者皆不可得时跳过校验（与旧行为一致）。
+pub(crate) async fn verify_update_asset_sha256(
+    app: &AppHandle,
+    cfg: &UpdateSourceConfig,
+    asset: &GithubAsset,
+    destination: &Path,
+    url: &str,
+) -> Result<(), String> {
+    if let Some(expected) = asset.digest.as_deref() {
+        return verify_sha256(destination, expected);
+    }
+    let mut sidecar_candidates: Vec<String> = vec![url.to_string()];
+    if let Some(mirror) = cfg.mirror_asset_url(asset) {
+        sidecar_candidates.push(mirror);
+    }
+    for candidate in sidecar_candidates.iter().filter(|candidate| !candidate.is_empty()) {
+        if let Some(expected) = fetch_sha256_sidecar(cfg, candidate).await {
+            return verify_sha256(destination, &expected);
+        }
+    }
+    emit_update_progress(app, "未提供校验和，跳过完整性校验。", Some(0.85), false, None);
+    Ok(())
+}
+
+
+/// 拉取 `<asset_url>.sha256` 旁注文件并解析其中的 hex 摘要。返回 None 表示
+/// 不存在或格式不可识别（此时调用方跳校验，不报错）。
+async fn fetch_sha256_sidecar(
+    cfg: &UpdateSourceConfig,
+    asset_url: &str,
+) -> Option<String> {
+    let sidecar = format!("{asset_url}.sha256");
+    let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
+    let client = outbound_http_client(Duration::from_secs(20), &user_agent, true).ok()?;
+    let request = attach_update_auth(
+        client.get(&sidecar).header("Accept", "text/plain"),
+        cfg,
+    );
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let text = response.text().await.ok()?;
+    // 旁注文件通常为 `<hex>  <name>` 或纯 hex；取首个空白分隔的 token。
+    let token = text.split_whitespace().next()?.to_string();
+    if token.len() == 64 && token.chars().all(|character| character.is_ascii_hexdigit()) {
+        Some(token)
+    } else {
+        None
+    }
 }
 
 
@@ -454,8 +537,14 @@ pub(crate) async fn install_app_update_inner(
     }
     .await;
     state.app_update_installing.store(false, Ordering::Release);
-    if let Err(error) = &result {
-        emit_update_progress(app, "App 更新失败。", None, true, Some(error.clone()));
+    match &result {
+        Err(error) => {
+            emit_update_progress(app, "App 更新失败。", None, true, Some(error.clone()));
+            notify_system(app, state, "App 更新失败", error);
+        }
+        Ok(_) => {
+            notify_system(app, state, "App 已更新", "更新已安装，正在应用。");
+        }
     }
     result
 }
@@ -562,7 +651,9 @@ pub(crate) async fn install_dsh_update_inner(
             return Err("npm 安装完成，但没有生成 dsh 命令。".to_string());
         }
         // 下载与校验已完成，此时才停止 Harness，随即替换版本目录。
+        // 标记受控停止，避免自愈守护在替换窗口内误拉起旧版本。
         if was_running {
+            state.stop_requested.store(true, Ordering::Release);
             stop_harness_inner(app, state);
         }
         fs::create_dir_all(runtime_root.join("dsh"))
@@ -582,6 +673,7 @@ pub(crate) async fn install_dsh_update_inner(
         // 下载阶段失败时 Harness 仍在运行，start_harness_inner 检测到已运行
         // 会直接返回，不会重复启动；替换阶段失败时则在这里重新拉起 Harness。
         if was_running {
+            state.stop_requested.store(false, Ordering::Release);
             let _ = start_harness_inner(app, state).await;
         }
         emit_runtime_progress(
@@ -592,10 +684,14 @@ pub(crate) async fn install_dsh_update_inner(
             true,
             Some(error.clone()),
         );
+        notify_system(app, state, "内置 dsh 更新失败", error);
+    } else {
+        notify_system(app, state, "内置 dsh 已更新", &format!("已更新到 {version}"));
     }
     result?;
     link_dsh_to_path(app);
     if was_running {
+        state.stop_requested.store(false, Ordering::Release);
         start_harness_inner(app, state).await?;
     }
     Ok(runtime_status_snapshot(app, state))

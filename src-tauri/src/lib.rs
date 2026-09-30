@@ -104,6 +104,8 @@ pub fn run() {
         pending_attention: Arc::new(AtomicI64::new(0)),
         language: Arc::new(Mutex::new("zh".to_string())),
         auto_started_dsh: Arc::new(AtomicBool::new(false)),
+        stop_requested: Arc::new(AtomicBool::new(false)),
+        consecutive_crashes: Arc::new(AtomicU16::new(0)),
     };
 
     tauri::Builder::default()
@@ -130,6 +132,7 @@ pub fn run() {
                 setup_tray(app, &state)?;
             }
             spawn_task_watcher(app.handle().clone(), app.state::<HarnessState>().inner().clone());
+            spawn_crash_supervisor(app.handle().clone(), app.state::<HarnessState>().inner().clone());
             // Rust-side safety net: when the app is launched at login (or
             // any cold boot where the webview might lose the race to the
             // front-end bootstrap), kick off Harness so the user lands on
@@ -250,11 +253,13 @@ pub fn run() {
                         state
                             .keep_alive_after_window_destroy
                             .store(false, Ordering::Release);
+                        state.stop_requested.store(true, Ordering::Release);
                         stop_harness_inner(app, &state);
                     }
                 }
                 RunEvent::Exit => {
                     let state = app.state::<HarnessState>();
+                    state.stop_requested.store(true, Ordering::Release);
                     stop_harness_inner(app, &state);
                 }
                 _ => {}

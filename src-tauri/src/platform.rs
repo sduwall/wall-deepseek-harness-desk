@@ -354,6 +354,10 @@ pub(crate) fn auto_start_harness(app: AppHandle, state: HarnessState) {
         if state.auto_started_dsh.swap(true, Ordering::AcqRel) {
             return;
         }
+        // 登录自启属于用户意图的启动：复位受控停止标记与崩溃计数，
+        // 让冷启动后若发生崩溃也能被自愈守护拉起。
+        state.stop_requested.store(false, Ordering::Release);
+        state.consecutive_crashes.store(0, Ordering::Release);
         if snapshot(&state).running {
             return;
         }
