@@ -76,7 +76,7 @@ pub(crate) fn compare_versions(candidate: &str, current: &str) -> VersionOrderin
 }
 
 
-pub(crate) fn is_newer_version(candidate: &str, current: &str) -> bool {
+pub fn is_newer_version(candidate: &str, current: &str) -> bool {
     compare_versions(candidate, current) == VersionOrdering::Greater
 }
 
@@ -86,7 +86,7 @@ pub(crate) fn is_newer_version(candidate: &str, current: &str) -> bool {
 /// still points at the previous one (e.g. `0.1.0-rc.8` published as `next`
 /// while `latest` is still `0.1.0-rc.7`); reading only `latest` would miss a
 /// brand-new rc. This returns the newer of the two, or whichever is present.
-pub(crate) fn newest_published_version(latest: Option<&str>, next: Option<&str>) -> Option<String> {
+pub fn newest_published_version(latest: Option<&str>, next: Option<&str>) -> Option<String> {
     match (latest, next) {
         (Some(latest), Some(next)) => {
             if is_newer_version(next, latest) {
@@ -102,7 +102,7 @@ pub(crate) fn newest_published_version(latest: Option<&str>, next: Option<&str>)
 }
 
 
-pub(crate) fn is_safe_package_version(version: &str) -> bool {
+pub fn is_safe_package_version(version: &str) -> bool {
     !version.is_empty()
         && version.len() < 128
         && !version.contains('/')

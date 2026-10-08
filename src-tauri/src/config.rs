@@ -12,9 +12,9 @@ use crate::window::*;
 use crate::platform::*;
 use crate::tray::*;
 
-pub(crate) const PORT_START: u16 = 3080;
+pub const PORT_START: u16 = 3080;
 
-pub(crate) const PORT_END: u16 = 3099;
+pub const PORT_END: u16 = 3099;
 
 pub(crate) const MAX_LOG_LINES: usize = 500;
 

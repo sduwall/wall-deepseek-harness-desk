@@ -144,25 +144,25 @@ pub(crate) struct UpdateProgress {
 
 
 #[derive(Deserialize, Clone, Debug)]
-pub(crate) struct GithubRelease {
-    pub(crate) tag_name: String,
-    pub(crate) html_url: String,
-    pub(crate) body: Option<String>,
+pub struct GithubRelease {
+    pub tag_name: String,
+    pub html_url: String,
+    pub body: Option<String>,
     // GitHub 字段为 assets；Gitee v5 历史上返回 attach_files，两者兼容。
     #[serde(default, alias = "attach_files", alias = "attachments")]
-    pub(crate) assets: Vec<GithubAsset>,
+    pub assets: Vec<GithubAsset>,
 }
 
 
 #[derive(Deserialize, Clone, Debug)]
-pub(crate) struct GithubAsset {
-    pub(crate) name: String,
+pub struct GithubAsset {
+    pub name: String,
     // GitHub 字段为 browser_download_url；Gitee 为 download_url。
     #[serde(alias = "download_url")]
-    pub(crate) browser_download_url: String,
+    pub browser_download_url: String,
     // GitHub 提供 sha256 digest；Gitee 无此字段，缺省时跳过哈希校验。
-    pub(crate) digest: Option<String>,
-    pub(crate) size: Option<u64>,
+    pub digest: Option<String>,
+    pub size: Option<u64>,
 }
 
 
@@ -170,25 +170,25 @@ pub(crate) struct GithubAsset {
 /// 读取，当前支持 Gitee（含私有库，查询与附件下载均通过 access_token 鉴权）
 /// 和匿名/带 token 的 GitHub。
 #[derive(Deserialize, Clone, Debug)]
-pub(crate) struct UpdateSourceConfig {
+pub struct UpdateSourceConfig {
     /// "gitee"（默认）或 "github"。
     #[serde(default)]
-    pub(crate) provider: String,
-    pub(crate) owner: String,
-    pub(crate) repo: String,
+    pub provider: String,
+    pub owner: String,
+    pub repo: String,
     /// Gitee 私人令牌（scope: projects）；私有库必填，公开库可留空。
     #[serde(default)]
-    pub(crate) access_token: String,
+    pub access_token: String,
     /// 可选备用下载源（基址，形如 https://mirror.example.com）。与主源同路径、
     /// 不同 host：主源不可达时回退到此源下载同一更新包，实现双源更新。
     /// 仅接受 https，其它值视为未配置（走单源）。
     #[serde(default)]
-    pub(crate) mirror: String,
+    pub mirror: String,
 }
 
 
 impl UpdateSourceConfig {
-    pub(crate) fn is_gitee(&self) -> bool {
+    pub fn is_gitee(&self) -> bool {
         !self.provider.eq_ignore_ascii_case("github")
     }
 
@@ -200,11 +200,11 @@ impl UpdateSourceConfig {
         }
     }
 
-    pub(crate) fn releases_latest_url(&self) -> String {
+    pub fn releases_latest_url(&self) -> String {
         format!("{}/{}/{}/releases/latest", self.api_base(), self.owner, self.repo)
     }
 
-    pub(crate) fn releases_page_url(&self) -> String {
+    pub fn releases_page_url(&self) -> String {
         if self.is_gitee() {
             format!("https://gitee.com/{}/{}/releases", self.owner, self.repo)
         } else {
@@ -215,7 +215,7 @@ impl UpdateSourceConfig {
     /// 备用源的同一资产下载地址：把主 URL 的 `scheme://host[:port]` 替换为
     /// `mirror` 基址，保留 `/path?query`。`mirror` 为空或非 https 时返回 None，
     /// 表示不启用备用源（单源模式）。
-    pub(crate) fn mirror_asset_url(&self, asset: &GithubAsset) -> Option<String> {
+    pub fn mirror_asset_url(&self, asset: &GithubAsset) -> Option<String> {
         let mirror = self.mirror.trim();
         if mirror.is_empty() || !mirror.starts_with("https://") {
             return None;
@@ -232,7 +232,7 @@ impl UpdateSourceConfig {
 
 
 /// owner/repo 只允许 URL 路径安全字符，防止配置注入路径或查询串。
-pub(crate) fn is_safe_repo_segment(value: &str) -> bool {
+pub fn is_safe_repo_segment(value: &str) -> bool {
     !value.is_empty()
         && value
             .chars()

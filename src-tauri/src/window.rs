@@ -145,7 +145,7 @@ pub(crate) fn create_main_window<R: tauri::Runtime>(
 }
 
 
-pub(crate) fn window_background_color(theme: Theme) -> Color {
+pub fn window_background_color(theme: Theme) -> Color {
     if matches!(theme, Theme::Dark) {
         Color(28, 28, 30, 255)
     } else {
@@ -163,13 +163,13 @@ pub(crate) fn sync_window_background<R: tauri::Runtime>(window: &WebviewWindow<R
 
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum HiddenWindowAction {
+pub enum HiddenWindowAction {
     DestroyWebview,
     Hide,
 }
 
 
-pub(crate) fn hidden_window_action(memory_saver: bool) -> HiddenWindowAction {
+pub fn hidden_window_action(memory_saver: bool) -> HiddenWindowAction {
     if memory_saver {
         HiddenWindowAction::DestroyWebview
     } else {

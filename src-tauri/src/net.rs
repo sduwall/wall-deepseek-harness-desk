@@ -13,7 +13,7 @@ use crate::platform::*;
 use crate::tray::*;
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn macos_proxy_url_from_scutil(output: &str, scheme: &str) -> Option<String> {
+pub fn macos_proxy_url_from_scutil(output: &str, scheme: &str) -> Option<String> {
     let prefix = if scheme.eq_ignore_ascii_case("https") {
         "HTTPS"
     } else {
@@ -63,6 +63,13 @@ pub(crate) fn outbound_http_client(
         .user_agent(user_agent);
     if http1_only {
         builder = builder.http1_only();
+    }
+
+    // 测试期开关：设置环境变量 WHD_TEST_ACCEPT_INVALID_TLS 后允许 reqwest 接受自签
+    // /无效证书，仅供本地 HTTPS 镜像的回退端到端测试使用。生产环境不设置该变量，
+    // 默认仍执行完整的证书链与主机名校验，行为不变。
+    if std::env::var("WHD_TEST_ACCEPT_INVALID_TLS").is_ok() {
+        builder = builder.danger_accept_invalid_certs(true);
     }
 
     #[cfg(target_os = "macos")]

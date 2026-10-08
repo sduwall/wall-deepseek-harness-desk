@@ -33,6 +33,9 @@ pub use tauri::{
     AppHandle, Emitter, Listener, Manager, RunEvent, State, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
+// 让子模块可在函数签名上写 `R: Runtime` 泛型约束（双源更新的下载/校验函数需在
+// 测试中以 AppHandle<MockRuntime> 调用，故需 Runtime trait 在作用域）。
+pub use tauri::Runtime;
 // 仅在 macOS 下被 window.rs 的 title_bar_style() 使用；非 macOS 编译时排除，避免 unused import 告警。
 #[cfg(target_os = "macos")]
 pub use tauri::TitleBarStyle;

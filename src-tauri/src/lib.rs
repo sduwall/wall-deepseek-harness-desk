@@ -1,16 +1,16 @@
 use crate::prelude::*;
 
 mod prelude;
-mod config;
-mod models;
-mod net;
-mod version;
+pub mod config;
+pub mod models;
+pub mod net;
+pub mod version;
 mod util;
-mod dsh;
+pub mod dsh;
 mod runtime;
-mod update;
-mod window;
-mod platform;
+pub mod update;
+pub mod window;
+pub mod platform;
 mod tray;
 mod proxy;
 
@@ -267,8 +267,5 @@ pub fn run() {
         });
 }
 
-
-
-#[cfg(test)] mod tests;
 
 

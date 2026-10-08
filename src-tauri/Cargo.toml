@@ -18,6 +18,17 @@ tray-icon = []
 name = "tauri_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# 显式声明 bin 并关闭其 test harness：cargo test 默认会为 bin 额外生成一个
+# 测试 exe，它已通过 tauri-build 的 resource.lib 拿到 Common-Controls v6
+# manifest；若 build.rs 再用 rustc-link-arg-tests 给它塞一份 manifest 会触发
+# CVT1100「资源重复」。关闭 bin 的 test harness 后，rustc-link-arg-tests 只
+# 作用于 lib 的单元测试 exe（缺 manifest 才在加载期 0xc0000139 崩的那个）与
+# 显式 [[test]] 目标，互不冲突。对 `cargo build`/`tauri build` 正式构建零影响。
+[[bin]]
+name = "deepseek-harness-desk"
+path = "src/main.rs"
+test = false
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -42,3 +53,9 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSKeyValueCoding", "NSObject", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSRunningApplication"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebViewConfiguration"] }
+
+# 仅测试期启用 tauri 的 `test` feature（提供 mock_app / MockRuntime），用于让
+# 双源更新的下载/校验函数在单元测里以 AppHandle<MockRuntime> 调用。发布构建
+# （cargo build / tauri build）不编译 dev-dependencies，故不会影响正式产物。
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

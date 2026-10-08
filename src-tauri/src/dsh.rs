@@ -178,7 +178,7 @@ pub(crate) fn link_dsh_to_path(app: &AppHandle) {
 }
 
 
-pub(crate) fn dsh_candidates(app: Option<&AppHandle>) -> Vec<PathBuf> {
+pub fn dsh_candidates(app: Option<&AppHandle>) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
 
     if let Some(value) = env::var_os("DSH_BIN") {
@@ -263,7 +263,7 @@ pub(crate) fn dsh_command(app: &AppHandle) -> Option<DshCommand> {
 // release. Older versions never opened a browser, so omit the flag for them
 // instead of making the Harness fail on an unknown option.
 
-pub(crate) fn dsh_supports_no_open(version: &str) -> bool {
+pub fn dsh_supports_no_open(version: &str) -> bool {
     compare_versions(version, "0.1.0-rc.8") != VersionOrdering::Less
 }
 
@@ -311,7 +311,7 @@ pub(crate) fn dsh_probe_version(program: &Path) -> Option<String> {
 }
 
 
-pub(crate) fn is_managed_harness_command(
+pub fn is_managed_harness_command(
     command: &str,
     executable_path: &Path,
     port_start: u16,
@@ -551,7 +551,7 @@ pub(crate) fn reap_existing_dsh_web_processes(app: &AppHandle) -> Vec<u32> {
 }
 
 
-pub(crate) fn dsh_web_arguments(
+pub fn dsh_web_arguments(
     port: u16,
     no_open_supported: bool,
     port_patch: Option<&Path>,
@@ -708,7 +708,7 @@ pub(crate) fn emit_log(
 /// dsh >= 0.1.5 打印的 URL 形如：
 /// `dsh web: http://127.0.0.1:3080/?token=Abc_-123 (LAN: http://10.0.0.5:3080/?token=...)`
 /// 取循环地址那一个 token（第一个 token= 之后到 `&` / 空白 / `)` 为止）。
-pub(crate) fn extract_announced_web_token(message: &str) -> Option<String> {
+pub fn extract_announced_web_token(message: &str) -> Option<String> {
     let after_prefix = message.strip_prefix("dsh web:")?.trim_start();
     // 只解析该 URL 的查询串；URL 到空白结束。
     let url = after_prefix.split_whitespace().next()?;
@@ -1214,7 +1214,7 @@ pub(crate) async fn start_harness_inner(
 }
 
 
-pub(crate) const MAX_SEEN_INTERACTIONS: usize = 256;
+pub const MAX_SEEN_INTERACTIONS: usize = 256;
 
 /// 崩溃自愈守护在放弃前最多自动重启的次数；超过后停止自愈并提示用户检查日志，
 /// 避免对持续崩溃的进程无限拉起（restart loop）。
@@ -1441,7 +1441,7 @@ pub(crate) fn handle_host_frame(
 /// Stable dedup key for a pending interaction: approval id when present,
 /// otherwise the first question id, otherwise the wire rpcId. Survives
 /// reconnect replay (the harness re-emits still-pending requests).
-pub(crate) fn interaction_key(payload: &serde_json::Value, rpc_id: &str) -> String {
+pub fn interaction_key(payload: &serde_json::Value, rpc_id: &str) -> String {
     if let Some(approval_id) = payload.get("approvalId").and_then(|value| value.as_str()) {
         return format!("a:{approval_id}");
     }
@@ -1458,7 +1458,7 @@ pub(crate) fn interaction_key(payload: &serde_json::Value, rpc_id: &str) -> Stri
 }
 
 
-pub(crate) fn is_new_interaction(seen: &mut VecDeque<String>, key: &str) -> bool {
+pub fn is_new_interaction(seen: &mut VecDeque<String>, key: &str) -> bool {
     if seen.iter().any(|entry| entry == key) {
         return false;
     }
@@ -1557,13 +1557,13 @@ pub(crate) fn clear_badge<R: tauri::Runtime>(app: &AppHandle<R>, state: &Harness
 
 
 #[tauri::command]
-pub fn harness_status(state: State<'_, HarnessState>) -> HarnessStatus {
+pub(crate) fn harness_status(state: State<'_, HarnessState>) -> HarnessStatus {
     snapshot(&state)
 }
 
 
 #[tauri::command]
-pub fn set_notification_prefs(
+pub(crate) fn set_notification_prefs(
     state: State<'_, HarnessState>,
     enabled: bool,
     task_completed: bool,
@@ -1576,7 +1576,7 @@ pub fn set_notification_prefs(
 
 
 #[tauri::command]
-pub fn notification_prefs(state: State<'_, HarnessState>) -> NotificationPrefsView {
+pub(crate) fn notification_prefs(state: State<'_, HarnessState>) -> NotificationPrefsView {
     NotificationPrefsView {
         enabled: state.notify_enabled.load(Ordering::Acquire),
         task_completed: state.notify_task_completed.load(Ordering::Acquire),
@@ -1586,7 +1586,7 @@ pub fn notification_prefs(state: State<'_, HarnessState>) -> NotificationPrefsVi
 
 
 #[tauri::command]
-pub fn set_language(app: AppHandle, state: State<'_, HarnessState>, language: String) {
+pub(crate) fn set_language(app: AppHandle, state: State<'_, HarnessState>, language: String) {
     let language = if language == "en" { "en" } else { "zh" };
     let changed = {
         let Ok(mut current) = state.language.lock() else {
@@ -1630,7 +1630,7 @@ pub(crate) fn open_directory(path: &Path) -> Result<(), String> {
 
 
 #[tauri::command]
-pub async fn start_harness(
+pub(crate) async fn start_harness(
     app: AppHandle,
     state: State<'_, HarnessState>,
 ) -> Result<HarnessStatus, String> {
@@ -1642,7 +1642,7 @@ pub async fn start_harness(
 
 
 #[tauri::command]
-pub async fn restart_harness(
+pub(crate) async fn restart_harness(
     app: AppHandle,
     state: State<'_, HarnessState>,
 ) -> Result<HarnessStatus, String> {
@@ -1655,7 +1655,7 @@ pub async fn restart_harness(
 
 
 #[tauri::command]
-pub fn stop_harness(app: AppHandle, state: State<'_, HarnessState>) -> Result<HarnessStatus, String> {
+pub(crate) fn stop_harness(app: AppHandle, state: State<'_, HarnessState>) -> Result<HarnessStatus, String> {
     // 用户主动停止：标记后自愈守护会跳过自动重启。
     state.stop_requested.store(true, Ordering::Release);
     stop_harness_inner(&app, &state);
@@ -1664,7 +1664,7 @@ pub fn stop_harness(app: AppHandle, state: State<'_, HarnessState>) -> Result<Ha
 
 
 #[tauri::command]
-pub fn harness_logs(state: State<'_, HarnessState>) -> Vec<HarnessLog> {
+pub(crate) fn harness_logs(state: State<'_, HarnessState>) -> Vec<HarnessLog> {
     state
         .logs
         .lock()
@@ -1674,7 +1674,7 @@ pub fn harness_logs(state: State<'_, HarnessState>) -> Vec<HarnessLog> {
 
 
 #[tauri::command]
-pub fn clear_harness_logs(state: State<'_, HarnessState>) {
+pub(crate) fn clear_harness_logs(state: State<'_, HarnessState>) {
     if let Ok(mut logs) = state.logs.lock() {
         logs.clear();
     }
@@ -1682,7 +1682,7 @@ pub fn clear_harness_logs(state: State<'_, HarnessState>) {
 
 
 #[tauri::command]
-pub fn set_memory_saver(state: State<'_, HarnessState>, enabled: bool) -> Result<(), String> {
+pub(crate) fn set_memory_saver(state: State<'_, HarnessState>, enabled: bool) -> Result<(), String> {
     state.memory_saver.store(enabled, Ordering::Release);
     Ok(())
 }

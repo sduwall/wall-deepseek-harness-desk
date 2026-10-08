@@ -37,8 +37,8 @@ pub(crate) struct RuntimeProgress {
 }
 
 
-pub(crate) fn emit_update_progress(
-    app: &AppHandle,
+pub(crate) fn emit_update_progress<R: Runtime>(
+    app: &AppHandle<R>,
     message: impl Into<String>,
     fraction: Option<f64>,
     done: bool,
@@ -56,7 +56,7 @@ pub(crate) fn emit_update_progress(
 }
 
 
-pub(crate) fn is_retryable_download_error(error: &str) -> bool {
+pub fn is_retryable_download_error(error: &str) -> bool {
     [
         "error decoding response body",
         "error reading a body",
@@ -116,7 +116,7 @@ pub(crate) async fn fetch_latest_release(cfg: &UpdateSourceConfig) -> Result<Git
 }
 
 
-pub(crate) fn platform_app_asset<'a>(release: &'a GithubRelease) -> Option<&'a GithubAsset> {
+pub fn platform_app_asset<'a>(release: &'a GithubRelease) -> Option<&'a GithubAsset> {
     let asset = |predicate: &dyn Fn(&str) -> bool| {
         release
             .assets
@@ -192,18 +192,27 @@ pub(crate) fn app_update_status(release: &GithubRelease) -> AppUpdateStatus {
 }
 
 
-pub(crate) async fn download_update_asset(
-    app: &AppHandle,
+/// 双源更新（P1b）的源列表：始终 [主源]，当 `mirror` 为合法 https 基址时追加
+/// [备用源]。主源失败且存在备用源时由 `download_update_asset` 自动切换回退。
+/// 抽成纯函数便于单测验证选择顺序，不改变运行时行为。
+pub fn update_source_urls(cfg: &UpdateSourceConfig, asset: &GithubAsset) -> Vec<String> {
+    let mut sources = vec![asset.browser_download_url.clone()];
+    if let Some(mirror) = cfg.mirror_asset_url(asset) {
+        sources.push(mirror);
+    }
+    sources
+}
+
+
+pub async fn download_update_asset<R: Runtime>(
+    app: &AppHandle<R>,
     cfg: &UpdateSourceConfig,
     asset: &GithubAsset,
     destination: &Path,
 ) -> Result<(), String> {
     // 双源更新：主源 + 可选备用源（mirror）。任一源下载成功并通过校验即返回；
     // 主源失败且存在备用源时自动切换回退，提升弱网 / 单源故障时的更新韧性。
-    let mut sources = vec![asset.browser_download_url.clone()];
-    if let Some(mirror) = cfg.mirror_asset_url(asset) {
-        sources.push(mirror);
-    }
+    let sources = update_source_urls(cfg, asset);
     let mut last_error: Option<String> = None;
     for (index, url) in sources.iter().enumerate() {
         // 单源内最多重试一次：仅当错误属于可重试的瞬断类时回退重试，
@@ -244,8 +253,8 @@ pub(crate) async fn download_update_asset(
 }
 
 
-pub(crate) async fn download_update_asset_from(
-    app: &AppHandle,
+pub(crate) async fn download_update_asset_from<R: Runtime>(
+    app: &AppHandle<R>,
     cfg: &UpdateSourceConfig,
     asset: &GithubAsset,
     destination: &Path,
@@ -312,8 +321,8 @@ pub(crate) async fn download_update_asset_from(
 /// 校验已下载更新包的 sha256：优先用更新源直接提供的 digest；若资产未附带
 /// digest（GitHub / Gitee 默认都不带），则按业界常见做法回退到与主包同路径的
 /// `.sha256` 旁注文件（主源与备用源都尝试）。两者皆不可得时跳过校验（与旧行为一致）。
-pub(crate) async fn verify_update_asset_sha256(
-    app: &AppHandle,
+pub(crate) async fn verify_update_asset_sha256<R: Runtime>(
+    app: &AppHandle<R>,
     cfg: &UpdateSourceConfig,
     asset: &GithubAsset,
     destination: &Path,
@@ -338,7 +347,7 @@ pub(crate) async fn verify_update_asset_sha256(
 
 /// 拉取 `<asset_url>.sha256` 旁注文件并解析其中的 hex 摘要。返回 None 表示
 /// 不存在或格式不可识别（此时调用方跳校验，不报错）。
-async fn fetch_sha256_sidecar(
+pub async fn fetch_sha256_sidecar(
     cfg: &UpdateSourceConfig,
     asset_url: &str,
 ) -> Option<String> {
@@ -364,7 +373,7 @@ async fn fetch_sha256_sidecar(
 }
 
 
-pub(crate) fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
+pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
     let bytes = fs::read(path).map_err(|error| format!("读取更新包失败：{error}"))?;
     let digest = Sha256::digest(bytes);
     let actual = digest
@@ -383,7 +392,7 @@ pub(crate) fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
 }
 
 
-pub(crate) fn update_root() -> PathBuf {
+pub fn update_root() -> PathBuf {
     env::temp_dir().join(format!(
         "DeepSeekHarnessDesk-Update-{}-{}",
         std::process::id(),
@@ -714,7 +723,7 @@ pub(crate) fn disabled_app_update_status() -> AppUpdateStatus {
 
 
 #[tauri::command]
-pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateStatus, String> {
+pub(crate) async fn check_app_update(app: AppHandle) -> Result<AppUpdateStatus, String> {
     let Some(cfg) = load_update_source_config(&app) else {
         return Ok(disabled_app_update_status());
     };
@@ -724,7 +733,7 @@ pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateStatus, String>
 
 
 #[tauri::command]
-pub async fn install_app_update(
+pub(crate) async fn install_app_update(
     app: AppHandle,
     state: State<'_, HarnessState>,
 ) -> Result<AppUpdateStatus, String> {
@@ -736,13 +745,13 @@ pub async fn install_app_update(
 
 
 #[tauri::command]
-pub async fn check_dsh_update(app: AppHandle) -> Result<DshUpdateStatus, String> {
+pub(crate) async fn check_dsh_update(app: AppHandle) -> Result<DshUpdateStatus, String> {
     check_dsh_update_inner(&app).await
 }
 
 
 #[tauri::command]
-pub async fn install_dsh_update(
+pub(crate) async fn install_dsh_update(
     app: AppHandle,
     state: State<'_, HarnessState>,
     version: String,
