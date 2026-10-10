@@ -35,6 +35,7 @@ const messages = {
     // Common status / buttons
     "common.checking": "检查中…",
     "common.notChecked": "未检查",
+    "common.checking": "检查中…",
     "common.notInstalled": "未安装",
     "common.sysPath": "系统 PATH",
     "common.unknown": "未知错误",
@@ -209,6 +210,7 @@ const messages = {
     "toast.launchOff": "已关闭登录时启动",
     "toast.appNewVersion": "发现 App 新版本 {version}",
     "toast.appUpToDate": "已是最新版本",
+    "toast.updateCheckInProgress": "正在检查更新，请稍候…",
     "error.notTauri": "当前页面不是 Tauri 应用窗口",
     "error.unexpected": "发生未知错误，请查看运行日志。",
   },
@@ -229,6 +231,7 @@ const messages = {
 
     "common.checking": "Checking…",
     "common.notChecked": "Not checked",
+    "common.checking": "Checking…",
     "common.notInstalled": "Not installed",
     "common.sysPath": "System PATH",
     "common.unknown": "Unknown error",
@@ -392,6 +395,7 @@ const messages = {
     "toast.launchOff": "Launch at login disabled",
     "toast.appNewVersion": "New App version {version} available",
     "toast.appUpToDate": "Up to date",
+    "toast.updateCheckInProgress": "An update check is already in progress…",
     "error.notTauri": "This page is not a Tauri app window",
     "error.unexpected": "An unknown error occurred; check the logs.",
   },

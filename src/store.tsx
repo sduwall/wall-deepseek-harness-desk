@@ -7,6 +7,7 @@ import React, {
   type ReactNode,
 } from "react";
 import { invoke, listen, webview } from "./lib/tauri";
+import { getVersion } from "@tauri-apps/api/app";
 import { makeTranslator, resolveLang } from "./lib/i18n";
 import { storedLanguagePreference, LANG_PREF_STORAGE_KEY } from "./i18n.js";
 import { applyColorScheme, watchColorScheme, rememberColorScheme } from "./lib/theme";
@@ -66,7 +67,8 @@ interface StoreState {
   dshUpdate: DshUpdateStatus | null;
   updateKind: UpdateKind;
   updateProgress: ProgressView | null;
-  updateChecking: boolean;
+  appUpdateChecking: boolean;
+  dshUpdateChecking: boolean;
   autoCheckApp: boolean;
   autoCheckDsh: boolean;
   autoInstallDsh: boolean;
@@ -118,7 +120,8 @@ function createInitialState(): StoreState {
     dshUpdate: null,
     updateKind: null,
     updateProgress: null,
-    updateChecking: false,
+    appUpdateChecking: false,
+    dshUpdateChecking: false,
     autoCheckApp: boolPref("autoCheckForUpdates", true),
     autoCheckDsh: boolPref("autoCheckHarnessUpdates", true),
     autoInstallDsh: boolPref("autoInstallHarnessUpdates", true),
@@ -524,10 +527,23 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  async function loadAppVersion(): Promise<void> {
+    try {
+      const version = await getVersion();
+      patch({ appUpdate: { ...(stateRef.current.appUpdate || {}), current_version: version } });
+    } catch {
+      // 非 Tauri 环境（如纯浏览器调试）拿不到版本，忽略。
+    }
+  }
+
   async function checkAppUpdate(interactive = true): Promise<AppUpdateStatus | null> {
     const s = stateRef.current;
-    if (s.updateChecking) return s.appUpdate;
-    patch({ updateChecking: true });
+    if (s.appUpdateChecking) {
+      // 已有 App 检查在飞行：手动点击不再静默吞掉，给出提示。
+      if (interactive) setToast(t("toast.updateCheckInProgress"));
+      return s.appUpdate;
+    }
+    patch({ appUpdateChecking: true });
     try {
       const update = (await call("check_app_update")) as AppUpdateStatus;
       patch({ appUpdate: update });
@@ -539,10 +555,13 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       }
       return update;
     } catch (error) {
-      setToast(errorMessage(error), true);
+      const message = errorMessage(error);
+      // 失败不再只靠瞬时 toast：把错误持久写进状态行，避免左侧一直停在“未检查”。
+      patch({ appUpdate: { ...(stateRef.current.appUpdate || {}), available: false, status: message } });
+      setToast(message, true);
       return null;
     } finally {
-      patch({ updateChecking: false });
+      patch({ appUpdateChecking: false });
     }
   }
 
@@ -568,8 +587,11 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     interactive = true,
   ): Promise<DshUpdateStatus | null> {
     const s = stateRef.current;
-    if (s.updateChecking) return s.dshUpdate;
-    patch({ updateChecking: true });
+    if (s.dshUpdateChecking) {
+      if (interactive) setToast(t("toast.updateCheckInProgress"));
+      return s.dshUpdate;
+    }
+    patch({ dshUpdateChecking: true });
     try {
       const update = (await call("check_dsh_update")) as DshUpdateStatus;
       patch({ dshUpdate: update });
@@ -581,10 +603,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       }
       return update;
     } catch (error) {
-      setToast(errorMessage(error), true);
+      const message = errorMessage(error);
+      patch({ dshUpdate: { ...(stateRef.current.dshUpdate || {}), available: false, status: message } });
+      setToast(message, true);
       return null;
     } finally {
-      patch({ updateChecking: false });
+      patch({ dshUpdateChecking: false });
     }
   }
 
@@ -1027,6 +1051,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         setToast(errorMessage(error), true);
       });
       await Promise.all([refreshStatus(), refreshRuntime(), loadLogs()]);
+      await loadAppVersion();
       await syncNotificationPrefs();
       await call("set_language", { language: stateRef.current.lang }).catch(() => {});
 

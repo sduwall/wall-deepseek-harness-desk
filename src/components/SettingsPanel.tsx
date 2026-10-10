@@ -141,16 +141,16 @@ function UpdatesTab() {
               </span>
               <span>
                 <span>{t("updates.latestVersion")}</span>
-                <strong>{app?.configured !== false ? app?.latest_version || t("common.notChecked") : "—"}</strong>
+                <strong>{app?.configured !== false ? app?.latest_version || (app?.status ? "—" : t("common.notChecked")) : "—"}</strong>
               </span>
               <span>
                 <span>{t("updates.status")}</span>
-                <strong>{app?.status || t("common.notChecked")}</strong>
+                <strong className="info-status" title={app?.status || undefined}>{app?.status || t("common.notChecked")}</strong>
               </span>
             </div>
             <div className="setting-actions">
-              <button className="toolbar-button" id="check-app-update-button" disabled={state.busy} onClick={() => void checkAppUpdate(true)}>
-                {t("updates.checkApp")}
+              <button className="toolbar-button" id="check-app-update-button" disabled={state.busy || state.appUpdateChecking} onClick={() => void checkAppUpdate(true)}>
+                {state.appUpdateChecking ? t("common.checking") : t("updates.checkApp")}
               </button>
               <button
                 className="primary-button compact-button hidden"
@@ -208,16 +208,16 @@ function UpdatesTab() {
               </span>
               <span>
                 <span>{t("updates.latestVersion")}</span>
-                <strong>{dsh?.latest_version || t("common.notChecked")}</strong>
+                <strong>{dsh?.latest_version || (dsh?.status ? "—" : t("common.notChecked"))}</strong>
               </span>
               <span>
                 <span>{t("updates.status")}</span>
-                <strong>{dsh?.status || t("common.notChecked")}</strong>
+                <strong className="info-status" title={dsh?.status || undefined}>{dsh?.status || t("common.notChecked")}</strong>
               </span>
             </div>
             <div className="setting-actions">
-              <button className="toolbar-button" id="check-dsh-update-button" disabled={state.busy || state.runtime?.available !== true} onClick={() => void checkDshUpdate(false, true)}>
-                {t("updates.checkDsh")}
+              <button className="toolbar-button" id="check-dsh-update-button" disabled={state.busy || state.dshUpdateChecking || state.runtime?.available !== true} onClick={() => void checkDshUpdate(false, true)}>
+                {state.dshUpdateChecking ? t("common.checking") : t("updates.checkDsh")}
               </button>
               <button
                 className="primary-button compact-button hidden"
