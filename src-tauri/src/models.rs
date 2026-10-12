@@ -148,6 +148,11 @@ pub struct GithubRelease {
     pub tag_name: String,
     pub html_url: String,
     pub body: Option<String>,
+    // GitHub 与 Gitee 的 release 对象都带有 draft / prerelease 字段，用于过滤非正式发布。
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
     // GitHub 字段为 assets；Gitee v5 历史上返回 attach_files，两者兼容。
     #[serde(default, alias = "attach_files", alias = "attachments")]
     pub assets: Vec<GithubAsset>,

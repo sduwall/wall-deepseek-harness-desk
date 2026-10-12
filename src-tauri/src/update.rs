@@ -93,9 +93,16 @@ pub(crate) async fn fetch_latest_release(cfg: &UpdateSourceConfig) -> Result<Git
     let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
     let client = outbound_http_client(Duration::from_secs(20), &user_agent, false)
         .map_err(|error| format!("创建更新检查客户端失败：{error}"))?;
+    // Gitee 没有 `/releases/latest` 端点（GitHub 独有），需拉取 `/releases` 列表并取最新正式发布；
+    // GitHub 仍走 `/releases/latest` 快捷端点。
+    let releases_url = if cfg.is_gitee() {
+        format!("{}/{}/{}/releases", cfg.api_base(), cfg.owner, cfg.repo)
+    } else {
+        cfg.releases_latest_url()
+    };
     let request = attach_update_auth(
         client
-            .get(cfg.releases_latest_url())
+            .get(releases_url)
             .header("Accept", "application/json"),
         cfg,
     );
@@ -109,10 +116,22 @@ pub(crate) async fn fetch_latest_release(cfg: &UpdateSourceConfig) -> Result<Git
             response.status()
         ));
     }
-    response
-        .json::<GithubRelease>()
-        .await
-        .map_err(|error| format!("解析 App 更新信息失败：{error}"))
+    if cfg.is_gitee() {
+        let releases: Vec<GithubRelease> = response
+            .json()
+            .await
+            .map_err(|error| format!("解析 App 更新信息失败：{error}"))?;
+        // Gitee 列表默认按创建时间倒序；取第一个非草稿、非预发布的正式发布。
+        releases
+            .into_iter()
+            .find(|release| !release.draft && !release.prerelease)
+            .ok_or_else(|| "更新源没有可用的正式发布（均为草稿或预发布）".to_string())
+    } else {
+        response
+            .json::<GithubRelease>()
+            .await
+            .map_err(|error| format!("解析 App 更新信息失败：{error}"))
+    }
 }
 
 

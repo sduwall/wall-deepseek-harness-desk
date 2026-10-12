@@ -254,6 +254,8 @@ fn app_update_selects_the_current_macos_architecture() {
         tag_name: "v0.3.9".to_string(),
         html_url: "https://github.com/example/release".to_string(),
         body: None,
+        draft: false,
+        prerelease: false,
         assets: vec![
             GithubAsset {
                 name: "DeepSeek.Harness.Desk_x64.app.tar.gz".to_string(),
