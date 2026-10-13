@@ -33,8 +33,8 @@ use tauri_app_lib::dsh::{
 use tauri_app_lib::models::{is_safe_repo_segment, GithubAsset, UpdateSourceConfig};
 use tauri_app_lib::net::macos_proxy_url_from_scutil;
 use tauri_app_lib::update::{
-    download_update_asset, fetch_sha256_sidecar, is_retryable_download_error, update_root,
-    update_source_urls, verify_sha256,
+    download_update_asset, fetch_sha256_sidecar, is_retryable_download_error, update_error_detail,
+    update_root, update_source_urls, verify_sha256,
 };
 use tauri_app_lib::version::{is_newer_version, is_safe_package_version, newest_published_version};
 use tauri_app_lib::window::{hidden_window_action, window_background_color, HiddenWindowAction};
@@ -659,4 +659,31 @@ async fn dual_source_fallback_uses_https_mirror_on_primary_failure() {
 
     result.expect("双源回退下载应成功（主源失败 -> 备用源 succeed）");
     assert!(content_ok, "回退下载的内容应来自备用源且与预期一致");
+}
+
+#[test]
+fn update_error_detail_extracts_server_message() {
+    // Gitee 令牌过期的真实响应体：细节必须透传，用户才能知道是令牌问题。
+    assert_eq!(
+        update_error_detail(r#"{"message":"401 Unauthorized: Access token is expired"}"#),
+        Some("401 Unauthorized: Access token is expired".to_string())
+    );
+    // GitHub 风格错误体同样取 message 字段。
+    assert_eq!(
+        update_error_detail(r#"{"message":"Bad credentials"}"#),
+        Some("Bad credentials".to_string())
+    );
+    // 非 JSON 错误体（如代理返回的 HTML）折叠空白后原样透出，但不吞掉信息。
+    assert_eq!(
+        update_error_detail("  <html>\n  502 Bad Gateway\n</html>  "),
+        Some("<html> 502 Bad Gateway </html>".to_string())
+    );
+    // 空体 / 无 message 字段 / 空 message：返回 None，调用方退回通用文案。
+    assert_eq!(update_error_detail(""), None);
+    assert_eq!(update_error_detail("   "), None);
+    assert_eq!(update_error_detail(r#"{"error":"oops"}"#), None);
+    assert_eq!(update_error_detail(r#"{"message":""}"#), None);
+    // 超长体截断到 120 字符，避免整页 HTML 塞进 UI 状态行。
+    let long = format!(r#"{{"message":"{}"}}"#, "x".repeat(500));
+    assert_eq!(update_error_detail(&long).map(|s| s.chars().count()), Some(120));
 }

@@ -24,6 +24,8 @@ fn main() {
             "install_app_update",
             "check_dsh_update",
             "install_dsh_update",
+            "get_update_source_config",
+            "save_update_source_provider",
             "open_release_page",
             "open_releases_page",
             "open_runtime_directory",

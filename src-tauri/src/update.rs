@@ -89,6 +89,40 @@ pub(crate) fn attach_update_auth(
 }
 
 
+/// 从更新源错误响应体中提取可读细节：Gitee / GitHub API 的错误体都是
+/// `{"message": "..."}`。取不到时返回 None（调用方退回通用文案）。
+/// 典型场景：Gitee 令牌过期时返回 `401 Unauthorized: Access token is expired`，
+/// 直接透传可让用户立刻知道是令牌问题，而不是只看到裸 401 自己猜。
+pub fn update_error_detail(body: &str) -> Option<String> {
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    let message = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("message")?.as_str().map(str::to_string));
+    let message = match message {
+        Some(message) => message,
+        // 非 JSON 错误体（如代理/网关返回的 HTML）才退回原文；
+        // 能解析成 JSON 却没有 message 字段时直接返回 None，避免把
+        // `{"error":"..."}` 这类无信息体透传给用户。
+        None => {
+            if body.starts_with('{') {
+                return None;
+            }
+            body.to_string()
+        }
+    };
+    // 折叠空白，避免把多行 HTML/堆栈原样塞进 UI 状态行。
+    let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    if message.is_empty() {
+        return None;
+    }
+    // 防御性截断：错误体不可信，限制长度。
+    Some(message.chars().take(120).collect())
+}
+
+
 pub(crate) async fn fetch_latest_release(cfg: &UpdateSourceConfig) -> Result<GithubRelease, String> {
     let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
     let client = outbound_http_client(Duration::from_secs(20), &user_agent, false)
@@ -111,21 +145,45 @@ pub(crate) async fn fetch_latest_release(cfg: &UpdateSourceConfig) -> Result<Git
         .await
         .map_err(|error| format!("检查 App 更新失败：{error}"))?;
     if !response.status().is_success() {
-        return Err(format!(
-            "更新源返回 HTTP {}（请检查仓库是否存在、私人令牌权限与有效期）",
-            response.status()
-        ));
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(match update_error_detail(&body) {
+            Some(detail) => format!(
+                "更新源返回 HTTP {status}：{detail}（请检查仓库是否存在、私人令牌权限与有效期）"
+            ),
+            None => format!(
+                "更新源返回 HTTP {status}（请检查仓库是否存在、私人令牌权限与有效期）"
+            ),
+        });
     }
     if cfg.is_gitee() {
         let releases: Vec<GithubRelease> = response
             .json()
             .await
             .map_err(|error| format!("解析 App 更新信息失败：{error}"))?;
-        // Gitee 列表默认按创建时间倒序；取第一个非草稿、非预发布的正式发布。
-        releases
-            .into_iter()
-            .find(|release| !release.draft && !release.prerelease)
-            .ok_or_else(|| "更新源没有可用的正式发布（均为草稿或预发布）".to_string())
+        // Gitee 列表排序不可靠（实测并非严格按创建时间倒序），按 tag 版本号取
+        // 最新的正式发布（过滤草稿与预发布）。
+        let mut latest: Option<GithubRelease> = None;
+        for release in releases.into_iter().filter(|r| !r.draft && !r.prerelease) {
+            let newer = latest
+                .as_ref()
+                .map_or(true, |current: &GithubRelease| {
+                    is_newer_version(&release_version(&release), &release_version(current))
+                });
+            if newer {
+                latest = Some(release);
+            }
+        }
+        let mut latest =
+            latest.ok_or_else(|| "更新源没有可用的正式发布（均为草稿或预发布）".to_string())?;
+        // Gitee 的 release 对象不带 html_url，按仓库与 tag 构造发行版页面 URL。
+        if latest.html_url.is_empty() {
+            latest.html_url = format!(
+                "https://gitee.com/{}/{}/releases/{}",
+                cfg.owner, cfg.repo, latest.tag_name
+            );
+        }
+        Ok(latest)
     } else {
         response
             .json::<GithubRelease>()
@@ -738,6 +796,52 @@ pub(crate) fn disabled_app_update_status() -> AppUpdateStatus {
         asset_name: None,
         notes: None,
     }
+}
+
+
+fn update_source_view(cfg: &UpdateSourceConfig) -> UpdateSourceView {
+    UpdateSourceView {
+        provider: if cfg.is_gitee() { "gitee".to_string() } else { "github".to_string() },
+        owner: cfg.owner.clone(),
+        repo: cfg.repo.clone(),
+        has_token: !cfg.access_token.is_empty(),
+        mirror: cfg.mirror.clone(),
+    }
+}
+
+
+#[tauri::command]
+pub(crate) fn get_update_source_config(app: AppHandle) -> Option<UpdateSourceView> {
+    load_update_source_config(&app).as_ref().map(update_source_view)
+}
+
+
+/// 切换更新源类型（gitee / github）：仅改写 update.json 的 `provider` 字段，
+/// 其余字段（owner/repo/access_token/mirror）原样保留；下次检查更新即生效。
+#[tauri::command]
+pub(crate) fn save_update_source_provider(
+    app: AppHandle,
+    provider: String,
+) -> Result<UpdateSourceView, String> {
+    let normalized = provider.trim().to_ascii_lowercase();
+    if normalized != "gitee" && normalized != "github" {
+        return Err(format!("不支持的更新源类型：{provider}"));
+    }
+    let path = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("定位更新源配置目录失败：{error}"))?
+        .join(UPDATE_SOURCE_CONFIG_FILE);
+    let contents = fs::read_to_string(&path)
+        .map_err(|_| "尚未配置更新源（update.json 不存在），无法切换类型。".to_string())?;
+    let mut cfg: UpdateSourceConfig = serde_json::from_str(contents.trim())
+        .map_err(|error| format!("解析 update.json 失败：{error}"))?;
+    cfg.provider = normalized;
+    let json = serde_json::to_string_pretty(&cfg)
+        .map_err(|error| format!("序列化 update.json 失败：{error}"))?;
+    fs::write(&path, format!("{json}\n"))
+        .map_err(|error| format!("写入 update.json 失败：{error}"))?;
+    Ok(update_source_view(&cfg))
 }
 
 

@@ -18,6 +18,8 @@
     "allow-install-app-update",
     "allow-check-dsh-update",
     "allow-install-dsh-update",
+    "allow-get-update-source-config",
+    "allow-save-update-source-provider",
     "allow-open-release-page",
     "allow-open-releases-page",
     "allow-open-runtime-directory",

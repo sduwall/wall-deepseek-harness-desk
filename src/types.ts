@@ -40,6 +40,14 @@ export interface DshUpdateStatus {
   status?: string;
 }
 
+export interface UpdateSourceView {
+  provider: string;
+  owner: string;
+  repo: string;
+  has_token: boolean;
+  mirror: string;
+}
+
 export interface HarnessLog {
   stream?: string;
   message?: string;

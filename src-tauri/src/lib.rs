@@ -209,6 +209,8 @@ pub fn run() {
             update::install_dsh_update,
             update::open_release_page,
             update::open_releases_page,
+            update::get_update_source_config,
+            update::save_update_source_provider,
             update::open_runtime_directory,
             update::open_logs_directory,
             platform::set_launch_at_login,

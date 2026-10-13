@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "deepseek-harness-desk"
-version = "0.0.3"
+version = "0.0.5"
 dependencies = [
  "axum",
  "futures-util",

@@ -121,16 +121,47 @@ function UpdateProgressCard() {
 }
 
 function UpdatesTab() {
-  const { state, t, call, checkAppUpdate, installAppUpdate, checkDshUpdate, installDshUpdate, setAutoCheckApp, setAutoCheckDsh, setAutoInstallDsh, setAutoCheckInterval } =
+  const { state, t, call, checkAppUpdate, installAppUpdate, checkDshUpdate, installDshUpdate, setUpdateSourceProvider, setAutoCheckApp, setAutoCheckDsh, setAutoInstallDsh, setAutoCheckInterval } =
     useHarness();
   const app = state.appUpdate;
   const dsh = state.dshUpdate;
   const appAvailable = app?.available === true;
   const dshAvailable = dsh?.available === true;
+  const source = state.updateSource;
   return (
     <section className="settings-page" data-settings-page="updates" role="tabpanel">
       <div className="settings-list">
         <UpdateProgressCard />
+        <div className="settings-section-heading">{t("updates.section.source")}</div>
+        {source ? (
+          <div className="settings-group">
+            <label className="setting-row">
+              <span>
+                <strong>{t("updates.sourceProvider")}</strong>
+                <small>{t("updates.sourceProviderDesc")}</small>
+              </span>
+              <select
+                id="update-source-provider"
+                value={source.provider === "github" ? "github" : "gitee"}
+                onChange={(e) => void setUpdateSourceProvider(e.target.value === "github" ? "github" : "gitee")}
+              >
+                <option value="gitee">{t("updates.source.gitee")}</option>
+                <option value="github">{t("updates.source.github")}</option>
+              </select>
+            </label>
+            <div className="setting-row stacked">
+              <span>
+                <strong>{t("updates.sourceRepo")}</strong>
+                <small id="settings-update-source-repo">
+                  {source.owner}/{source.repo}
+                  {source.has_token ? ` · ${t("updates.sourceTokenSet")}` : ` · ${t("updates.sourceTokenMissing")}`}
+                </small>
+              </span>
+            </div>
+          </div>
+        ) : (
+          <p className="setting-note">{t("updates.sourceUnconfigured")}</p>
+        )}
         <div className="settings-section-heading">{t("updates.section.app")}</div>
         <div className="settings-group">
           <div className="setting-row stacked update-setting-row">

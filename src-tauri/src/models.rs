@@ -146,6 +146,9 @@ pub(crate) struct UpdateProgress {
 #[derive(Deserialize, Clone, Debug)]
 pub struct GithubRelease {
     pub tag_name: String,
+    // GitHub 的 release 对象带 html_url；Gitee v5 的 release 对象没有该字段，
+    // 缺省后由 fetch_latest_release 按仓库与 tag 构造发行版页面 URL。
+    #[serde(default)]
     pub html_url: String,
     pub body: Option<String>,
     // GitHub 与 Gitee 的 release 对象都带有 draft / prerelease 字段，用于过滤非正式发布。
@@ -174,7 +177,7 @@ pub struct GithubAsset {
 /// App 更新源（二次开发的私有发布通道）。从 App 数据目录的 `update.json`
 /// 读取，当前支持 Gitee（含私有库，查询与附件下载均通过 access_token 鉴权）
 /// 和匿名/带 token 的 GitHub。
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct UpdateSourceConfig {
     /// "gitee"（默认）或 "github"。
     #[serde(default)]
@@ -233,6 +236,18 @@ impl UpdateSourceConfig {
         let path = after_scheme.find('/').map(|j| &after_scheme[j..]).unwrap_or("");
         Some(format!("{}{}", mirror.trim_end_matches('/'), path))
     }
+}
+
+
+/// 更新源配置的对外视图（不回传 access_token 明文，仅回传是否存在）。
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct UpdateSourceView {
+    /// "gitee"（默认）或 "github"。
+    pub(crate) provider: String,
+    pub(crate) owner: String,
+    pub(crate) repo: String,
+    pub(crate) has_token: bool,
+    pub(crate) mirror: String,
 }
 
 

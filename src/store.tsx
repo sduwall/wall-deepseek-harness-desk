@@ -27,6 +27,7 @@ import type {
   RuntimeStatus,
   ToastView,
   UpdateKind,
+  UpdateSourceView,
 } from "./types";
 
 const ZOOM_STORAGE_KEY = "uiZoom";
@@ -65,6 +66,7 @@ interface StoreState {
   frameUnloaded: boolean;
   appUpdate: AppUpdateStatus | null;
   dshUpdate: DshUpdateStatus | null;
+  updateSource: UpdateSourceView | null;
   updateKind: UpdateKind;
   updateProgress: ProgressView | null;
   appUpdateChecking: boolean;
@@ -118,6 +120,7 @@ function createInitialState(): StoreState {
     frameUnloaded: false,
     appUpdate: null,
     dshUpdate: null,
+    updateSource: null,
     updateKind: null,
     updateProgress: null,
     appUpdateChecking: false,
@@ -159,6 +162,7 @@ interface StoreContextValue {
   installRuntime: () => Promise<void>;
   checkAppUpdate: (interactive?: boolean) => Promise<AppUpdateStatus | null>;
   installAppUpdate: () => Promise<void>;
+  setUpdateSourceProvider: (provider: "gitee" | "github") => Promise<void>;
   checkDshUpdate: (automaticallyInstall?: boolean, interactive?: boolean) => Promise<DshUpdateStatus | null>;
   installDshUpdate: (automatically?: boolean) => Promise<void>;
   refreshStatus: () => Promise<void>;
@@ -536,6 +540,15 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  async function loadUpdateSource(): Promise<void> {
+    try {
+      const view = (await call("get_update_source_config")) as UpdateSourceView | null;
+      patch({ updateSource: view });
+    } catch {
+      patch({ updateSource: null });
+    }
+  }
+
   async function checkAppUpdate(interactive = true): Promise<AppUpdateStatus | null> {
     const s = stateRef.current;
     if (s.appUpdateChecking) {
@@ -579,6 +592,16 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       const message = errorMessage(error);
       setUpdateProgress({ title: t("update.app.failed"), message, error: message, done: true });
       setToast(message, true);
+    }
+  }
+
+  async function setUpdateSourceProvider(provider: "gitee" | "github"): Promise<void> {
+    try {
+      const view = (await call("save_update_source_provider", { provider })) as UpdateSourceView;
+      patch({ updateSource: view });
+      setToast(t("toast.updateSourceSaved", { provider: view.provider === "github" ? "GitHub" : "Gitee" }));
+    } catch (error) {
+      setToast(errorMessage(error), true);
     }
   }
 
@@ -1052,6 +1075,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       });
       await Promise.all([refreshStatus(), refreshRuntime(), loadLogs()]);
       await loadAppVersion();
+      await loadUpdateSource();
       await syncNotificationPrefs();
       await call("set_language", { language: stateRef.current.lang }).catch(() => {});
 
@@ -1098,6 +1122,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     installRuntime,
     checkAppUpdate,
     installAppUpdate,
+    setUpdateSourceProvider,
     checkDshUpdate,
     installDshUpdate,
     refreshStatus,
