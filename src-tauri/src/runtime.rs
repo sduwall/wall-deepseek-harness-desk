@@ -427,12 +427,7 @@ pub(crate) fn install_dsh_package(
 
 
 pub(crate) async fn install_runtime_inner(app: &AppHandle, state: &HarnessState) -> Result<(), String> {
-    // 不再因为系统 PATH 上已有 dsh 就跳过内置运行时安装。应用需要的是与目标
-    // 版本（DSH_VERSION）一致的托管 dsh，而非任意系统 dsh；否则即使把
-    // DSH_VERSION 升到新版，应用仍会一直使用系统里那一份旧 dsh。
-    // 仅当目标版本的托管 dsh 已存在时才跳过，确保升级到最新版本。
-    let dsh_root = preferred_runtime_root(app).join("dsh").join(DSH_VERSION);
-    if is_executable(&dsh_executable(&dsh_root)) {
+    if dsh_command(app).is_some() {
         return Ok(());
     }
     if state.runtime_installing.swap(true, Ordering::AcqRel) {

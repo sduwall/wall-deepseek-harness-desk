@@ -240,12 +240,7 @@ pub(crate) const HARNESS_BRAND_SCRIPT: &str = r#"
 
 pub(crate) const NODE_VERSION: &str = "24.19.0";
 
-/// 内置（托管）dsh 的目标版本。首次安装/更新内置运行时时，`install_runtime`
-/// 会用 `npm install @deepseek-ai/dsh@<DSH_VERSION>` 把它装进
-/// `runtime/dsh/<DSH_VERSION>`，`dsh_candidates` 优先选用托管版本而非系统 PATH 上的 dsh。
-///
-/// 升级 dsh 时只改这里：安装器会自动拉取新版本，旧版本目录保留但不会被选中。
-pub(crate) const DSH_VERSION: &str = "0.2.0-rc.2";
+pub(crate) const DSH_VERSION: &str = "0.1.2-rc.1";
 
 pub(crate) const DSH_PACKAGE: &str = "@deepseek-ai/dsh";
 
