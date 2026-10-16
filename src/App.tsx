@@ -3,6 +3,7 @@ import { StartupView } from "./components/StartupView";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { LogsPanel } from "./components/LogsPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
+import { RecipesPanel } from "./components/RecipesPanel";
 import { Toast } from "./components/Toast";
 
 export function App() {
@@ -17,6 +18,7 @@ export function App() {
 
       <LogsPanel />
       <SettingsPanel />
+      <RecipesPanel />
       <Toast />
     </main>
   );

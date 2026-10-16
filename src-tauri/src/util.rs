@@ -85,9 +85,7 @@ pub(crate) fn process_path(program: &Path, app: &AppHandle) -> String {
     }
     paths.extend(managed_node_bin_directories(Some(app)));
     if let Some(path) = env::var_os("PATH") {
-        let mut system_paths: Vec<PathBuf> = env::split_paths(&path).collect();
-        #[cfg(windows)]
-        system_paths.retain(|p| !p.to_string_lossy().contains(' '));
+        let system_paths: Vec<PathBuf> = env::split_paths(&path).collect();
         paths.extend(system_paths);
     }
     if let Some(home) = home_directory() {

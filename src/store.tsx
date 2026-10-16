@@ -28,6 +28,9 @@ import type {
   ToastView,
   UpdateKind,
   UpdateSourceView,
+  RecipeImportResult,
+  RecipeImportProgress,
+  PluginInstallStatus,
 } from "./types";
 
 const ZOOM_STORAGE_KEY = "uiZoom";
@@ -93,6 +96,8 @@ interface StoreState {
   restoreLastWindow: boolean;
   logsOpen: boolean;
   settingsOpen: boolean;
+  recipesOpen: boolean;
+  recipeProgress: Record<string, PluginInstallStatus[]>;
   toast: ToastView | null;
 }
 
@@ -147,6 +152,8 @@ function createInitialState(): StoreState {
     restoreLastWindow: boolPref("restoreLastWindow", true),
     logsOpen: false,
     settingsOpen: false,
+    recipesOpen: false,
+    recipeProgress: {},
     toast: null,
   };
 }
@@ -178,6 +185,8 @@ interface StoreContextValue {
   openLogsDirectory: () => Promise<void>;
   selectSettingsTab: (tab: string) => void;
   openLogs: () => void;
+  openRecipes: () => void;
+  importRecipe: (name: string, bundles: string[]) => Promise<RecipeImportResult>;
   closePanels: () => void;
   clearLogs: () => Promise<void>;
   setMemorySaver: (enabled: boolean) => void;
@@ -327,12 +336,34 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   function closePanels(): void {
-    patch({ logsOpen: false, settingsOpen: false });
+    patch({ logsOpen: false, settingsOpen: false, recipesOpen: false });
   }
 
   function openLogs(): void {
     patch({ logsOpen: true, settingsTab: stateRef.current.settingsTab });
     void loadLogs();
+  }
+
+  function openRecipes(): void {
+    patch({ recipesOpen: true });
+  }
+
+  async function importRecipe(name: string, bundles: string[]): Promise<RecipeImportResult> {
+    try {
+      const result = (await call("import_recipe", { name, bundles })) as RecipeImportResult;
+      if (result.error) {
+        setToast(result.error, true);
+      } else if (result.plugins.some((plugin) => !plugin.ok)) {
+        setToast(t("toast.recipePartialFail"), true);
+      } else {
+        setToast(t("toast.recipeImported", { name, count: result.plugins.length }));
+      }
+      return result;
+    } catch (error) {
+      const message = errorMessage(error);
+      setToast(message, true);
+      return { profile: name, created: false, plugins: [], error: message };
+    }
   }
 
   function selectSettingsTab(tab: string): void {
@@ -986,6 +1017,23 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
           void checkDshUpdate(false, true);
         });
         const unsubOpenLogs = await listen("open-logs", () => openLogs());
+        const unsubOpenRecipes = await listen("open-recipes", () => openRecipes());
+        const unsubRecipeProgress = await listen(
+          "recipe-import-progress",
+          (event: { payload: RecipeImportProgress }) => {
+            const progress = event.payload;
+            if (!progress || !progress.profile) return;
+            const existing = stateRef.current.recipeProgress[progress.profile] || [];
+            const next = existing.slice();
+            next[progress.index] = progress.plugin;
+            patch({
+              recipeProgress: {
+                ...stateRef.current.recipeProgress,
+                [progress.profile]: next,
+              },
+            });
+          },
+        );
         const unsubStart = await listen("start-harness", () => startHarness());
         const unsubRestart = await listen("restart-harness", () => restartHarness());
         const unsubStop = await listen("stop-harness", () => stopHarness());
@@ -1039,6 +1087,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
           unsubCheckApp,
           unsubCheckDsh,
           unsubOpenLogs,
+          unsubOpenRecipes,
+          unsubRecipeProgress,
           unsubStart,
           unsubRestart,
           unsubStop,
@@ -1138,6 +1188,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     openLogsDirectory,
     selectSettingsTab,
     openLogs,
+    openRecipes,
+    importRecipe,
     closePanels,
     clearLogs,
     setMemorySaver,

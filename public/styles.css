@@ -984,3 +984,160 @@ button:disabled {
 :root[data-theme="dark"] .update-progress progress::-webkit-progress-bar {
   background: rgba(235, 235, 245, 0.18);
 }
+
+/* Recipe plaza */
+.recipe-intro {
+  padding: 16px 22px 4px;
+}
+
+.recipe-intro p {
+  margin: 0 0 8px;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.recipe-note {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.recipe-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+  padding: 14px 22px 28px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.recipe-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--separator);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.recipe-card-heading h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.recipe-desc {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.recipe-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.recipe-field-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.recipe-field-label small {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.recipe-name-input {
+  height: 30px;
+  padding: 0 10px;
+  color: var(--ink);
+  background: var(--window);
+  border: 1px solid var(--separator);
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.recipe-name-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.bundle-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bundle-chip {
+  padding: 3px 8px;
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--window);
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.recipe-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.recipe-result {
+  padding-top: 8px;
+  border-top: 1px dashed var(--separator);
+}
+
+.recipe-result-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 11px;
+}
+
+.plugin-status-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plugin-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.plugin-status-name {
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-status-state {
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+
+.plugin-status.ok .plugin-status-state {
+  color: var(--accent);
+}
+
+.plugin-status.fail .plugin-status-state {
+  color: var(--danger);
+}

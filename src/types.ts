@@ -82,3 +82,26 @@ export interface ToastView {
   message: string;
   error: boolean;
 }
+
+// Recipe plaza: a curated dsh profile + plugin stack imported with one click.
+export interface PluginInstallStatus {
+  name: string;
+  ok: boolean;
+  message: string;
+}
+
+export interface RecipeImportResult {
+  profile: string;
+  created: boolean;
+  plugins: PluginInstallStatus[];
+  error: string | null;
+}
+
+// 后端在导入过程中每装完一个插件就广播一次 `recipe-import-progress` 事件，
+// 前端据此逐条显示进度，而不是等全部完成才出结果。
+export interface RecipeImportProgress {
+  profile: string;
+  index: number;
+  total: number;
+  plugin: PluginInstallStatus;
+}

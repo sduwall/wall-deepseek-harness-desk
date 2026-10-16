@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-recipe"
+description = "Enables the import_recipe command without any pre-configured scope."
+commands.allow = ["import_recipe"]
+
+[[permission]]
+identifier = "deny-import-recipe"
+description = "Denies the import_recipe command without any pre-configured scope."
+commands.deny = ["import_recipe"]

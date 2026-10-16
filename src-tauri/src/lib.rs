@@ -229,6 +229,7 @@ pub fn run() {
             dsh::set_notification_prefs,
             dsh::notification_prefs,
             dsh::set_language,
+            dsh::import_recipe,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

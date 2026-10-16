@@ -1687,3 +1687,208 @@ pub(crate) fn set_memory_saver(state: State<'_, HarnessState>, enabled: bool) ->
     Ok(())
 }
 
+
+/// 导入一份「工作配方」：把配方声明的插件（bundles）落成一个 dsh profile。
+///
+/// 机制与 dsh 自身的提示一致——`dsh plugin --profile <name> add <pkg>` 会在 profile
+/// 不存在时自动创建它（默认带 `@deepseek-ai/dsh-base`，再叠加配方声明的插件）。
+/// 因此这里只需要循环对每个 bundle 执行一次 `add`，dsh 负责建 profile + 装包。
+///
+/// 若目标 profile 已存在，直接返回错误，避免把配方静默合并进既有 profile。
+#[tauri::command]
+pub(crate) async fn import_recipe(
+    app: AppHandle,
+    name: String,
+    bundles: Vec<String>,
+) -> RecipeImportResult {
+    let Some(command) = dsh_command(&app) else {
+        return RecipeImportResult {
+            profile: name,
+            created: false,
+            plugins: Vec::new(),
+            error: Some(
+                "未找到可用的 dsh 命令，请先确保 dsh 已安装并在 PATH 中。".to_string(),
+            ),
+        };
+    };
+
+    // 解析 dsh 的 home（与运行时一致：DSH_HOME 优先，否则 ~/.dsh），用于判断
+    // profile 是否已存在，并把同一 DSH_HOME 透传给子进程，确保装到同一份数据。
+    let home = home_directory().unwrap_or_else(|| PathBuf::from("."));
+    let dsh_home = env::var_os("DSH_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".dsh"));
+    let profile_dir = dsh_home.join("profiles").join(&name);
+    if profile_dir.exists() {
+        return RecipeImportResult {
+            profile: name.clone(),
+            created: false,
+            plugins: Vec::new(),
+            error: Some(format!(
+                "Profile「{name}」已存在，导入会与之合并；请换个名字，或先在 dsh 中删除该 profile。"
+            )),
+        };
+    }
+
+    // dsh 自动生成的新 profile 的 pnpm-workspace.yaml 会把 allowBuilds 写成占位符
+    // "set this to true or false"，导致 pnpm 11 跳过原生构建脚本（node-pty/koffi 等）
+    // 并报 ERR_PNPM_IGNORED_BUILDS、退出码非 0。因此这里先显式写好 pnpm-workspace.yaml
+    // （原生包 allowBuilds: true），dsh 会沿用而不覆写成占位符，安装即可成功。
+    if let Err(err) = create_recipe_profile(&profile_dir, &name) {
+        return RecipeImportResult {
+            profile: name.clone(),
+            created: false,
+            plugins: Vec::new(),
+            error: Some(format!("创建 profile 目录失败：{err}")),
+        };
+    }
+
+    let node_options = env::var("NODE_OPTIONS")
+        .map(|existing| format!("{existing} --max-old-space-size=1024"))
+        .unwrap_or_else(|_| "--max-old-space-size=1024".to_string());
+    let path_env = process_path(&command.program, &app);
+
+    let mut plugins: Vec<PluginInstallStatus> = Vec::new();
+    for (index, bundle) in bundles.iter().enumerate() {
+        let mut child = Command::new(&command.program);
+        child
+            .arg("plugin")
+            .arg("--profile")
+            .arg(&name)
+            .arg("add")
+            .arg(bundle)
+            .current_dir(&home)
+            .env("PATH", &path_env)
+            .env("NODE_OPTIONS", &node_options)
+            .env("DSH_HOME", &dsh_home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        apply_no_window(&mut child);
+        // 用 spawn + 独立线程并发读 stdout/stderr，避免 `output()` 因管道缓冲区
+        // 满而阻塞：dsh plugin add 编译 node-pty/koffi 等原生包时会输出大量
+        // 构建日志，超过 Windows 管道缓冲区（约 8KB）后子进程被挂起，前端就会
+        // 一直显示「安装中」。
+        match child.spawn() {
+            Ok(mut process) => {
+                let mut stdout = process.stdout.take().expect("stdout piped");
+                let mut stderr = process.stderr.take().expect("stderr piped");
+
+                let stdout_handle = std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = Read::read_to_end(&mut stdout, &mut buf);
+                    buf
+                });
+                let stderr_handle = std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = Read::read_to_end(&mut stderr, &mut buf);
+                    buf
+                });
+
+                let (ok, message) = match process.wait() {
+                    Ok(status) => {
+                        let stdout_bytes = stdout_handle.join().unwrap_or_default();
+                        let stderr_bytes = stderr_handle.join().unwrap_or_default();
+                        let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+                        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+                        let ok = status.success();
+                        let message = if ok {
+                            if stdout.is_empty() {
+                                "已安装".to_string()
+                            } else {
+                                stdout
+                            }
+                        } else {
+                            let combined = format!("{stdout} {stderr}").trim().to_string();
+                            if combined.is_empty() {
+                                "安装失败（无输出）".to_string()
+                            } else {
+                                combined
+                            }
+                        };
+                        (ok, message)
+                    }
+                    Err(error) => {
+                        let _ = process.kill();
+                        let _ = process.wait();
+                        let stdout_bytes = stdout_handle.join().unwrap_or_default();
+                        let stderr_bytes = stderr_handle.join().unwrap_or_default();
+                        let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+                        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+                        let combined = format!("{stdout} {stderr} {error}").trim().to_string();
+                        (
+                            false,
+                            if combined.is_empty() {
+                                "等待 dsh 进程结束失败".to_string()
+                            } else {
+                                combined
+                            },
+                        )
+                    }
+                };
+
+                plugins.push(PluginInstallStatus {
+                    name: bundle.clone(),
+                    ok,
+                    message,
+                });
+            }
+            Err(error) => plugins.push(PluginInstallStatus {
+                name: bundle.clone(),
+                ok: false,
+                message: format!("启动 dsh 失败：{error}"),
+            }),
+        }
+        // 每装完一个插件就广播进度事件，前端可逐条显示，而不是等全部完成才出结果。
+        let _ = app.emit(
+            "recipe-import-progress",
+            serde_json::json!({
+                "profile": &name,
+                "index": index,
+                "total": bundles.len(),
+                "plugin": &plugins[plugins.len() - 1],
+            }),
+        );
+    }
+
+    let created = profile_dir.exists();
+    let any_failed = plugins.iter().any(|plugin| !plugin.ok);
+    let error = if any_failed {
+        Some("部分插件安装失败，详见结果列表。".to_string())
+    } else {
+        None
+    };
+    RecipeImportResult {
+        profile: name,
+        created,
+        plugins,
+        error,
+    }
+}
+
+/// 为导入的配方预创建 profile 目录，并写入正确的 `package.json` 与 `pnpm-workspace.yaml`。
+///
+/// 关键点：`pnpm-workspace.yaml` 的 `allowBuilds` 必须为 `true`（不能是 dsh 自动生成的
+/// 占位符 `"set this to true or false"`）。否则 pnpm 11 会跳过原生构建脚本
+/// （node-pty/koffi 等），导致 `dsh plugin add` 退出码非 0、导入被误判失败。
+/// 预写好之后 dsh 会沿用、不再覆写成占位符。
+fn create_recipe_profile(profile_dir: &Path, name: &str) -> Result<(), String> {
+    fs::create_dir_all(profile_dir).map_err(|e| e.to_string())?;
+    let package_json = serde_json::json!({
+        "name": name,
+        "version": "1.0.0",
+        "private": true,
+        "dsh": { "profile": { "bundles": [] } }
+    });
+    fs::write(
+        profile_dir.join("package.json"),
+        serde_json::to_string_pretty(&package_json).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let workspace_yaml = "\
+packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\nallowBuilds:\n  '@deepseek-ai/dsh-subprocess-local': true\n  '@google/genai': true\n  cloudflared: true\n  cpu-features: true\n  koffi: true\n  node-pty: true\n  protobufjs: true\n  ssh2: true\n";
+    fs::write(profile_dir.join("pnpm-workspace.yaml"), workspace_yaml)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+

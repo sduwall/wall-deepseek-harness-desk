@@ -272,3 +272,22 @@ pub(crate) fn load_update_source_config(app: &AppHandle) -> Option<UpdateSourceC
         .filter(|cfg| is_safe_repo_segment(&cfg.owner) && is_safe_repo_segment(&cfg.repo))
 }
 
+
+/// 单个插件（bundle）在导入配方时的安装结果。
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct PluginInstallStatus {
+    pub(crate) name: String,
+    pub(crate) ok: bool,
+    pub(crate) message: String,
+}
+
+/// `import_recipe` 命令的结果：把一份配方落成一个 dsh profile，并安装配方声明的
+/// 插件（bundles）。前端据此逐条展示安装状态。
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct RecipeImportResult {
+    pub(crate) profile: String,
+    pub(crate) created: bool,
+    pub(crate) plugins: Vec<PluginInstallStatus>,
+    pub(crate) error: Option<String>,
+}
+

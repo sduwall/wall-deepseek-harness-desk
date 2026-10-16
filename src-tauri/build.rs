@@ -46,6 +46,7 @@ fn main() {
             "set_notification_prefs",
             "notification_prefs",
             "set_language",
+            "import_recipe",
         ]),
     ))
     .expect("failed to run tauri-build");
