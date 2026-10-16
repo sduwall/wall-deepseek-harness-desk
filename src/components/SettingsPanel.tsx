@@ -283,7 +283,7 @@ function UpdatesTab() {
 }
 
 function HarnessTab() {
-  const { state, t, startHarness, restartHarness, stopHarness, openLogs, refreshStatus } = useHarness();
+  const { state, t, startHarness, restartHarness, stopHarness, openLogs, refreshStatus, setSafeMode } = useHarness();
   const running = state.status?.running === true;
   return (
     <section className="settings-page" data-settings-page="harness" role="tabpanel">
@@ -332,6 +332,21 @@ function HarnessTab() {
               {t("harness.refresh")}
             </button>
           </div>
+        </div>
+        <div className="settings-section-heading">{t("harness.section.safe")}</div>
+        <div className="settings-group">
+          <label className="setting-row">
+            <span>
+              <strong>{t("harness.safeMode")}</strong>
+              <small>{t("harness.safeModeDesc")}</small>
+            </span>
+            <input
+              type="checkbox"
+              id="safe-mode-toggle"
+              checked={state.safeMode}
+              onChange={(e) => void setSafeMode(e.target.checked)}
+            />
+          </label>
         </div>
       </div>
     </section>

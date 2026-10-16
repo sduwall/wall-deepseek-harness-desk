@@ -156,6 +156,9 @@ const messages = {
     "harness.openLogs": "打开日志",
     "harness.executable": "运行程序",
     "harness.refresh": "刷新状态",
+    "harness.section.safe": "安全模式",
+    "harness.safeMode": "启用安全模式",
+    "harness.safeModeDesc": "启动时只加载干净的 web 基线 profile，跳过自定义配置与插件，便于排查崩溃或配置故障。连续崩溃时也会自动切入此模式。",
 
     // Advanced
     "advanced.section.runtime": "运行环境",
@@ -375,6 +378,9 @@ const messages = {
     "harness.openLogs": "Open logs",
     "harness.executable": "Executable",
     "harness.refresh": "Refresh status",
+    "harness.section.safe": "Safe mode",
+    "harness.safeMode": "Enable safe mode",
+    "harness.safeModeDesc": "Launch with a clean web baseline profile, skipping custom config and plugins, to help diagnose crashes or misconfiguration. Crashes in a row also switch this on automatically.",
 
     "advanced.section.runtime": "Runtime environment",
     "advanced.runtimeDir": "Runtime directory",

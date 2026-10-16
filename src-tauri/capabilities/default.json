@@ -40,6 +40,7 @@
     "allow-set-notification-prefs",
     "allow-notification-prefs",
     "allow-set-language",
-    "allow-import-recipe"
+    "allow-import-recipe",
+    "allow-set-safe-mode"
   ]
 }

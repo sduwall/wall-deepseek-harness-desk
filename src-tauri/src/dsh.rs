@@ -555,6 +555,7 @@ pub fn dsh_web_arguments(
     port: u16,
     no_open_supported: bool,
     port_patch: Option<&Path>,
+    profile: &str,
 ) -> Vec<String> {
     // 注意：--port 在 --profile web 模式下不控制 webserver 端口，但保留它
     // 一是兼容老版本假设，二是孤儿进程识别（is_managed_harness_command）
@@ -569,7 +570,7 @@ pub fn dsh_web_arguments(
     }
     arguments.extend([
         "--profile".to_string(),
-        "web".to_string(),
+        profile.to_string(),
         "--port".to_string(),
         port.to_string(),
     ]);
@@ -584,6 +585,7 @@ pub(crate) fn spawn_dsh(
     command: &DshCommand,
     port: u16,
     port_patch: Option<&Path>,
+    profile: &str,
     app: &AppHandle,
 ) -> std::io::Result<Child> {
     let is_windows_script = cfg!(windows)
@@ -615,7 +617,7 @@ pub(crate) fn spawn_dsh(
         .unwrap_or_else(|_| "--max-old-space-size=1024".to_string());
 
     let no_open_supported = dsh_supports_no_open_for_command(command, app);
-    let arguments = dsh_web_arguments(port, no_open_supported, port_patch);
+    let arguments = dsh_web_arguments(port, no_open_supported, port_patch, profile);
     process
         .args(&arguments)
         .current_dir(home_directory().unwrap_or_else(|| PathBuf::from(".")))
@@ -1085,7 +1087,23 @@ pub(crate) async fn start_harness_inner(
     // 端口一经选定立即公开，前端状态轮询即可在启动过程中显示当前端口。
     state.port.store(port, Ordering::Relaxed);
 
-    let mut child = spawn_dsh(&command, port, port_patch.as_deref(), app).map_err(|error| {
+    // 安全模式（手动开关 或 崩溃自动触发）：以干净的 web 基线 profile 启动，
+    // 绕过自定义/实验性 profile，便于插件或配置损坏时恢复。A3 多 Profile 上线后，
+    // 非安全态将改用用户所选 profile。
+    let safe = state.safe_mode.load(Ordering::Acquire) || state.safe_mode_auto.load(Ordering::Acquire);
+    let profile = "web";
+    if safe {
+        emit_log(
+            app,
+            &state.logs,
+            "desk",
+            "安全模式：以干净的 web 基线 profile 启动 Harness。",
+        );
+    } else {
+        emit_log(app, &state.logs, "desk", format!("以 profile「{profile}」启动 Harness。"));
+    }
+
+    let mut child = spawn_dsh(&command, port, port_patch.as_deref(), profile, app).map_err(|error| {
         state.port.store(0, Ordering::Relaxed);
         let message = format!("启动 dsh 失败：{error}");
         set_last_error(state, Some(message.clone()));
@@ -1219,6 +1237,9 @@ pub const MAX_SEEN_INTERACTIONS: usize = 256;
 /// 崩溃自愈守护在放弃前最多自动重启的次数；超过后停止自愈并提示用户检查日志，
 /// 避免对持续崩溃的进程无限拉起（restart loop）。
 pub(crate) const MAX_AUTO_RESTARTS: u16 = 5;
+// 连续崩溃达到该阈值即自动进入安全模式（以干净的 web 基线 profile 重启），
+// 避免被自定义/实验性插件拖垮；尚未到 MAX_AUTO_RESTARTS 上限，便于继续自愈。
+pub(crate) const SAFE_MODE_CRASH_THRESHOLD: u16 = 2;
 
 
 /// Start the background watcher that tails the Harness's live event streams
@@ -1276,6 +1297,23 @@ pub(crate) fn spawn_crash_supervisor(app: AppHandle, state: HarnessState) {
             } else {
                 "Harness 异常退出"
             };
+            // 连续崩溃达到阈值：自动进入安全模式，以干净的 web 基线 profile 重启，
+            // 避免被自定义/实验性插件拖垮；用户下次手动启动成功后会自动退出安全模式。
+            if crashes >= SAFE_MODE_CRASH_THRESHOLD && !state.safe_mode_auto.load(Ordering::Acquire) {
+                state.safe_mode_auto.store(true, Ordering::Release);
+                let auto_body = if english {
+                    "Harness kept crashing; it will restart in Safe Mode. Turn it off in Settings."
+                } else {
+                    "Harness 反复异常退出，已自动以安全模式重启；可在设置中关闭安全模式。"
+                };
+                notify_system(&app, &state, title, auto_body);
+                emit_log(
+                    &app,
+                    &state.logs,
+                    "desk",
+                    "Harness 反复崩溃，已自动切换到安全模式（干净 web 基线 profile）。",
+                );
+            }
             let body = if english {
                 format!(
                     "Wall Harness will restart automatically (attempt {crashes}/{MAX_AUTO_RESTARTS})."
@@ -1630,13 +1668,21 @@ pub(crate) fn open_directory(path: &Path) -> Result<(), String> {
 
 
 #[tauri::command]
+pub(crate) fn set_safe_mode(state: State<'_, HarnessState>, enabled: bool) {
+    state.safe_mode.store(enabled, Ordering::Release);
+}
+
+
+#[tauri::command]
 pub(crate) async fn start_harness(
     app: AppHandle,
     state: State<'_, HarnessState>,
 ) -> Result<HarnessStatus, String> {
-    // 用户主动启动：复位受控停止标记与崩溃计数，使后续非预期退出可被自愈。
+    // 用户主动启动：复位受控停止标记、崩溃计数与自动安全模式，使后续非预期退出
+    // 可被自愈，并让本次启动使用用户手动设置的安全模式（而非崩溃自动触发的）。
     state.stop_requested.store(false, Ordering::Release);
     state.consecutive_crashes.store(0, Ordering::Release);
+    state.safe_mode_auto.store(false, Ordering::Release);
     start_harness_inner(&app, &state).await
 }
 
@@ -1650,6 +1696,8 @@ pub(crate) async fn restart_harness(
     state.stop_requested.store(true, Ordering::Release);
     stop_harness_inner(&app, &state);
     state.stop_requested.store(false, Ordering::Release);
+    state.consecutive_crashes.store(0, Ordering::Release);
+    state.safe_mode_auto.store(false, Ordering::Release);
     start_harness_inner(&app, &state).await
 }
 

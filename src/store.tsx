@@ -97,6 +97,7 @@ interface StoreState {
   logsOpen: boolean;
   settingsOpen: boolean;
   recipesOpen: boolean;
+  safeMode: boolean;
   recipeProgress: Record<string, PluginInstallStatus[]>;
   toast: ToastView | null;
 }
@@ -153,6 +154,7 @@ function createInitialState(): StoreState {
     logsOpen: false,
     settingsOpen: false,
     recipesOpen: false,
+    safeMode: boolPref("safeMode", false),
     recipeProgress: {},
     toast: null,
   };
@@ -199,6 +201,7 @@ interface StoreContextValue {
   setAutoCheckDsh: (enabled: boolean) => void;
   setAutoInstallDsh: (enabled: boolean) => void;
   setAutoCheckInterval: (value: string) => void;
+  setSafeMode: (enabled: boolean) => void;
   applyZoom: (zoom: number, opts?: { persist?: boolean; announce?: boolean }) => Promise<number>;
   showUpdatesPanel: () => void;
   unloadHarnessFrame: () => void;
@@ -484,6 +487,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         const runtime = (await call("install_runtime")) as RuntimeStatus;
         patch({ runtime });
       }
+      await call("set_safe_mode", { enabled: s.safeMode }).catch(() => {});
       const status = (await call("start_harness")) as HarnessStatus;
       if (!status.running) throw new Error(status.error || t("startup.failedToStart"));
       patch({ status, phase: "running" });
@@ -507,6 +511,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     if (s.busy) return;
     patch({ phase: "starting", busy: true, busyOperation: "start", status: { running: false } });
     try {
+      await call("set_safe_mode", { enabled: s.safeMode }).catch(() => {});
       const status = (await call("restart_harness")) as HarnessStatus;
       if (!status.running) throw new Error(status.error || t("startup.failedToStart"));
       patch({ status, phase: "running" });
@@ -890,6 +895,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     localStorage.setItem("memorySaverRecycle", String(enabled));
   }
 
+  function setSafeMode(enabled: boolean): void {
+    patch({ safeMode: enabled });
+    localStorage.setItem("safeMode", String(enabled));
+    void call("set_safe_mode", { enabled }).catch((error) => setToast(errorMessage(error), true));
+  }
+
   function setNotifyEnabled(enabled: boolean): void {
     patch({ notifyEnabled: enabled });
     localStorage.setItem("notifyEnabled", String(enabled));
@@ -1195,6 +1206,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     setMemorySaver,
     setMemorySaverUnfocus,
     setMemorySaverRecycle,
+    setSafeMode,
     setNotifyEnabled,
     setNotifyTask,
     setNotifyInteraction,

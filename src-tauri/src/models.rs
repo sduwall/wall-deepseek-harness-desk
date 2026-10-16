@@ -56,6 +56,12 @@ pub(crate) struct HarnessState {
     // 连续崩溃计数；达到上限后停止自愈，等待用户手动干预。用户主动 start/restart
     // 或登录自启成功时清零。
     pub(crate) consecutive_crashes: Arc<AtomicU16>,
+    // 手动安全模式开关（前端下发）：开启后以干净的 web 基线 profile 启动 Harness，
+    // 绕过自定义/实验性 profile。A3 多 Profile 上线后其价值才完整体现。
+    pub(crate) safe_mode: Arc<AtomicBool>,
+    // 崩溃自动触发的安全模式：连续崩溃达到阈值后由自愈守护置位，以安全模式重启；
+    // 用户下次手动 start/restart 成功后清零。
+    pub(crate) safe_mode_auto: Arc<AtomicBool>,
 }
 
 

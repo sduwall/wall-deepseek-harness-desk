@@ -106,6 +106,8 @@ pub fn run() {
         auto_started_dsh: Arc::new(AtomicBool::new(false)),
         stop_requested: Arc::new(AtomicBool::new(false)),
         consecutive_crashes: Arc::new(AtomicU16::new(0)),
+        safe_mode: Arc::new(AtomicBool::new(false)),
+        safe_mode_auto: Arc::new(AtomicBool::new(false)),
     };
 
     tauri::Builder::default()
@@ -230,6 +232,7 @@ pub fn run() {
             dsh::notification_prefs,
             dsh::set_language,
             dsh::import_recipe,
+            dsh::set_safe_mode,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
