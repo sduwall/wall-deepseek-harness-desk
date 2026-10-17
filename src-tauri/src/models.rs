@@ -29,6 +29,12 @@ pub(crate) struct HarnessState {
     // 根页面与 /api 一律 401。desk 从 stdout 解析后存这里；旧版 dsh 没有
     // token，此字段为 None，整条链路回退到旧的无鉴权行为。
     pub(crate) web_token: Arc<Mutex<Option<String>>>,
+    // dsh 是否真的输出了 `dsh web:` 这一行（即它确实以 Web 服务模式启动、
+    // 准备提供可内嵌的 Web 界面）。Web 型 profile 起来后必有此行；终端/TUI
+    // 型 profile（如 tui / wall-acp）或其 Web 服务未能正常启动的 profile 永远
+    // 不会输出。结合"端口是否实际监听"一起在宽限时间后判定"非 Web profile"
+    // 并快速失败，避免空转。
+    pub(crate) web_server_announced: Arc<AtomicBool>,
     pub(crate) logs: Arc<Mutex<VecDeque<HarnessLog>>>,
     pub(crate) last_error: Arc<Mutex<Option<String>>>,
     pub(crate) last_exit_code: Arc<Mutex<Option<i32>>>,
@@ -62,6 +68,16 @@ pub(crate) struct HarnessState {
     // 崩溃自动触发的安全模式：连续崩溃达到阈值后由自愈守护置位，以安全模式重启；
     // 用户下次手动 start/restart 成功后清零。
     pub(crate) safe_mode_auto: Arc<AtomicBool>,
+    // 上次启动的 profile 是否为 web 型（可被本应用内嵌 web 界面承载）。默认 true；
+    // 当检测到 dsh 因 `unknown option '--port'` 立即退出（CLI 型 profile）时置为 false，
+    // 崩溃自愈守护据此跳过自愈（CLI 型被本应用优雅停止不算崩溃）。
+    pub(crate) last_profile_is_web: Arc<AtomicBool>,
+    // 最近一次启动 dsh 的 stderr 累积文本；用于启动时实时判断 profile 类型
+    // （CLI 型会打印 `unknown option '--port'`）。每次启动前清空。
+    pub(crate) last_stderr: Arc<Mutex<String>>,
+    // 当前选中的 dsh profile（默认 "web"）；非安全模式下以此 profile 启动 Harness。
+    // 安全模式（手动或崩溃自动）会强制回退到干净的 web 基线，忽略此值。
+    pub(crate) active_profile: Arc<Mutex<String>>,
 }
 
 

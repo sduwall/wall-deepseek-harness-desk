@@ -29,6 +29,7 @@ const messages = {
     "startup.runtime": "Runtime",
     "startup.harness": "Harness",
     "startup.port": "Port",
+    "startup.profile": "Profile",
     "frame.loading": "正在加载 Harness 页面…",
     "frame.failed": "Harness 页面加载失败，请查看运行日志。",
 
@@ -89,6 +90,7 @@ const messages = {
     "tabs.general": "通用",
     "tabs.updates": "更新",
     "tabs.harness": "Harness",
+    "tabs.profiles": "Profile",
     "tabs.advanced": "高级",
     "tabs.about": "关于",
 
@@ -159,6 +161,14 @@ const messages = {
     "harness.section.safe": "安全模式",
     "harness.safeMode": "启用安全模式",
     "harness.safeModeDesc": "启动时只加载干净的 web 基线 profile，跳过自定义配置与插件，便于排查崩溃或配置故障。连续崩溃时也会自动切入此模式。",
+    "profiles.title": "Profile 切换",
+    "profiles.select": "当前 Profile",
+    "profiles.selectDesc": "选择要启动的 dsh profile，应用的 Harness 将加载它。导入的配方会生成独立 profile，可在此切换。",
+    "profiles.webBaseline": "内置基线",
+    "profiles.note": "切换后将在下次启动或重启 Harness 时生效；运行中切换会提示重启。安全模式会强制以内置 web 基线启动，忽略此选择。",
+    "profiles.restartBody": "Harness 正在运行，切换到新 Profile 需要重启，确定继续吗？",
+    "profiles.emptyHint": "只发现内置 web profile，请查看运行日志中的 list_profiles 诊断行并检查 DSH_HOME / HOME 路径。",
+    "profiles.refreshFailed": "刷新 profile 列表失败",
 
     // Advanced
     "advanced.section.runtime": "运行环境",
@@ -258,6 +268,7 @@ const messages = {
     "startup.runtime": "Runtime",
     "startup.harness": "Harness",
     "startup.port": "Port",
+    "startup.profile": "Profile",
     "frame.loading": "Loading Harness page…",
     "frame.failed": "Failed to load the Harness page. Check the logs.",
 
@@ -314,6 +325,7 @@ const messages = {
     "tabs.general": "General",
     "tabs.updates": "Updates",
     "tabs.harness": "Harness",
+    "tabs.profiles": "Profiles",
     "tabs.advanced": "Advanced",
     "tabs.about": "About",
 
@@ -381,6 +393,14 @@ const messages = {
     "harness.section.safe": "Safe mode",
     "harness.safeMode": "Enable safe mode",
     "harness.safeModeDesc": "Launch with a clean web baseline profile, skipping custom config and plugins, to help diagnose crashes or misconfiguration. Crashes in a row also switch this on automatically.",
+    "profiles.title": "Profile switcher",
+    "profiles.select": "Active profile",
+    "profiles.selectDesc": "Choose which dsh profile to launch; the app's Harness loads it. Imported recipes become standalone profiles you can switch to here.",
+    "profiles.webBaseline": "built-in baseline",
+    "profiles.note": "Takes effect on the next start or restart; switching while running prompts a restart. Safe mode forces the built-in web baseline and ignores this choice.",
+    "profiles.restartBody": "Harness is running. Switching profiles requires a restart. Continue?",
+    "profiles.emptyHint": "Only the built-in web profile was found. Check the running logs for the list_profiles diagnostics line and verify DSH_HOME / HOME.",
+    "profiles.refreshFailed": "Failed to refresh profile list",
 
     "advanced.section.runtime": "Runtime environment",
     "advanced.runtimeDir": "Runtime directory",

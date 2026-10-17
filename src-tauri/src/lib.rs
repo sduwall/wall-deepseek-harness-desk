@@ -91,6 +91,7 @@ pub fn run() {
         main_window_recreating: Arc::new(AtomicBool::new(false)),
         dsh_path: Arc::new(Mutex::new(None)),
         web_token: Arc::new(Mutex::new(None)),
+        web_server_announced: Arc::new(AtomicBool::new(false)),
         logs: Arc::new(Mutex::new(VecDeque::new())),
         last_error: Arc::new(Mutex::new(None)),
         last_exit_code: Arc::new(Mutex::new(None)),
@@ -108,6 +109,9 @@ pub fn run() {
         consecutive_crashes: Arc::new(AtomicU16::new(0)),
         safe_mode: Arc::new(AtomicBool::new(false)),
         safe_mode_auto: Arc::new(AtomicBool::new(false)),
+        active_profile: Arc::new(Mutex::new("web".to_string())),
+        last_profile_is_web: Arc::new(AtomicBool::new(true)),
+        last_stderr: Arc::new(Mutex::new(String::new())),
     };
 
     tauri::Builder::default()
@@ -233,6 +237,8 @@ pub fn run() {
             dsh::set_language,
             dsh::import_recipe,
             dsh::set_safe_mode,
+            dsh::list_profiles,
+            dsh::set_active_profile,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

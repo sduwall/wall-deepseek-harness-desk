@@ -106,7 +106,7 @@ fn dsh_candidates_include_path_entries() {
 #[test]
 fn harness_web_command_uses_profile_mode_without_opening_browser() {
     assert_eq!(
-        dsh_web_arguments(3080, true, None),
+        dsh_web_arguments("web", 3080, true, None),
         vec![
             "--profile",
             "web",
@@ -116,7 +116,7 @@ fn harness_web_command_uses_profile_mode_without_opening_browser() {
         ]
     );
     assert_eq!(
-        dsh_web_arguments(3080, false, None),
+        dsh_web_arguments("web", 3080, false, None),
         vec!["--profile", "web", "--port", "3080"]
     );
     assert!(!dsh_supports_no_open("0.1.0-rc.7"));

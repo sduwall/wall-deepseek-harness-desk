@@ -48,6 +48,8 @@ fn main() {
             "set_language",
             "import_recipe",
             "set_safe_mode",
+            "list_profiles",
+            "set_active_profile",
         ]),
     ))
     .expect("failed to run tauri-build");

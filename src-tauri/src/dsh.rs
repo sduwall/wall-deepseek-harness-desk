@@ -28,7 +28,6 @@ pub(crate) fn is_port_available(port: u16) -> bool {
         && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-
 /// dsh 的 `--port` 参数在 `--profile web` 模式下不控制 webserver 端口
 /// （实测 0.1.1-rc.2 固定绑定 3080）。webserver 端口只能通过 cordis patch
 /// 按 id 覆盖 `webserver` 行的 config 来指定。生成对应 patch 文件。
@@ -317,29 +316,38 @@ pub fn is_managed_harness_command(
     port_start: u16,
     port_end: u16,
 ) -> bool {
-    // dsh used the positional `web` profile in older releases, while newer
-    // releases use the canonical `--profile web` form. Recognize both shapes
-    // so orphan cleanup keeps working across an in-place dsh update.
+    // Recognize both dsh forms across versions and arbitrary profile names
+    // (built-in `web`, custom `wall`, etc.). The profile token may be
+    // positional (`<name>`) or explicit (`--profile <name>`); an optional
+    // `--patch <path>` overlay may precede it. The port must be the first
+    // `--port` argument and lie in the managed range; nothing but an optional
+    // `--no-open` may follow.
     let executable = executable_path.to_string_lossy();
-    let legacy_marker = format!("{executable} web --port ");
-    let profile_marker = format!("{executable} --profile web --port ");
-    let (marker, marker_start) = if let Some(start) = command.find(&profile_marker) {
-        (profile_marker.as_str(), start)
-    } else if let Some(start) = command.find(&legacy_marker) {
-        (legacy_marker.as_str(), start)
-    } else {
+    let Some(port_idx) = command.find("--port ") else {
         return false;
     };
-    if marker_start > 0
-        && command[..marker_start]
+    // The program must appear as a standalone token so a path like `/tmp/dsh`
+    // does not falsely match `.../node_modules/.bin/dsh`.
+    let Some(exe_idx) = command.rfind(&executable.to_string()) else {
+        return false;
+    };
+    if exe_idx > 0
+        && !command[..exe_idx]
             .chars()
             .last()
-            .is_some_and(|character| !character.is_whitespace())
+            .is_some_and(|character| character.is_whitespace())
     {
         return false;
     }
-
-    let arguments = &command[marker_start + marker.len()..];
+    let between = command[exe_idx + executable.len()..port_idx].trim();
+    // `between` must be a profile spec. Reject a bare `dsh --port` (no profile
+    // at all); accept a positional name (`web`) or an explicit `--profile`.
+    let profile_specified = !between.is_empty()
+        && (between.contains("--profile") || !between.starts_with('-'));
+    if !profile_specified {
+        return false;
+    }
+    let arguments = &command[port_idx + "--port ".len()..];
     let Some(port_text) = arguments.split_whitespace().next() else {
         return false;
     };
@@ -552,28 +560,28 @@ pub(crate) fn reap_existing_dsh_web_processes(app: &AppHandle) -> Vec<u32> {
 
 
 pub fn dsh_web_arguments(
+    profile: &str,
     port: u16,
     no_open_supported: bool,
     port_patch: Option<&Path>,
-    profile: &str,
 ) -> Vec<String> {
-    // 注意：--port 在 --profile web 模式下不控制 webserver 端口，但保留它
-    // 一是兼容老版本假设，二是孤儿进程识别（is_managed_harness_command）
-    // 依赖 `--profile web --port <port>` 命令行标记。
     let mut arguments = Vec::new();
-    // --patch 是 dsh 顶层的未知透传 option，commander 在遇到位置参数
-    // （`web`）后就不再解析后续 option，因此必须放在 --profile 之前，
-    // 否则会被透传给 web app 报 “unknown option '--patch'” 并退出。
+    // --patch 是 dsh 顶层选项（用于覆盖 webserver 端口等），必须出现在 --profile
+    // 之前，属于顶层参数；--profile <name> 指定要启动的 profile；其后的 --port /
+    // --no-open 则透传给 web app 作为应用参数。三种组合都经实测可正常启动：
+    //   dsh --patch <p> --profile <name> --port <port> --no-open
     if let Some(patch) = port_patch {
         arguments.push("--patch".to_string());
         arguments.push(patch.to_string_lossy().into_owned());
     }
-    arguments.extend([
-        "--profile".to_string(),
-        profile.to_string(),
-        "--port".to_string(),
-        port.to_string(),
-    ]);
+    arguments.push("--profile".to_string());
+    arguments.push(profile.to_string());
+    // --port / --no-open 对所有 profile 都尝试传入：web 型 profile（内置 web、
+    // wall、wall-web 等）会接受并以内嵌端口启动；CLI 型 profile（如 wall-acp /
+    // tui）若其 app 不认这些选项会在 stderr 打印 `unknown option` 并退出——这种情况
+    // 由 start_harness_inner 在 stderr 中探测到后判定为 CLI 型并优雅停止，而不是
+    // 靠 profile 名字预判（名字启发式曾把 `wall` 误判成非 web）。
+    arguments.extend(["--port".to_string(), port.to_string()]);
     if no_open_supported {
         arguments.push("--no-open".to_string());
     }
@@ -583,9 +591,9 @@ pub fn dsh_web_arguments(
 
 pub(crate) fn spawn_dsh(
     command: &DshCommand,
+    profile: &str,
     port: u16,
     port_patch: Option<&Path>,
-    profile: &str,
     app: &AppHandle,
 ) -> std::io::Result<Child> {
     let is_windows_script = cfg!(windows)
@@ -617,7 +625,7 @@ pub(crate) fn spawn_dsh(
         .unwrap_or_else(|_| "--max-old-space-size=1024".to_string());
 
     let no_open_supported = dsh_supports_no_open_for_command(command, app);
-    let arguments = dsh_web_arguments(port, no_open_supported, port_patch, profile);
+    let arguments = dsh_web_arguments(profile, port, no_open_supported, port_patch);
     process
         .args(&arguments)
         .current_dir(home_directory().unwrap_or_else(|| PathBuf::from(".")))
@@ -725,6 +733,20 @@ pub fn extract_announced_web_token(message: &str) -> Option<String> {
     None
 }
 
+/// 从 `dsh web:` 行携带的 URL 中解析出 dsh 实际监听的端口。dsh 可能因 profile
+/// 实现不同而忽略我们传入的 `--port`，改用自身默认端口（如内置 web 默认 3080），
+/// 此时用这一真实端口做探活 / 内嵌，才能保证页面正确加载（否则会出现"端口不匹配
+/// 探活超时"）。解析失败返回 None，调用方回退到传入端口。
+fn parse_dsh_web_port(url: &str) -> Option<u16> {
+    let authority = url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()?;
+    let port = authority.rsplit_once(':')?.1;
+    port.parse::<u16>().ok()
+}
+
 /// stdout 专用读取器：行为与 `spawn_output_reader` 一致，但额外从
 /// `dsh web:` 行捕获 launch token 写入 `web_token`，并把首屏 URL 重写为
 /// 带 token 的形式落到日志（便于排查）。token 只在首次出现时捕获一次。
@@ -749,10 +771,24 @@ pub(crate) fn spawn_stdout_token_reader<R>(
                     if message.is_empty() {
                         continue;
                     }
-                    if let Some(token) = extract_announced_web_token(&message) {
-                        if let Ok(mut guard) = state.web_token.lock() {
-                            if guard.is_none() {
-                                *guard = Some(token);
+                    // `dsh web: <url>?token=...` 行：捕获 token 的同时，解析 dsh 实际
+                    // 监听端口并写回 state.port，使探活 / 内嵌使用真实端口（部分 profile
+                    // 会忽略我们传入的 --port，改用自身默认端口）。
+                    if let Some(after) = message.strip_prefix("dsh web:") {
+                        // 确认 dsh 确实以 Web 服务模式启动（提供可内嵌的 Web 界面）。
+                        // 探活循环据此在宽限时间后判定"非 Web profile"并快速失败。
+                        state
+                            .web_server_announced
+                            .store(true, Ordering::Relaxed);
+                        let url = after.trim_start().split_whitespace().next().unwrap_or("");
+                        if let Some(real_port) = parse_dsh_web_port(url) {
+                            state.port.store(real_port, Ordering::Relaxed);
+                        }
+                        if let Some(token) = extract_announced_web_token(&message) {
+                            if let Ok(mut guard) = state.web_token.lock() {
+                                if guard.is_none() {
+                                    *guard = Some(token);
+                                }
                             }
                         }
                     }
@@ -772,6 +808,7 @@ pub(crate) fn spawn_output_reader<R>(
     app: AppHandle,
     logs: Arc<Mutex<VecDeque<HarnessLog>>>,
     stream: &'static str,
+    capture: Option<Arc<Mutex<String>>>,
 ) where
     R: Read + Send + 'static,
 {
@@ -787,7 +824,13 @@ pub(crate) fn spawn_output_reader<R>(
                         .trim_end_matches(['\r', '\n'])
                         .to_string();
                     if !message.is_empty() {
-                        emit_log(&app, &logs, stream, message);
+                        emit_log(&app, &logs, stream, message.clone());
+                        if let Some(capture) = &capture {
+                            if let Ok(mut buf) = capture.lock() {
+                                buf.push_str(&message);
+                                buf.push('\n');
+                            }
+                        }
                     }
                 }
                 Err(error) => {
@@ -1088,10 +1131,24 @@ pub(crate) async fn start_harness_inner(
     state.port.store(port, Ordering::Relaxed);
 
     // 安全模式（手动开关 或 崩溃自动触发）：以干净的 web 基线 profile 启动，
-    // 绕过自定义/实验性 profile，便于插件或配置损坏时恢复。A3 多 Profile 上线后，
-    // 非安全态将改用用户所选 profile。
+    // 绕过自定义/实验性 profile，便于插件或配置损坏时恢复。非安全态使用用户所选
+    // 的 profile（默认 web）。
     let safe = state.safe_mode.load(Ordering::Acquire) || state.safe_mode_auto.load(Ordering::Acquire);
-    let profile = "web";
+    let profile = if safe {
+        "web".to_string()
+    } else {
+        state
+            .active_profile
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| "web".to_string())
+    };
+    // 假定为 web 型 profile：统一带 --port / --no-open 启动并走 web 探活。
+    // 若 dsh 因 `unknown option '--port'` 立即退出（CLI 型 profile，如 wall-acp /
+    // tui），会在探活阶段探测到并优雅停止、置 last_profile_is_web=false，崩溃守护
+    // 据此跳过自愈（CLI 型被本应用优雅停止不算崩溃）。名字启发式（含 web 才当 web）
+    // 曾把 `wall` 误判成非 web，故改为运行时探测。
+    state.last_profile_is_web.store(true, Ordering::Release);
     if safe {
         emit_log(
             app,
@@ -1103,7 +1160,15 @@ pub(crate) async fn start_harness_inner(
         emit_log(app, &state.logs, "desk", format!("以 profile「{profile}」启动 Harness。"));
     }
 
-    let mut child = spawn_dsh(&command, port, port_patch.as_deref(), profile, app).map_err(|error| {
+    // 启动前清空上一次的 stderr 累积，供本次启动实时判断 profile 类型；
+    // 同时复位 web 信号标志（dsh web: 出现 / 有过 stdout 输出）。
+    if let Ok(mut buf) = state.last_stderr.lock() {
+        buf.clear();
+    }
+    state.web_server_announced.store(false, Ordering::Release);
+    let stderr_capture = state.last_stderr.clone();
+
+    let mut child = spawn_dsh(&command, &profile, port, port_patch.as_deref(), app).map_err(|error| {
         state.port.store(0, Ordering::Relaxed);
         let message = format!("启动 dsh 失败：{error}");
         set_last_error(state, Some(message.clone()));
@@ -1128,7 +1193,7 @@ pub(crate) async fn start_harness_inner(
         spawn_stdout_token_reader(stdout, app.clone(), state.clone());
     }
     if let Some(stderr) = stderr {
-        spawn_output_reader(stderr, app.clone(), state.logs.clone(), "stderr");
+        spawn_output_reader(stderr, app.clone(), state.logs.clone(), "stderr", Some(stderr_capture));
     }
 
     // The process is now registered. Release the guard while waiting for the
@@ -1165,15 +1230,71 @@ pub(crate) async fn start_harness_inner(
     // 冷启动时 dsh 可能需要构建 client bundles，耗时可能超过 60s；放宽到
     // 120s 避免把仍在初始化的 dsh 误杀（误杀会清空构建缓存、下次仍超时）。
     let deadline = Instant::now() + Duration::from_secs(120);
+    let start = Instant::now();
     let mut last_detail_log = Instant::now() - Duration::from_secs(10);
 
     loop {
         if !snapshot(state).running {
+            // 进程已退出：稍等确保 stderr 已被读取线程刷完，再判断是否为 CLI 型
+            // profile（dsh 不认 --port 会打印 `unknown option` 并立即退出）。
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let is_cli = state
+                .last_stderr
+                .lock()
+                .map(|buf| buf.contains("unknown option"))
+                .unwrap_or(false);
+            if is_cli {
+                // CLI 型 profile 被本应用优雅停止：置 last_profile_is_web=false，
+                // 崩溃自愈守护据此跳过自动重启/安全模式，避免崩溃循环。
+                state.last_profile_is_web.store(false, Ordering::Release);
+                let message = format!(
+                    "profile「{profile}」不是 web 类型（CLI 型），本应用无法内嵌其界面；如确需使用请在终端直接运行 dsh。"
+                );
+                set_last_error(state, Some(message.clone()));
+                emit_log(app, &state.logs, "desk", &message);
+                return Err(message);
+            }
             let message = "dsh 启动后立即退出，请查看日志获取详细信息。".to_string();
             set_last_error(state, Some(message.clone()));
             emit_log(app, &state.logs, "desk", &message);
             return Err(message);
         }
+
+        // 注意：dsh 启动期可能在 stderr 打印 `skipping profile bundle "<name>"`
+        // （某插件与当前 dsh 不兼容被跳过）。这**不是**"无法内嵌"的判定依据——被
+        // 跳过的可能只是某个附加插件（如 wall 里的 dshmarket），profile 核心的 Web
+        // 服务仍会正常起来并打印 `dsh web:`；只有被跳过的是 profile 自身的 UI bundle
+        // （如 dsh-tui）时，它才真正不提供 Web。因此这里不做任何拦截，放行给下面基于
+        // `web_server_announced` 的宽限/兜底判定统一裁决。该 stderr 行本身已由读取器
+        // 记入运行日志，用户可在日志里看到具体被跳过了哪个插件。
+
+        // 宽限判定：启动已超过 NON_WEB_PROBE_GRACE_SECS，但 dsh 从未打印过
+        // `dsh web:` 这一行——说明这个 profile 没有以 Web 服务模式启动、本应用无法
+        // 内嵌其界面。dsh 一旦就绪，必然自己打印 `dsh web: http://127.0.0.1:<port>/`
+        // 并带上真实端口与鉴权 token，这是 dsh 直接给出的权威信号，无需再主动探测
+        // 端口。覆盖两类情况：纯终端/TUI 型 profile（tui / wall-acp），以及 Web
+        // 依赖未能正常启动的 profile（如 wall-web 在本机静默挂起、永不打印此行）。
+        // 与"插件包不兼容"信号互补：后者秒级确定，这里覆盖"兼容但确实没起 Web"的
+        // 情形。置 last_profile_is_web=false 使崩溃自愈守护跳过自动重启/安全模式，
+        // 避免把永不就绪的进程空转。
+        let non_web_by_grace = Instant::now().duration_since(start)
+            >= Duration::from_secs(NON_WEB_PROBE_GRACE_SECS)
+            && !state.web_server_announced.load(Ordering::Acquire);
+        if non_web_by_grace {
+            state.last_profile_is_web.store(false, Ordering::Release);
+            let message = format!(
+                "profile「{profile}」在 {NON_WEB_PROBE_GRACE_SECS} 秒内未以 Web 服务模式启动（dsh 未输出 `dsh web:` 行），本应用无法内嵌其界面。可能是终端 / TUI 型 profile，或其 Web 服务未能正常启动；如需使用请在终端直接运行 dsh 排查。"
+            );
+            stop_harness_inner(app, state);
+            set_last_error(state, Some(message.clone()));
+            emit_log(app, &state.logs, "desk", &message);
+            return Err(message);
+        }
+
+        // 每轮用 dsh 实际监听端口构造探活 URL：dsh 可能忽略我们传入的 --port，
+        // 改用自身默认端口（如内置 web 默认 3080），此时 stdout 读取器已把真实
+        // 端口写回 state.port，必须用实时值才能保证探活 / 内嵌端口匹配。
+        let url = format!("http://127.0.0.1:{}", state.port.load(Ordering::Relaxed));
 
         // token 由 stdout 读取器异步写入；每轮取最新值，决定走鉴权探测还是
         // 旧版 200 探测。token 在服务就绪后才打印，故出现即接近可用。
@@ -1220,6 +1341,21 @@ pub(crate) async fn start_harness_inner(
         }
 
         if Instant::now() >= deadline {
+            // 120s 仍未就绪。若 dsh 从未输出 `dsh web:` 这一行，说明它根本没以 Web
+            // 服务模式启动——本应用无法内嵌。dsh 就绪时必然自己打印 `dsh web:` 并带
+            // 上真实端口，无需主动探测端口。置 last_profile_is_web=false 使崩溃自愈
+            // 守护跳过自动重启/安全模式，避免对永不就绪的进程反复拉起（最多近 10 分钟）。
+            // Web 冷构建较慢的 profile 已享满 120s 宽限，不会被误判。
+            if !state.web_server_announced.load(Ordering::Acquire) {
+                state.last_profile_is_web.store(false, Ordering::Release);
+                let message = format!(
+                    "profile「{profile}」在 120 秒内未以 Web 服务模式启动（dsh 未输出 `dsh web:` 行），本应用无法内嵌其界面。可能是终端 / TUI 型 profile，或其 Web 服务未能正常启动；如需使用请在终端直接运行 dsh 排查。"
+                );
+                stop_harness_inner(app, state);
+                set_last_error(state, Some(message.clone()));
+                emit_log(app, &state.logs, "desk", &message);
+                return Err(message);
+            }
             let message = format!("dsh 在 120 秒内未就绪：{url}（{detail}）");
             stop_harness_inner(app, state);
             set_last_error(state, Some(message.clone()));
@@ -1240,6 +1376,14 @@ pub(crate) const MAX_AUTO_RESTARTS: u16 = 5;
 // 连续崩溃达到该阈值即自动进入安全模式（以干净的 web 基线 profile 重启），
 // 避免被自定义/实验性插件拖垮；尚未到 MAX_AUTO_RESTARTS 上限，便于继续自愈。
 pub(crate) const SAFE_MODE_CRASH_THRESHOLD: u16 = 2;
+// 宽限时间：启动后超过该时长仍未见到 dsh 打印的 `dsh web:` 行，即判定为"非 Web
+// profile"（纯终端/TUI 型，或 Web 依赖起不来的 profile，如 tui / wall-acp /
+// wall-web），快速失败而非空转。dsh 一旦以 Web 模式就绪必然打印 `dsh web:` 并带上
+// 真实端口与 token，这是 dsh 直接给出的信号，无需再探测端口。取值需在"快速失败"
+// 与"不误杀慢冷构建的 Web profile"之间权衡：Web 冷构建（dsh 更新后首次启动需构建
+// client bundles）可能超过 60s，故这里留 60s 余量；若你的环境 Web 冷构建经常更慢，
+// 可上调此值（最大不宜超过下方 readiness deadline 的 120s）。
+pub(crate) const NON_WEB_PROBE_GRACE_SECS: u64 = 60;
 
 
 /// Start the background watcher that tails the Harness's live event streams
@@ -1287,6 +1431,17 @@ pub(crate) fn spawn_crash_supervisor(app: AppHandle, state: HarnessState) {
             }
             // 用户主动停止或受控维护（更新 / 探活超时）期间的退出：不自愈。
             if state.stop_requested.load(Ordering::Acquire) {
+                continue;
+            }
+            // 非 web 型 profile（CLI 型）启动后即被本应用优雅停止，不算崩溃，
+            // 不累加计数、不自动重启、不进安全模式。
+            if !state.last_profile_is_web.load(Ordering::Acquire) {
+                emit_log(
+                    &app,
+                    &state.logs,
+                    "desk",
+                    "非 web 型 profile 已停止，跳过崩溃自愈。",
+                );
                 continue;
             }
             // 非预期退出 → 自愈：先累加崩溃计数，再退避重启。
@@ -1670,6 +1825,124 @@ pub(crate) fn open_directory(path: &Path) -> Result<(), String> {
 #[tauri::command]
 pub(crate) fn set_safe_mode(state: State<'_, HarnessState>, enabled: bool) {
     state.safe_mode.store(enabled, Ordering::Release);
+}
+
+
+/// 枚举本机可用的 dsh profile：扫描 `$DSH_HOME/profiles/` 下的子目录（排除共享的
+/// `node_modules`），并保证内置的 `web` 基线始终在列。profile 名即 `dsh --profile <name>`
+/// 的参数，前端据此提供切换下拉框。
+pub(crate) fn list_profiles_inner() -> Vec<String> {
+    // dsh 的 home 是 ~/.dsh（Windows 上为 %USERPROFILE%\.dsh），DSH_HOME 优先。
+    let dsh_home = if let Some(home) = env::var_os("DSH_HOME") {
+        PathBuf::from(home)
+    } else if let Some(home) = home_directory() {
+        home.join(".dsh")
+    } else {
+        PathBuf::from(".dsh")
+    };
+    let profiles_dir = dsh_home.join("profiles");
+    let mut profiles: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&profiles_dir) {
+        for entry in entries.flatten() {
+            if let Ok(file_type) = entry.file_type() {
+                if file_type.is_dir() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name != "node_modules" {
+                        profiles.push(name);
+                    }
+                }
+            }
+        }
+    }
+    if !profiles.iter().any(|p| p == "web") {
+        profiles.push("web".to_string());
+    }
+    profiles.sort();
+    // 把内置 web 基线排到最前，作为默认/基线入口。
+    if let Some(pos) = profiles.iter().position(|p| p == "web") {
+        if pos != 0 {
+            profiles.remove(pos);
+            profiles.insert(0, "web".to_string());
+        }
+    }
+    profiles
+}
+
+#[tauri::command]
+pub(crate) fn list_profiles(app: AppHandle, state: State<'_, HarnessState>) -> Vec<String> {
+    // dsh 的 home 是 ~/.dsh（Windows 上为 %USERPROFILE%\.dsh），DSH_HOME 优先。
+    let dsh_home = if let Some(home) = env::var_os("DSH_HOME") {
+        PathBuf::from(home)
+    } else if let Some(home) = home_directory() {
+        home.join(".dsh")
+    } else {
+        PathBuf::from(".dsh")
+    };
+    let profiles_dir = dsh_home.join("profiles");
+
+    let mut profiles: Vec<String> = Vec::new();
+    let mut found_dirs: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&profiles_dir) {
+        for entry in entries.flatten() {
+            if let Ok(file_type) = entry.file_type() {
+                if file_type.is_dir() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name != "node_modules" {
+                        found_dirs.push(name.clone());
+                        profiles.push(name);
+                    }
+                }
+            }
+        }
+    }
+
+    // 诊断日志：帮助排查「为何只显示 web」——通常是 HOME/DSH_HOME 被沙箱/启动器重定向。
+    emit_log(
+        &app,
+        &state.logs,
+        "desk",
+        format!(
+            "list_profiles: DSH_HOME={:?}, HOME={:?}, USERPROFILE={:?}, dsh_home={:?}, profile_dir={:?}, found {} dir(s): {:?}",
+            env::var_os("DSH_HOME"),
+            env::var_os("HOME"),
+            env::var_os("USERPROFILE"),
+            dsh_home,
+            profiles_dir,
+            found_dirs.len(),
+            found_dirs
+        ),
+    );
+
+    if !profiles.iter().any(|p| p == "web") {
+        profiles.push("web".to_string());
+    }
+    profiles.sort();
+    if let Some(pos) = profiles.iter().position(|p| p == "web") {
+        if pos != 0 {
+            profiles.remove(pos);
+            profiles.insert(0, "web".to_string());
+        }
+    }
+    profiles
+}
+
+/// 设置当前要启动的 dsh profile（持久化在前端；后端仅存内存态，重启应用由前端重新下发）。
+/// 仅接受 `list_profiles` 已知存在的 profile，拒绝启动不存在的 profile。
+#[tauri::command]
+pub(crate) fn set_active_profile(state: State<'_, HarnessState>, name: String) -> Result<(), String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("profile 名称不能为空。".to_string());
+    }
+    if !list_profiles_inner().iter().any(|p| p == &name) {
+        return Err(format!("profile「{name}」不存在。"));
+    }
+    let mut guard = state
+        .active_profile
+        .lock()
+        .map_err(|_| "无法锁定 profile 状态。".to_string())?;
+    *guard = name;
+    Ok(())
 }
 
 

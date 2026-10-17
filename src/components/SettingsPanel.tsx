@@ -4,6 +4,7 @@ const TABS = [
   { id: "general", labelKey: "tabs.general", glyph: "M10 2.7v2M10 15.3v2M17.3 10h-2M4.7 10h-2M15.15 4.85l-1.4 1.4M6.25 13.75l-1.4 1.4M15.15 15.15l-1.4-1.4M6.25 6.25l-1.4-1.4" },
   { id: "updates", labelKey: "tabs.updates", glyph: "M15.9 7.2A6.4 6.4 0 0 0 4.4 5.1L3 6.5M3 3.6v2.9h2.9M4.1 12.8a6.4 6.4 0 0 0 11.5 2.1l1.4-1.4M17 16.4v-2.9h-2.9" },
   { id: "harness", labelKey: "tabs.harness", glyph: "M3.2 3.2h13.6v13.6H3.2zM8 7.4l4.7 2.6L8 12.6z" },
+  { id: "profiles", labelKey: "tabs.profiles", glyph: "M12 2l-8 4 8 4 8-4-8-4zM4 10l8 4 8-4M4 14l8 4 8-4" },
   { id: "advanced", labelKey: "tabs.advanced", glyph: "M3.2 5.2h13.6M3.2 10h13.6M3.2 14.8h13.6" },
   { id: "about", labelKey: "tabs.about", glyph: "M10 10m-7 0a7 7 0M10 9.1v4.2M10 6.5h.01" },
 ] as const;
@@ -353,6 +354,44 @@ function HarnessTab() {
   );
 }
 
+function ProfilesTab() {
+  const { state, t, setActiveProfile, restartHarness } = useHarness();
+  const running = state.status?.running === true;
+
+  function onChange(event: React.ChangeEvent<HTMLSelectElement>): void {
+    const name = event.target.value;
+    setActiveProfile(name);
+    if (running && window.confirm(t("profiles.restartBody"))) {
+      void restartHarness();
+    }
+  }
+
+  return (
+    <section className="settings-page" data-settings-page="profiles" role="tabpanel">
+      <div className="settings-list">
+        <div className="settings-section-heading">{t("profiles.title")}</div>
+        <div className="settings-group">
+          <label className="setting-row stacked">
+            <span>
+              <strong>{t("profiles.select")}</strong>
+              <small>{t("profiles.selectDesc")}</small>
+            </span>
+            <select id="profile-select" value={state.activeProfile} onChange={onChange}>
+              {state.profiles.map((profile) => (
+                <option key={profile} value={profile}>
+                  {profile}
+                  {profile === "web" ? ` (${t("profiles.webBaseline")})` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="setting-note">{t("profiles.note")}</p>
+      </div>
+    </section>
+  );
+}
+
 function AdvancedTab() {
   const { state, t, installRuntime, refreshRuntime, openRuntimeDirectory, openLogsDirectory, setMemorySaver, setMemorySaverUnfocus, setMemorySaverRecycle, setNotifyEnabled, setNotifyTask, setNotifyInteraction } =
     useHarness();
@@ -496,6 +535,7 @@ export function SettingsPanel() {
           {tab === "general" && <GeneralTab />}
           {tab === "updates" && <UpdatesTab />}
           {tab === "harness" && <HarnessTab />}
+          {tab === "profiles" && <ProfilesTab />}
           {tab === "advanced" && <AdvancedTab />}
           {tab === "about" && <AboutTab />}
         </div>

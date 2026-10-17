@@ -98,6 +98,10 @@ export function StartupView() {
               <span>{t("startup.port")}</span>
               <strong>{state.status?.port ? String(state.status.port) : "—"}</strong>
             </div>
+            <div className="status-row">
+              <span>{t("startup.profile")}</span>
+              <strong>{state.activeProfile || "web"}</strong>
+            </div>
           </div>
           <div className="startup-actions">
             <button

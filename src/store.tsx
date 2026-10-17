@@ -99,6 +99,8 @@ interface StoreState {
   recipesOpen: boolean;
   safeMode: boolean;
   recipeProgress: Record<string, PluginInstallStatus[]>;
+  profiles: string[];
+  activeProfile: string;
   toast: ToastView | null;
 }
 
@@ -156,6 +158,8 @@ function createInitialState(): StoreState {
     recipesOpen: false,
     safeMode: boolPref("safeMode", false),
     recipeProgress: {},
+    profiles: ["web"],
+    activeProfile: localStorage.getItem("activeProfile") || "web",
     toast: null,
   };
 }
@@ -202,6 +206,10 @@ interface StoreContextValue {
   setAutoInstallDsh: (enabled: boolean) => void;
   setAutoCheckInterval: (value: string) => void;
   setSafeMode: (enabled: boolean) => void;
+  profiles: string[];
+  activeProfile: string;
+  setActiveProfile: (name: string) => void;
+  refreshProfiles: () => Promise<void>;
   applyZoom: (zoom: number, opts?: { persist?: boolean; announce?: boolean }) => Promise<number>;
   showUpdatesPanel: () => void;
   unloadHarnessFrame: () => void;
@@ -901,6 +909,35 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     void call("set_safe_mode", { enabled }).catch((error) => setToast(errorMessage(error), true));
   }
 
+  function setActiveProfile(name: string): void {
+    patch({ activeProfile: name });
+    localStorage.setItem("activeProfile", name);
+    void call("set_active_profile", { name }).catch((error) => setToast(errorMessage(error), true));
+  }
+
+  async function refreshProfiles(): Promise<void> {
+    try {
+      const list = (await call("list_profiles")) as string[];
+      console.log("[refreshProfiles] list_profiles returned:", list);
+      if (Array.isArray(list) && list.length > 0) {
+        patch({ profiles: list });
+      }
+      if (Array.isArray(list) && list.length <= 1) {
+        setToast(
+          t("profiles.emptyHint") ||
+            "只发现内置 web profile，请查看运行日志中的 list_profiles 诊断行并检查 DSH_HOME / HOME 路径。",
+          true,
+        );
+      }
+    } catch (error) {
+      console.error("[refreshProfiles] list_profiles failed:", error);
+      setToast(
+        `${t("profiles.refreshFailed") || "刷新 profile 列表失败"}: ${errorMessage(error)}`,
+        true,
+      );
+    }
+  }
+
   function setNotifyEnabled(enabled: boolean): void {
     patch({ notifyEnabled: enabled });
     localStorage.setItem("notifyEnabled", String(enabled));
@@ -1139,6 +1176,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       await loadUpdateSource();
       await syncNotificationPrefs();
       await call("set_language", { language: stateRef.current.lang }).catch(() => {});
+      await refreshProfiles();
 
       const s = stateRef.current;
       if (s.status?.running) {
@@ -1207,6 +1245,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     setMemorySaverUnfocus,
     setMemorySaverRecycle,
     setSafeMode,
+    profiles: state.profiles,
+    activeProfile: state.activeProfile,
+    setActiveProfile,
+    refreshProfiles,
     setNotifyEnabled,
     setNotifyTask,
     setNotifyInteraction,

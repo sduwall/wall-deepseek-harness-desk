@@ -13,10 +13,9 @@ use crate::platform::*;
 use crate::tray::*;
 
 pub(crate) fn home_directory() -> Option<PathBuf> {
-    if let Some(home) = env::var_os("HOME") {
-        return Some(PathBuf::from(home));
-    }
-
+    // Windows 上优先使用原生用户目录（USERPROFILE / HOMEDRIVE+HOMEPATH），
+    // 避免 MSYS/Git Bash / 某些启动器注入的 HOME 指向沙箱或临时目录，
+    // 导致 dsh 的 profile 路径与系统 PATH 里的 dsh 不一致。
     #[cfg(windows)]
     {
         if let Some(home) = env::var_os("USERPROFILE") {
@@ -25,6 +24,10 @@ pub(crate) fn home_directory() -> Option<PathBuf> {
         if let (Some(drive), Some(path)) = (env::var_os("HOMEDRIVE"), env::var_os("HOMEPATH")) {
             return Some(PathBuf::from(drive).join(path));
         }
+    }
+
+    if let Some(home) = env::var_os("HOME") {
+        return Some(PathBuf::from(home));
     }
 
     None
