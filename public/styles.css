@@ -1141,3 +1141,98 @@ button:disabled {
 .plugin-status.fail .plugin-status-state {
   color: var(--danger);
 }
+
+/* Onboarding welcome overlay (A4) */
+.onboarding-overlay {
+  position: fixed;
+  z-index: 30;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px;
+  background: color-mix(in srgb, var(--window) 72%, transparent);
+  backdrop-filter: blur(6px);
+  -webkit-app-region: no-drag;
+}
+
+.onboarding-card {
+  width: min(560px, 100%);
+  padding: 34px 36px 28px;
+  border: 1px solid var(--separator);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  text-align: center;
+  -webkit-app-region: no-drag;
+}
+
+.onboarding-card h1 {
+  margin: 0 0 10px;
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.onboarding-intro {
+  max-width: 440px;
+  margin: 0 auto 22px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.onboarding-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 26px;
+  text-align: left;
+}
+
+.onboarding-feature {
+  padding: 14px 14px 16px;
+  border: 1px solid var(--separator-light);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--control) 40%, transparent);
+}
+
+.onboarding-feature h3 {
+  margin: 0 0 6px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.onboarding-feature p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.onboarding-actions {
+  display: flex;
+  justify-content: center;
+}
+
+.onboarding-actions .primary-button {
+  min-height: 34px;
+  padding: 0 24px;
+  font-size: 13px;
+}
+
+@media (max-width: 560px) {
+  .onboarding-cards {
+    grid-template-columns: 1fr;
+  }
+}
+
+:root[data-theme="dark"] .onboarding-overlay {
+  background: color-mix(in srgb, var(--window) 72%, transparent);
+}
+
+:root[data-theme="dark"] .onboarding-feature {
+  background: color-mix(in srgb, var(--control) 50%, transparent);
+}

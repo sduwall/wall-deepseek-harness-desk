@@ -36,6 +36,7 @@ import type {
 const ZOOM_STORAGE_KEY = "uiZoom";
 const DOCK_ICON_VARIANT_STORAGE_KEY = "dockIconVariant";
 const THEME_STORAGE_KEY = "windowTheme";
+const ONBOARDING_STORAGE_KEY = "onboardingSeen";
 
 const UPDATE_INTERVALS: Record<string, number> = {
   hourly: 60 * 60 * 1000,
@@ -98,6 +99,7 @@ interface StoreState {
   settingsOpen: boolean;
   recipesOpen: boolean;
   safeMode: boolean;
+  onboardingOpen: boolean;
   recipeProgress: Record<string, PluginInstallStatus[]>;
   profiles: string[];
   activeProfile: string;
@@ -157,6 +159,7 @@ function createInitialState(): StoreState {
     settingsOpen: false,
     recipesOpen: false,
     safeMode: boolPref("safeMode", false),
+    onboardingOpen: localStorage.getItem(ONBOARDING_STORAGE_KEY) !== "true",
     recipeProgress: {},
     profiles: ["web"],
     activeProfile: localStorage.getItem("activeProfile") || "web",
@@ -195,6 +198,8 @@ interface StoreContextValue {
   importRecipe: (name: string, bundles: string[]) => Promise<RecipeImportResult>;
   closePanels: () => void;
   clearLogs: () => Promise<void>;
+  closeOnboarding: () => void;
+  replayOnboarding: () => void;
   setMemorySaver: (enabled: boolean) => void;
   setMemorySaverUnfocus: (enabled: boolean) => void;
   setMemorySaverRecycle: (enabled: boolean) => void;
@@ -348,6 +353,16 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
 
   function closePanels(): void {
     patch({ logsOpen: false, settingsOpen: false, recipesOpen: false });
+  }
+
+  function closeOnboarding(): void {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, "true");
+    patch({ onboardingOpen: false });
+  }
+
+  function replayOnboarding(): void {
+    closePanels();
+    patch({ onboardingOpen: true });
   }
 
   function openLogs(): void {
@@ -1241,6 +1256,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     importRecipe,
     closePanels,
     clearLogs,
+    closeOnboarding,
+    replayOnboarding,
     setMemorySaver,
     setMemorySaverUnfocus,
     setMemorySaverRecycle,

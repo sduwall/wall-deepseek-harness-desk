@@ -29,7 +29,7 @@ function TabButton({ id, labelKey, glyph }: (typeof TABS)[number]) {
 }
 
 function GeneralTab() {
-  const { state, t, toggleLaunchAtLogin, toggleRestoreLastWindow, toggleDockIcon, toggleDockIconVariant, setLanguage } =
+  const { state, t, toggleLaunchAtLogin, toggleRestoreLastWindow, toggleDockIcon, toggleDockIconVariant, setLanguage, replayOnboarding } =
     useHarness();
   return (
     <section className="settings-page" data-settings-page="general" role="tabpanel">
@@ -96,6 +96,15 @@ function GeneralTab() {
               <option value="zh">{t("lang.zh")}</option>
               <option value="en">{t("lang.en")}</option>
             </select>
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("settings.rewatchOnboarding")}</strong>
+              <small>{t("settings.rewatchOnboardingDesc")}</small>
+            </span>
+            <button className="toolbar-button" id="rewatch-onboarding-button" onClick={() => void replayOnboarding()}>
+              {t("settings.rewatchOnboarding")}
+            </button>
           </label>
         </div>
         <p className="setting-note">{t("general.note")}</p>
