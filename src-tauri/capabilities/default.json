@@ -43,6 +43,10 @@
     "allow-import-recipe",
     "allow-set-safe-mode",
     "allow-list-profiles",
-    "allow-set-active-profile"
+    "allow-set-active-profile",
+    "allow-export-config",
+    "allow-list-backups",
+    "allow-import-config",
+    "allow-backup-dir-path"
   ]
 }

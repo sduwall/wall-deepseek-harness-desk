@@ -239,6 +239,10 @@ pub fn run() {
             dsh::set_safe_mode,
             dsh::list_profiles,
             dsh::set_active_profile,
+            dsh::export_config,
+            dsh::list_backups,
+            dsh::import_config,
+            dsh::backup_dir_path,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

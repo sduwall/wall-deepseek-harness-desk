@@ -1,3 +1,4 @@
+import { useState, useEffect } from "react";
 import { useHarness } from "../store";
 
 const TABS = [
@@ -29,8 +30,55 @@ function TabButton({ id, labelKey, glyph }: (typeof TABS)[number]) {
 }
 
 function GeneralTab() {
-  const { state, t, toggleLaunchAtLogin, toggleRestoreLastWindow, toggleDockIcon, toggleDockIconVariant, setLanguage, replayOnboarding } =
+  const { state, t, toggleLaunchAtLogin, toggleRestoreLastWindow, toggleDockIcon, toggleDockIconVariant, setLanguage, replayOnboarding, exportConfig, listBackups, importConfig, backupDirPath } =
     useHarness();
+  const [backupFiles, setBackupFiles] = useState<string[]>([]);
+  const [selectedFile, setSelectedFile] = useState<string>("");
+  const [backupDir, setBackupDir] = useState<string>("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        setBackupFiles(await listBackups());
+      } catch {
+        /* 备份目录可能为空或尚未创建，忽略 */
+      }
+    })();
+  }, [listBackups]);
+
+  // 备份目录的绝对路径在会话内不变，只在挂载时取一次，避免随 provider 重渲染反复调用。
+  useEffect(() => {
+    void (async () => {
+      try {
+        setBackupDir(await backupDirPath());
+      } catch {
+        /* 取不到绝对路径时不展示该行，忽略 */
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function handleExport(): Promise<void> {
+    setBusy(true);
+    try {
+      await exportConfig();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleImport(): Promise<void> {
+    if (!selectedFile) return;
+    setBusy(true);
+    try {
+      await importConfig(selectedFile);
+      setBackupFiles(await listBackups());
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section className="settings-page" data-settings-page="general" role="tabpanel">
       <div className="settings-list">
@@ -108,6 +156,43 @@ function GeneralTab() {
           </label>
         </div>
         <p className="setting-note">{t("general.note")}</p>
+
+        <div className="settings-section-heading">{t("crossdevice.title")}</div>
+        <p className="setting-note">{t("crossdevice.desc")}</p>
+        <div className="settings-group">
+          <div className="setting-row">
+            <span>
+              <strong>{t("crossdevice.export")}</strong>
+              <small>{t("crossdevice.exportDesc")}</small>
+              {backupDir ? (
+                <small className="backup-path">{t("crossdevice.backupLocation", { path: backupDir })}</small>
+              ) : null}
+            </span>
+            <button className="toolbar-button" id="export-config-button" disabled={busy} onClick={() => void handleExport()}>
+              {t("crossdevice.export")}
+            </button>
+          </div>
+          <div className="setting-row">
+            <span>
+              <strong>{t("crossdevice.import")}</strong>
+              <small>{t("crossdevice.importDesc")}</small>
+            </span>
+            <span className="setting-row-inline">
+              <select id="backup-file-select" value={selectedFile} onChange={(e) => setSelectedFile(e.target.value)}>
+                <option value="">{t("crossdevice.selectFile")}</option>
+                {backupFiles.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+              <button className="toolbar-button" id="import-config-button" disabled={busy || !selectedFile} onClick={() => void handleImport()}>
+                {t("crossdevice.import")}
+              </button>
+            </span>
+          </div>
+          {backupFiles.length === 0 ? <p className="setting-note">{t("crossdevice.noBackup")}</p> : null}
+        </div>
       </div>
     </section>
   );

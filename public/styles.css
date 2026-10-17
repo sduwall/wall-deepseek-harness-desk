@@ -585,6 +585,16 @@ button:disabled {
   -webkit-app-region: no-drag;
 }
 
+.setting-row-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.setting-row-inline select {
+  max-width: 320px;
+}
+
 .setting-row + .setting-row {
   border-top: 1px solid var(--separator-light);
 }
@@ -617,6 +627,24 @@ button:disabled {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
+}
+
+/* 备份目录绝对路径：等宽字体 + 可换行，方便用户看清并复制位置。
+   选择器用 .setting-row small.backup-path 以压过 .setting-row small 的 --muted 颜色。 */
+.setting-row small.backup-path {
+  display: block;
+  margin-top: 4px;
+  padding: 4px 8px;
+  max-width: 560px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--control);
+  border: 1px solid var(--separator);
+  border-radius: 6px;
 }
 
 .setting-info-grid {

@@ -1945,6 +1945,158 @@ pub(crate) fn set_active_profile(state: State<'_, HarnessState>, name: String) -
     Ok(())
 }
 
+/// dsh 数据根目录：DSH_HOME 优先，否则 ~/.dsh。
+fn dsh_home_dir() -> PathBuf {
+    if let Some(home) = env::var_os("DSH_HOME") {
+        PathBuf::from(home)
+    } else if let Some(home) = home_directory() {
+        home.join(".dsh")
+    } else {
+        PathBuf::from(".dsh")
+    }
+}
+
+/// A6 跨设备继续：本机配置备份目录（~/<User>/WallHarnessDesk/backups）。
+fn backup_dir() -> Result<PathBuf, String> {
+    let home = home_directory().ok_or("无法确定用户目录。")?;
+    Ok(home.join("WallHarnessDesk").join("backups"))
+}
+
+/// A6 跨设备继续：把各 dsh profile 的配置文件（package.json / cordis.patch.yml）
+/// 与应用偏好打包成 JSON，写入本机备份目录，返回写入的文件完整路径。
+///
+/// 注意：只导出「配置」层面（bundles / patch），不导 `node_modules`、`.dsh`
+/// 运行时数据与 `pnpm-lock.yaml`；导入后需在新机器重新安装 profile 依赖以启用。
+#[tauri::command]
+pub(crate) fn export_config(prefs_json: String) -> Result<String, String> {
+    // 应用偏好（前端传来的 localStorage 快照）；解析失败则用空对象，不影响 profile 导出。
+    let app_prefs: serde_json::Value =
+        serde_json::from_str(&prefs_json).unwrap_or(serde_json::Value::Object(Default::default()));
+
+    let profiles_dir = dsh_home_dir().join("profiles");
+    let mut profiles = serde_json::Map::new();
+    for name in list_profiles_inner() {
+        let profile_dir = profiles_dir.join(&name);
+        let mut files = serde_json::Map::new();
+        for rel in ["package.json", "cordis.patch.yml"] {
+            if let Ok(content) = std::fs::read_to_string(profile_dir.join(rel)) {
+                files.insert((*rel).to_string(), serde_json::Value::String(content));
+            }
+        }
+        if !files.is_empty() {
+            let mut entry = serde_json::Map::new();
+            entry.insert("files".to_string(), serde_json::Value::Object(files));
+            profiles.insert(name, serde_json::Value::Object(entry));
+        }
+    }
+
+    let now = chrono::Local::now();
+    let payload = serde_json::json!({
+        "schema_version": 1,
+        "app": "wall-harness-desk",
+        "exported_at": now.to_rfc3339(),
+        "app_prefs": app_prefs,
+        "profiles": serde_json::Value::Object(profiles),
+    });
+
+    let backup_dir = backup_dir()?;
+    std::fs::create_dir_all(&backup_dir).map_err(|e| format!("无法创建备份目录：{e}"))?;
+    let file_name = format!(
+        "wall-harness-desk-config-{}.json",
+        now.format("%Y%m%d-%H%M%S")
+    );
+    let file_path = backup_dir.join(&file_name);
+    let json = serde_json::to_string_pretty(&payload).map_err(|e| format!("序列化配置失败：{e}"))?;
+    std::fs::write(&file_path, json).map_err(|e| format!("写入备份文件失败：{e}"))?;
+    Ok(file_path.to_string_lossy().into_owned())
+}
+
+/// A6 跨设备继续：返回备份目录的绝对路径，供前端在 UI 中明确展示，
+/// 避免用户只看到相对的 `WallHarnessDesk/backups` 而找不到文件。
+#[tauri::command]
+pub(crate) fn backup_dir_path() -> Result<String, String> {
+    Ok(backup_dir()?.to_string_lossy().into_owned())
+}
+
+/// A6 跨设备继续：列出备份目录中的配置备份文件（纯文件名），供前端选择导入。
+#[tauri::command]
+pub(crate) fn list_backups() -> Result<Vec<String>, String> {
+    let backup_dir = backup_dir()?;
+    let mut names: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&backup_dir) {
+        for entry in entries.flatten() {
+            if let Ok(ft) = entry.file_type() {
+                if ft.is_file() {
+                    let n = entry.file_name().to_string_lossy().into_owned();
+                    if n.ends_with(".json") {
+                        names.push(n);
+                    }
+                }
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// A6 跨设备继续：从备份文件恢复 profile 配置与应用偏好。
+/// 仅接受纯文件名（防路径穿越）；profile 名称与配置文件名同样会被校验。
+#[tauri::command]
+pub(crate) fn import_config(file_name: String) -> Result<String, String> {
+    if file_name.contains("..") || file_name.contains('/') || file_name.contains('\\') {
+        return Err("非法的备份文件名。".to_string());
+    }
+    let path = backup_dir()?.join(&file_name);
+    let content = std::fs::read_to_string(&path).map_err(|e| format!("读取备份文件失败：{e}"))?;
+    let payload: serde_json::Value =
+        serde_json::from_str(&content).map_err(|e| format!("解析备份文件失败：{e}"))?;
+    if payload.get("app").and_then(|v| v.as_str()) != Some("wall-harness-desk") {
+        return Err("该文件不是 Wall Harness Desk 的配置备份。".to_string());
+    }
+    if payload.get("schema_version").and_then(|v| v.as_u64()) != Some(1) {
+        return Err("不支持的备份格式版本。".to_string());
+    }
+
+    let profiles_dir = dsh_home_dir().join("profiles");
+    if let Some(profiles) = payload.get("profiles").and_then(|v| v.as_object()) {
+        for (name, entry) in profiles {
+            if name.contains("..") || name.contains('/') || name.contains('\\') {
+                return Err(format!("非法的 profile 名称：{name}"));
+            }
+            let profile_dir = profiles_dir.join(name);
+            std::fs::create_dir_all(&profile_dir)
+                .map_err(|e| format!("创建 profile 目录失败：{e}"))?;
+            if let Some(files) = entry.get("files").and_then(|v| v.as_object()) {
+                for (rel, content) in files {
+                    if rel.contains("..") || rel.contains('/') || rel.contains('\\') {
+                        return Err(format!("非法的配置文件名：{rel}"));
+                    }
+                    if let Some(s) = content.as_str() {
+                        std::fs::write(profile_dir.join(rel), s)
+                            .map_err(|e| format!("写入 {rel} 失败：{e}"))?;
+                    }
+                }
+            }
+        }
+    }
+
+    // 返回 { prefs, profile_count }，由前端写回 localStorage 并使关键项（语言/当前 profile/安全模式）生效。
+    let app_prefs = payload
+        .get("app_prefs")
+        .cloned()
+        .unwrap_or(serde_json::Value::Object(Default::default()));
+    let profile_count = payload
+        .get("profiles")
+        .and_then(|v| v.as_object())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    serde_json::to_string(&serde_json::json!({
+        "prefs": app_prefs,
+        "profile_count": profile_count,
+    }))
+    .map_err(|e| format!("序列化偏好失败：{e}"))
+}
+
 
 #[tauri::command]
 pub(crate) async fn start_harness(

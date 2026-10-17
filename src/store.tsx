@@ -38,6 +38,30 @@ const DOCK_ICON_VARIANT_STORAGE_KEY = "dockIconVariant";
 const THEME_STORAGE_KEY = "windowTheme";
 const ONBOARDING_STORAGE_KEY = "onboardingSeen";
 
+// A6 跨设备继续：导出/导入时迁移的应用偏好键（均为 localStorage 键名）。
+const EXPORT_PREFS_KEYS = [
+  "activeProfile",
+  THEME_STORAGE_KEY,
+  LANG_PREF_STORAGE_KEY,
+  "safeMode",
+  "launchAtLogin",
+  "restoreLastWindow",
+  "showDockIcon",
+  DOCK_ICON_VARIANT_STORAGE_KEY,
+  "autoCheckForUpdates",
+  "autoCheckHarnessUpdates",
+  "autoInstallHarnessUpdates",
+  "autoCheckInterval",
+  "notifyEnabled",
+  "notifyTask",
+  "notifyInteraction",
+  "memorySaver",
+  "memorySaverUnfocus",
+  "memorySaverRecycle",
+  "settingsTab",
+  ZOOM_STORAGE_KEY,
+];
+
 const UPDATE_INTERVALS: Record<string, number> = {
   hourly: 60 * 60 * 1000,
   daily: 24 * 60 * 60 * 1000,
@@ -220,6 +244,10 @@ interface StoreContextValue {
   unloadHarnessFrame: () => void;
   restoreHarnessFrame: () => void;
   bindFrameZoomShortcuts: (frameWindow: Window | null) => void;
+  exportConfig: () => Promise<void>;
+  listBackups: () => Promise<string[]>;
+  importConfig: (fileName: string) => Promise<number>;
+  backupDirPath: () => Promise<string>;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -930,6 +958,62 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     void call("set_active_profile", { name }).catch((error) => setToast(errorMessage(error), true));
   }
 
+  // A6 跨设备继续：把当前应用偏好收集并交给 Rust 导出到备份目录，结果以 toast 反馈。
+  async function exportConfig(): Promise<void> {
+    const prefs: Record<string, string | null> = {};
+    for (const k of EXPORT_PREFS_KEYS) {
+      prefs[k] = localStorage.getItem(k);
+    }
+    try {
+      const path = (await call("export_config", { prefsJson: JSON.stringify(prefs) })) as string;
+      setToast(t("crossdevice.exportSuccess", { path }), false);
+    } catch (error) {
+      setToast(t("crossdevice.exportFail", { msg: errorMessage(error) }), true);
+    }
+  }
+
+  // A6 跨设备继续：列出本机备份目录中的配置文件名。
+  async function listBackups(): Promise<string[]> {
+    return (await call("list_backups")) as string[];
+  }
+
+  // A6 跨设备继续：返回备份目录的绝对路径，供 UI 明确展示文件位置。
+  async function backupDirPath(): Promise<string> {
+    return (await call("backup_dir_path")) as string;
+  }
+
+  // A6 跨设备继续：从指定备份文件恢复 profile 配置与应用偏好，并让关键项立即生效；返回导入的 profile 数量。
+  async function importConfig(fileName: string): Promise<number> {
+    try {
+      const raw = (await call("import_config", { fileName })) as string;
+      const parsed = JSON.parse(raw) as { prefs: Record<string, string | null>; profile_count: number };
+      const prefs = parsed.prefs;
+      for (const [k, v] of Object.entries(prefs)) {
+        if (v === null || v === undefined) localStorage.removeItem(k);
+        else localStorage.setItem(k, v);
+      }
+      // 主题立即生效（index.html 在启动时读取 windowTheme，这里同步当前渲染）。
+      const theme = prefs[THEME_STORAGE_KEY];
+      if (theme === "dark" || theme === "light") {
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+      }
+      if (prefs[LANG_PREF_STORAGE_KEY]) {
+        await setLanguage(prefs[LANG_PREF_STORAGE_KEY] as string).catch(() => {});
+      }
+      if (prefs["activeProfile"]) setActiveProfile(prefs["activeProfile"] as string);
+      if (prefs["safeMode"] !== undefined) setSafeMode(prefs["safeMode"] === "true");
+      setToast(
+        t("crossdevice.importSuccess", { count: String(parsed.profile_count ?? 0) }),
+        false,
+      );
+      return parsed.profile_count ?? 0;
+    } catch (error) {
+      setToast(t("crossdevice.importFail", { msg: errorMessage(error) }), true);
+      return 0;
+    }
+  }
+
   async function refreshProfiles(): Promise<void> {
     try {
       const list = (await call("list_profiles")) as string[];
@@ -1278,6 +1362,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     unloadHarnessFrame,
     restoreHarnessFrame,
     bindFrameZoomShortcuts,
+    exportConfig,
+    listBackups,
+    importConfig,
+    backupDirPath,
   };
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

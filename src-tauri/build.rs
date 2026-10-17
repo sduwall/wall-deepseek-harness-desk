@@ -50,6 +50,10 @@ fn main() {
             "set_safe_mode",
             "list_profiles",
             "set_active_profile",
+            "export_config",
+            "list_backups",
+            "import_config",
+            "backup_dir_path",
         ]),
     ))
     .expect("failed to run tauri-build");
