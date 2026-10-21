@@ -1264,3 +1264,82 @@ button:disabled {
 :root[data-theme="dark"] .onboarding-feature {
   background: color-mix(in srgb, var(--control) 50%, transparent);
 }
+
+/* A7 插件管理面板 */
+.danger-button {
+  min-height: 28px;
+  padding: 0 11px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #fff;
+  background: var(--danger);
+  border: 1px solid var(--danger);
+}
+.danger-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 82%, #000);
+}
+.plugins-intro {
+  padding: 0 18px;
+}
+.plugins-toolbar {
+  display: flex;
+  gap: 8px;
+  padding: 10px 18px 4px;
+}
+.plugins-list {
+  padding: 4px 12px 16px;
+}
+.plugin-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.plugin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.plugin-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.plugin-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.plugin-version {
+  font-size: 12px;
+  color: var(--muted);
+}
+.plugin-badge {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.plugin-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.plugin-confirm-text {
+  font-size: 12px;
+  color: var(--muted);
+}

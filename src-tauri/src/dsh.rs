@@ -2097,6 +2097,134 @@ pub(crate) fn import_config(file_name: String) -> Result<String, String> {
     .map_err(|e| format!("序列化偏好失败：{e}"))
 }
 
+/// A7 插件管理：列出某个 profile 已安装的插件（来源是其 `package.json` 的 `dependencies`）。
+///
+/// dsh 的插件本质就是 profile 的依赖包，`dsh plugin --profile <name> add` 会把包装进
+/// 这里的 `dependencies`。直接读它即可，无需启动 dsh。
+#[tauri::command]
+pub(crate) fn list_profile_plugins(name: String) -> Result<serde_json::Value, String> {
+    let home = home_directory().unwrap_or_else(|| PathBuf::from("."));
+    let dsh_home = env::var_os("DSH_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".dsh"));
+    let profile_dir = dsh_home.join("profiles").join(&name);
+    let pkg_path = profile_dir.join("package.json");
+    let content = std::fs::read_to_string(&pkg_path)
+        .map_err(|e| format!("无法读取 profile「{name}」的 package.json：{e}"))?;
+    let pkg: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|e| format!("解析 profile「{name}」的 package.json 失败：{e}"))?;
+    let deps = pkg
+        .get("dependencies")
+        .and_then(|d| d.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    for (pkg_name, version) in deps {
+        let version = version.as_str().unwrap_or("").to_string();
+        // @deepseek-ai/dsh-base 是 profile 的核心运行时，卸载会破坏整个 profile，禁止删除。
+        let protected = pkg_name == "@deepseek-ai/dsh-base";
+        items.push(serde_json::json!({
+            "name": pkg_name,
+            "version": version,
+            "protected": protected,
+        }));
+    }
+    items.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(serde_json::json!({ "profile": name, "plugins": items }))
+}
+
+/// A7 插件管理：从某个 profile 卸载一个插件。
+///
+/// 机制与 `import_recipe` 对称——`import_recipe` 用 `dsh plugin --profile <name> add <pkg>`
+/// 安装，这里用 `… remove <pkg>` 卸载（dsh 的 plugin 子命令会透传给 profile 内的 pnpm）。
+/// 同样要透传 `DSH_HOME` 与 `PATH`（让 dsh 找到其内置 Node 与受控 pnpm），并用 spawn +
+/// 独立线程读管道避免 `output()` 因缓冲区满而挂死。
+#[tauri::command]
+pub(crate) async fn uninstall_plugin(
+    app: AppHandle,
+    name: String,
+    plugin: String,
+) -> Result<(), String> {
+    if plugin == "@deepseek-ai/dsh-base" {
+        return Err("不能卸载核心运行时 @deepseek-ai/dsh-base，否则会破坏该 profile。".to_string());
+    }
+    let Some(command) = dsh_command(&app) else {
+        return Err("未找到可用的 dsh 命令，请先确保 dsh 已安装并在 PATH 中。".to_string());
+    };
+    let home = home_directory().unwrap_or_else(|| PathBuf::from("."));
+    let dsh_home = env::var_os("DSH_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".dsh"));
+    let profile_dir = dsh_home.join("profiles").join(&name);
+    if !profile_dir.exists() {
+        return Err(format!("Profile「{name}」不存在。"));
+    }
+
+    let node_options = env::var("NODE_OPTIONS")
+        .map(|existing| format!("{existing} --max-old-space-size=1024"))
+        .unwrap_or_else(|_| "--max-old-space-size=1024".to_string());
+    let path_env = process_path(&command.program, &app);
+
+    let mut child = Command::new(&command.program);
+    child
+        .arg("plugin")
+        .arg("--profile")
+        .arg(&name)
+        .arg("remove")
+        .arg(&plugin)
+        .current_dir(&home)
+        .env("PATH", &path_env)
+        .env("NODE_OPTIONS", &node_options)
+        .env("DSH_HOME", &dsh_home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    apply_no_window(&mut child);
+
+    match child.spawn() {
+        Ok(mut process) => {
+            let mut stdout = process.stdout.take().expect("stdout piped");
+            let mut stderr = process.stderr.take().expect("stderr piped");
+            let stdout_handle = std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = Read::read_to_end(&mut stdout, &mut buf);
+                buf
+            });
+            let stderr_handle = std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = Read::read_to_end(&mut stderr, &mut buf);
+                buf
+            });
+            match process.wait() {
+                Ok(status) => {
+                    let stdout = String::from_utf8_lossy(&stdout_handle.join().unwrap_or_default())
+                        .trim()
+                        .to_string();
+                    let stderr = String::from_utf8_lossy(&stderr_handle.join().unwrap_or_default())
+                        .trim()
+                        .to_string();
+                    if status.success() {
+                        Ok(())
+                    } else {
+                        let combined = format!("{stdout} {stderr}").trim().to_string();
+                        Err(if combined.is_empty() {
+                            "卸载失败（无输出）".to_string()
+                        } else {
+                            combined
+                        })
+                    }
+                }
+                Err(error) => {
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    Err(format!("等待 dsh 进程结束失败：{error}"))
+                }
+            }
+        }
+        Err(error) => Err(format!("启动 dsh 失败：{error}")),
+    }
+}
+
 
 #[tauri::command]
 pub(crate) async fn start_harness(

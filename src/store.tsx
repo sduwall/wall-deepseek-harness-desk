@@ -31,6 +31,7 @@ import type {
   RecipeImportResult,
   RecipeImportProgress,
   PluginInstallStatus,
+  ProfilePlugins,
 } from "./types";
 
 const ZOOM_STORAGE_KEY = "uiZoom";
@@ -122,6 +123,7 @@ interface StoreState {
   logsOpen: boolean;
   settingsOpen: boolean;
   recipesOpen: boolean;
+  pluginsOpen: boolean;
   safeMode: boolean;
   onboardingOpen: boolean;
   recipeProgress: Record<string, PluginInstallStatus[]>;
@@ -182,6 +184,7 @@ function createInitialState(): StoreState {
     logsOpen: false,
     settingsOpen: false,
     recipesOpen: false,
+    pluginsOpen: false,
     safeMode: boolPref("safeMode", false),
     onboardingOpen: localStorage.getItem(ONBOARDING_STORAGE_KEY) !== "true",
     recipeProgress: {},
@@ -248,6 +251,9 @@ interface StoreContextValue {
   listBackups: () => Promise<string[]>;
   importConfig: (fileName: string) => Promise<number>;
   backupDirPath: () => Promise<string>;
+  openPlugins: () => void;
+  listProfilePlugins: (name: string) => Promise<ProfilePlugins>;
+  uninstallPlugin: (name: string, plugin: string) => Promise<void>;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -380,7 +386,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   function closePanels(): void {
-    patch({ logsOpen: false, settingsOpen: false, recipesOpen: false });
+    patch({ logsOpen: false, settingsOpen: false, recipesOpen: false, pluginsOpen: false });
   }
 
   function closeOnboarding(): void {
@@ -982,6 +988,26 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     return (await call("backup_dir_path")) as string;
   }
 
+  // A7 插件管理：打开插件管理面板。
+  function openPlugins(): void {
+    patch({ pluginsOpen: true });
+  }
+
+  // A7 插件管理：列出某个 profile 已安装的插件。
+  async function listProfilePlugins(name: string): Promise<ProfilePlugins> {
+    return (await call("list_profile_plugins", { name })) as ProfilePlugins;
+  }
+
+  // A7 插件管理：从某个 profile 卸载一个插件。
+  async function uninstallPlugin(name: string, plugin: string): Promise<void> {
+    try {
+      await call("uninstall_plugin", { name, plugin });
+      setToast(t("plugins.uninstallSuccess", { plugin }), false);
+    } catch (error) {
+      setToast(t("plugins.uninstallFail", { plugin, msg: errorMessage(error) }), true);
+    }
+  }
+
   // A6 跨设备继续：从指定备份文件恢复 profile 配置与应用偏好，并让关键项立即生效；返回导入的 profile 数量。
   async function importConfig(fileName: string): Promise<number> {
     try {
@@ -1165,6 +1191,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         });
         const unsubOpenLogs = await listen("open-logs", () => openLogs());
         const unsubOpenRecipes = await listen("open-recipes", () => openRecipes());
+        const unsubOpenPlugins = await listen("open-plugins", () => openPlugins());
         const unsubRecipeProgress = await listen(
           "recipe-import-progress",
           (event: { payload: RecipeImportProgress }) => {
@@ -1366,6 +1393,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     listBackups,
     importConfig,
     backupDirPath,
+    openPlugins,
+    listProfilePlugins,
+    uninstallPlugin,
   };
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

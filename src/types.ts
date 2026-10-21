@@ -105,3 +105,17 @@ export interface RecipeImportProgress {
   total: number;
   plugin: PluginInstallStatus;
 }
+
+// A7 插件管理：后端 `list_profile_plugins` 返回的单个已安装插件。
+export interface PluginInfo {
+  name: string;
+  version: string;
+  // @deepseek-ai/dsh-base 等核心运行时标记为保护项，前端禁用其卸载按钮。
+  protected: boolean;
+}
+
+// A7 插件管理：`list_profile_plugins` 的整体返回结构。
+export interface ProfilePlugins {
+  profile: string;
+  plugins: PluginInfo[];
+}

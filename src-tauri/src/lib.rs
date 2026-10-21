@@ -243,6 +243,8 @@ pub fn run() {
             dsh::list_backups,
             dsh::import_config,
             dsh::backup_dir_path,
+            dsh::list_profile_plugins,
+            dsh::uninstall_plugin,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

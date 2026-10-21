@@ -59,6 +59,7 @@ pub(crate) fn tray_menu_label(lang: &str, id: &str) -> &'static str {
         ("en", "stop") => "Stop Harness",
         ("en", "logs") => "Open Run Logs",
         ("en", "recipes") => "Recipe Plaza…",
+        ("en", "plugins") => "Plugin Management…",
         ("en", "check-app") => "Check for App Updates…",
         ("en", "check-dsh") => "Check for Bundled dsh Updates…",
         ("en", "quit") => "Quit Wall Harness Desk",
@@ -69,6 +70,7 @@ pub(crate) fn tray_menu_label(lang: &str, id: &str) -> &'static str {
         (_, "stop") => "停止 Harness",
         (_, "logs") => "打开运行日志",
         (_, "recipes") => "配方广场…",
+        (_, "plugins") => "插件管理…",
         (_, "check-app") => "检查 App 更新…",
         (_, "check-dsh") => "检查内置 dsh 更新…",
         (_, "quit") => "退出 Wall Harness Desk",
@@ -87,12 +89,13 @@ pub(crate) fn build_tray<R: tauri::Runtime>(app: &AppHandle<R>, lang: &str) -> t
     let stop = MenuItem::with_id(app, "stop", tray_menu_label(lang, "stop"), true, None::<&str>)?;
     let logs = MenuItem::with_id(app, "logs", tray_menu_label(lang, "logs"), true, None::<&str>)?;
     let recipes = MenuItem::with_id(app, "recipes", tray_menu_label(lang, "recipes"), true, None::<&str>)?;
+    let plugins = MenuItem::with_id(app, "plugins", tray_menu_label(lang, "plugins"), true, None::<&str>)?;
     let check_app = MenuItem::with_id(app, "check-app", tray_menu_label(lang, "check-app"), true, None::<&str>)?;
     let check_dsh = MenuItem::with_id(app, "check-dsh", tray_menu_label(lang, "check-dsh"), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", tray_menu_label(lang, "quit"), true, None::<&str>)?;
     let menu = MenuBuilder::new(app)
         .items(&[
-            &show, &settings, &start, &restart, &stop, &logs, &recipes, &check_app, &check_dsh, &quit,
+            &show, &settings, &start, &restart, &stop, &logs, &recipes, &plugins, &check_app, &check_dsh, &quit,
         ])
         .build()?;
 
@@ -138,6 +141,10 @@ pub(crate) fn build_tray<R: tauri::Runtime>(app: &AppHandle<R>, lang: &str) -> t
             "recipes" => {
                 show_main_window(app);
                 let _ = app.emit("open-recipes", ());
+            }
+            "plugins" => {
+                show_main_window(app);
+                let _ = app.emit("open-plugins", ());
             }
             "check-app" => {
                 show_main_window(app);
