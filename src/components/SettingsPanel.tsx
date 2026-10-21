@@ -449,14 +449,35 @@ function HarnessTab() {
 }
 
 function ProfilesTab() {
-  const { state, t, setActiveProfile, restartHarness } = useHarness();
+  const { state, t, setActiveProfile, deleteProfile, restartHarness } = useHarness();
   const running = state.status?.running === true;
+  const [busyProfile, setBusyProfile] = useState<string | null>(null);
 
   function onChange(event: React.ChangeEvent<HTMLSelectElement>): void {
     const name = event.target.value;
     setActiveProfile(name);
     if (running && window.confirm(t("profiles.restartBody"))) {
       void restartHarness();
+    }
+  }
+
+  // 删除某 profile 的禁用原因；返回 undefined 表示可删除。
+  // 仅保护「正在使用中」的 profile（当前 active）；其余 profile 即使 Harness 运行中也可删。
+  function deleteDisabledReason(profile: string): string | undefined {
+    if (profile === state.activeProfile) return t("profiles.deleteActiveHint");
+    if (profile === "web") return t("profiles.deleteBaselineHint");
+    if (state.profiles.length <= 1) return t("profiles.deleteLastHint");
+    return undefined;
+  }
+
+  async function handleDelete(name: string): Promise<void> {
+    if (busyProfile) return;
+    if (!window.confirm(t("profiles.deleteConfirm", { profile: name }))) return;
+    setBusyProfile(name);
+    try {
+      await deleteProfile(name);
+    } finally {
+      setBusyProfile(null);
     }
   }
 
@@ -481,6 +502,36 @@ function ProfilesTab() {
           </label>
         </div>
         <p className="setting-note">{t("profiles.note")}</p>
+
+        <div className="settings-section-heading">{t("profiles.manage")}</div>
+        <div className="settings-group">
+          <ul className="profile-manage-list">
+            {state.profiles.map((profile) => {
+              const reason = deleteDisabledReason(profile);
+              const isActive = profile === state.activeProfile;
+              return (
+                <li className="profile-manage-row" key={profile}>
+                  <div className="profile-manage-meta">
+                    <span className="profile-manage-name">{profile}</span>
+                    {isActive ? <span className="profile-manage-badge">{t("profiles.currentBadge")}</span> : null}
+                    {profile === "web" ? <span className="profile-manage-badge">{t("profiles.baselineBadge")}</span> : null}
+                  </div>
+                  <div className="profile-manage-actions">
+                    <button
+                      className="danger-button compact-button"
+                      id={`delete-profile-${profile}`}
+                      disabled={Boolean(reason) || busyProfile !== null}
+                      title={reason ?? t("profiles.deleteTitle")}
+                      onClick={() => void handleDelete(profile)}
+                    >
+                      {busyProfile === profile ? t("profiles.deleting") : t("profiles.delete")}
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       </div>
     </section>
   );

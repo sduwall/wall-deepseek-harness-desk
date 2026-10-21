@@ -56,6 +56,7 @@ fn main() {
             "backup_dir_path",
             "list_profile_plugins",
             "uninstall_plugin",
+            "delete_profile",
         ]),
     ))
     .expect("failed to run tauri-build");

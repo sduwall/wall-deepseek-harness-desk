@@ -1945,6 +1945,44 @@ pub(crate) fn set_active_profile(state: State<'_, HarnessState>, name: String) -
     Ok(())
 }
 
+/// 删除一个 dsh profile：移除 `$DSH_HOME/profiles/<name>` 整个目录（不可恢复）。
+/// 护栏（防误删）：名称必须存在于已知 profile（`list_profiles_inner`，天然防路径穿越）、
+/// 不能是基线 profile「web」、不能是当前选中的 profile（即 Harness 正在使用的那个）、
+/// 删除后至少保留 1 个 profile。其余 profile 未被使用，即使 Harness 运行中也可安全删除，
+/// 无需先停止。成功后返回被删目录的绝对路径（供前端提示）。
+#[tauri::command]
+pub(crate) fn delete_profile(state: State<'_, HarnessState>, name: String) -> Result<String, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("profile 名称不能为空。".to_string());
+    }
+    let profiles = list_profiles_inner();
+    if !profiles.iter().any(|p| p == &name) {
+        return Err(format!("profile「{name}」不存在。"));
+    }
+    if name == "web" {
+        return Err("基线 profile「web」不可删除。".to_string());
+    }
+    // 不能删除当前选中的 profile（即 Harness 正在使用的那个）；其余 profile 未被使用，
+    // 即使 Harness 运行中也可安全删除，无需先停止。
+    {
+        let guard = state
+            .active_profile
+            .lock()
+            .map_err(|_| "无法锁定 profile 状态。".to_string())?;
+        if *guard == name {
+            return Err(format!("当前正在使用的 profile「{name}」不可删除，请先切换到其他 profile。"));
+        }
+    }
+    // 至少保留 1 个 profile。
+    if profiles.len() <= 1 {
+        return Err("至少需要保留 1 个 profile。".to_string());
+    }
+    let dir = dsh_home_dir().join("profiles").join(&name);
+    std::fs::remove_dir_all(&dir).map_err(|e| format!("删除 profile「{name}」失败：{e}"))?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
 /// dsh 数据根目录：DSH_HOME 优先，否则 ~/.dsh。
 fn dsh_home_dir() -> PathBuf {
     if let Some(home) = env::var_os("DSH_HOME") {

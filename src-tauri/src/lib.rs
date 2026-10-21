@@ -245,6 +245,7 @@ pub fn run() {
             dsh::backup_dir_path,
             dsh::list_profile_plugins,
             dsh::uninstall_plugin,
+            dsh::delete_profile,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

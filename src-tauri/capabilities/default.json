@@ -49,6 +49,7 @@
     "allow-import-config",
     "allow-backup-dir-path",
     "allow-list-profile-plugins",
-    "allow-uninstall-plugin"
+    "allow-uninstall-plugin",
+    "allow-delete-profile"
   ]
 }

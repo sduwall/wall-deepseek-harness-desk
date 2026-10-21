@@ -254,6 +254,7 @@ interface StoreContextValue {
   openPlugins: () => void;
   listProfilePlugins: (name: string) => Promise<ProfilePlugins>;
   uninstallPlugin: (name: string, plugin: string) => Promise<void>;
+  deleteProfile: (name: string) => Promise<void>;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -411,6 +412,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   async function importRecipe(name: string, bundles: string[]): Promise<RecipeImportResult> {
     try {
       const result = (await call("import_recipe", { name, bundles })) as RecipeImportResult;
+      // 配方导入会新建 profile 目录；刷新列表让新 profile 立即出现在切换器/管理页。
+      await refreshProfiles();
       if (result.error) {
         setToast(result.error, true);
       } else if (result.plugins.some((plugin) => !plugin.ok)) {
@@ -1008,6 +1011,17 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  // A8 删除 Profile：移除某个 profile 目录（后端带护栏防误删），成功后刷新列表。
+  async function deleteProfile(name: string): Promise<void> {
+    try {
+      const removedPath = (await call("delete_profile", { name })) as string;
+      await refreshProfiles();
+      setToast(t("profiles.deleteSuccess", { profile: name, path: removedPath }), false);
+    } catch (error) {
+      setToast(t("profiles.deleteFail", { profile: name, msg: errorMessage(error) }), true);
+    }
+  }
+
   // A6 跨设备继续：从指定备份文件恢复 profile 配置与应用偏好，并让关键项立即生效；返回导入的 profile 数量。
   async function importConfig(fileName: string): Promise<number> {
     try {
@@ -1029,6 +1043,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       }
       if (prefs["activeProfile"]) setActiveProfile(prefs["activeProfile"] as string);
       if (prefs["safeMode"] !== undefined) setSafeMode(prefs["safeMode"] === "true");
+      // 恢复备份会把 profile 配置写回磁盘；刷新列表让恢复的 profile 立即出现在切换器。
+      await refreshProfiles();
       setToast(
         t("crossdevice.importSuccess", { count: String(parsed.profile_count ?? 0) }),
         false,
@@ -1396,6 +1412,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     openPlugins,
     listProfilePlugins,
     uninstallPlugin,
+    deleteProfile,
   };
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
