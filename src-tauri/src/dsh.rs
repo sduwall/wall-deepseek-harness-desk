@@ -1689,6 +1689,22 @@ pub(crate) fn notify_system(app: &AppHandle, state: &HarnessState, title: &str, 
 }
 
 
+/// 前端触发的系统通知入口：用于 Harness 启停、备份完成、插件卸载、Profile 删除、
+/// 配方导入等生命周期事件，在网页 toast 之外补一条系统级通知。
+/// 门控与 on_task_completed 一致：仅在系统通知总开关开启、且主窗口未聚焦时弹出，
+/// 尊重用户「不打扰正在使用的我」的偏好。
+#[tauri::command]
+pub(crate) fn notify_user(app: AppHandle, state: State<'_, HarnessState>, title: String, body: String) {
+    if !state.notify_enabled.load(Ordering::Acquire) {
+        return;
+    }
+    if window_is_focused(&app) {
+        return;
+    }
+    let _ = app.notification().builder().title(&title).body(&body).show();
+}
+
+
 /// The shell's chosen UI language ("zh" or "en"), synced from the frontend.
 pub(crate) fn current_language(state: &HarnessState) -> String {
     state

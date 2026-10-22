@@ -50,6 +50,7 @@
     "allow-backup-dir-path",
     "allow-list-profile-plugins",
     "allow-uninstall-plugin",
-    "allow-delete-profile"
+    "allow-delete-profile",
+    "allow-notify-user"
   ]
 }

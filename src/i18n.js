@@ -207,6 +207,7 @@ const messages = {
     "advanced.notifyInteraction": "需要交互时提醒",
     "advanced.notifyInteractionDesc": "Harness 向你提问或请求批准时通知你。",
     "advanced.notifyNote": "仅当窗口未处于聚焦状态时才会提醒，避免打扰正在使用的你；回到窗口后角标会自动清除。",
+    "notify.appTitle": "Wall Harness Desk",
 
     // About
     "about.tagline": "原生跨平台 Wall Harness 桌面客户端",
@@ -491,6 +492,7 @@ const messages = {
     "advanced.notifyInteraction": "Notify when interaction is needed",
     "advanced.notifyInteractionDesc": "Notify you when the Harness asks a question or requests approval.",
     "advanced.notifyNote": "Notifications only fire while the window is unfocused so they never interrupt your work; the badge clears when you return.",
+    "notify.appTitle": "Wall Harness Desk",
 
     "about.tagline": "Native cross-platform Wall Harness desktop client",
     "about.disclaimer": "DeepSeek Harness is developed by DeepSeek AI. Wall Harness Desk is an independent third-party project, not affiliated with or endorsed by DeepSeek AI.",

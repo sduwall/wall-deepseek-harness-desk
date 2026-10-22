@@ -217,6 +217,7 @@ interface StoreContextValue {
   toggleLaunchAtLogin: (enabled: boolean) => Promise<void>;
   toggleRestoreLastWindow: (enabled: boolean) => void;
   syncNotificationPrefs: () => Promise<void>;
+  notifyUser: (title: string, body: string) => Promise<void>;
   openRuntimeDirectory: () => Promise<void>;
   openLogsDirectory: () => Promise<void>;
   selectSettingsTab: (tab: string) => void;
@@ -420,6 +421,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         setToast(t("toast.recipePartialFail"), true);
       } else {
         setToast(t("toast.recipeImported", { name, count: result.plugins.length }));
+        void notifyUser(t("notify.appTitle"), t("toast.recipeImported", { name, count: result.plugins.length }));
       }
       return result;
     } catch (error) {
@@ -552,6 +554,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       if (!status.running) throw new Error(status.error || t("startup.failedToStart"));
       patch({ status, phase: "running" });
       setToast(t("toast.harnessStarted"));
+      void notifyUser(t("notify.appTitle"), t("toast.harnessStarted"));
     } catch (error) {
       patch({
         status: { running: false, error: errorMessage(error) },
@@ -576,6 +579,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       if (!status.running) throw new Error(status.error || t("startup.failedToStart"));
       patch({ status, phase: "running" });
       setToast(t("toast.harnessRestarted"));
+      void notifyUser(t("notify.appTitle"), t("toast.harnessRestarted"));
     } catch (error) {
       patch({ status: { running: false, error: errorMessage(error) }, phase: "error" });
       setToast(errorMessage(error), true);
@@ -594,6 +598,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       const status = (await call("stop_harness")) as HarnessStatus;
       patch({ status, phase: "idle", frameUrl: "", framePid: null });
       setToast(t("toast.harnessStopped"));
+      void notifyUser(t("notify.appTitle"), t("toast.harnessStopped"));
     } catch (error) {
       setToast(errorMessage(error), true);
     } finally {
@@ -922,6 +927,16 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  // 前端触发的系统通知：原生通知由 Rust 侧统一门控（总开关 + 窗口未聚焦），
+  // 失败静默不影响主流程。用于生命周期事件在网页 toast 之外的系统级提示。
+  async function notifyUser(title: string, body: string): Promise<void> {
+    try {
+      await call("notify_user", { title, body });
+    } catch {
+      /* 通知通道不可用时静默忽略 */
+    }
+  }
+
   async function openRuntimeDirectory(): Promise<void> {
     try {
       await call("open_runtime_directory");
@@ -976,6 +991,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     try {
       const path = (await call("export_config", { prefsJson: JSON.stringify(prefs) })) as string;
       setToast(t("crossdevice.exportSuccess", { path }), false);
+      void notifyUser(t("notify.appTitle"), t("crossdevice.exportSuccess", { path }));
     } catch (error) {
       setToast(t("crossdevice.exportFail", { msg: errorMessage(error) }), true);
     }
@@ -1006,6 +1022,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     try {
       await call("uninstall_plugin", { name, plugin });
       setToast(t("plugins.uninstallSuccess", { plugin }), false);
+      void notifyUser(t("notify.appTitle"), t("plugins.uninstallSuccess", { plugin }));
     } catch (error) {
       setToast(t("plugins.uninstallFail", { plugin, msg: errorMessage(error) }), true);
     }
@@ -1017,6 +1034,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       const removedPath = (await call("delete_profile", { name })) as string;
       await refreshProfiles();
       setToast(t("profiles.deleteSuccess", { profile: name, path: removedPath }), false);
+      void notifyUser(t("notify.appTitle"), t("profiles.deleteSuccess", { profile: name, path: removedPath }));
     } catch (error) {
       setToast(t("profiles.deleteFail", { profile: name, msg: errorMessage(error) }), true);
     }
@@ -1375,6 +1393,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     toggleLaunchAtLogin,
     toggleRestoreLastWindow,
     syncNotificationPrefs,
+    notifyUser,
     openRuntimeDirectory,
     openLogsDirectory,
     selectSettingsTab,

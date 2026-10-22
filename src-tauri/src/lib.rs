@@ -246,6 +246,7 @@ pub fn run() {
             dsh::list_profile_plugins,
             dsh::uninstall_plugin,
             dsh::delete_profile,
+            dsh::notify_user,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

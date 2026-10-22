@@ -57,6 +57,7 @@ fn main() {
             "list_profile_plugins",
             "uninstall_plugin",
             "delete_profile",
+            "notify_user",
         ]),
     ))
     .expect("failed to run tauri-build");
