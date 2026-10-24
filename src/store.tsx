@@ -1285,6 +1285,17 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
           resumeStatusPolling();
           restoreHarnessFrame();
         });
+        const unsubRecovered = await listen(
+          "harness-recovered",
+          (event: { payload: { crashes: number; safeMode: boolean } }) => {
+            const { crashes, safeMode } = event.payload;
+            const body = safeMode
+              ? t("toast.harnessRecoveredSafeMode", { crashes })
+              : t("toast.harnessRecovered", { crashes });
+            void notifyUser(t("notify.appTitle"), body);
+            setToast(body, false);
+          },
+        );
         unlisteners = [
           unsub,
           unsubRuntime,
@@ -1306,6 +1317,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
           unsubShown,
           unsubUnfocused,
           unsubFocused,
+          unsubRecovered,
         ];
       };
       void register();

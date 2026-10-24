@@ -10,7 +10,7 @@ pub use std::fs::{self, OpenOptions};
 pub use std::io::{BufRead, BufReader, Read, Write};
 pub use std::path::{Path, PathBuf};
 pub use std::process::{Child, Command, Stdio};
-pub use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, Ordering};
+pub use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, Ordering};
 pub use std::sync::{Arc, Mutex};
 pub use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 

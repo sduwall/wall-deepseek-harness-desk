@@ -750,10 +750,17 @@ fn parse_dsh_web_port(url: &str) -> Option<u16> {
 /// stdout 专用读取器：行为与 `spawn_output_reader` 一致，但额外从
 /// `dsh web:` 行捕获 launch token 写入 `web_token`，并把首屏 URL 重写为
 /// 带 token 的形式落到日志（便于排查）。token 只在首次出现时捕获一次。
+///
+/// `epoch` 为本次启动的代际号（由 `start_harness_inner` 在每次启动前递增）。
+/// 被强杀进程遗留的读取线程属于旧代际，其管道可能在关闭前延迟 flush 出旧
+/// `dsh web:` 行；这些旧线程会在写 `web_token` / `web_server_announced` /
+/// 端口前校验当前代际，代际不符则跳过写入，避免污染新进程的就绪判定
+/// （表现为自动重启后探活拿到旧 token 或 401、自愈卡死）。
 pub(crate) fn spawn_stdout_token_reader<R>(
     reader: R,
     app: AppHandle,
     state: HarnessState,
+    epoch: u64,
 ) where
     R: Read + Send + 'static,
 {
@@ -775,19 +782,23 @@ pub(crate) fn spawn_stdout_token_reader<R>(
                     // 监听端口并写回 state.port，使探活 / 内嵌使用真实端口（部分 profile
                     // 会忽略我们传入的 --port，改用自身默认端口）。
                     if let Some(after) = message.strip_prefix("dsh web:") {
-                        // 确认 dsh 确实以 Web 服务模式启动（提供可内嵌的 Web 界面）。
-                        // 探活循环据此在宽限时间后判定"非 Web profile"并快速失败。
-                        state
-                            .web_server_announced
-                            .store(true, Ordering::Relaxed);
-                        let url = after.trim_start().split_whitespace().next().unwrap_or("");
-                        if let Some(real_port) = parse_dsh_web_port(url) {
-                            state.port.store(real_port, Ordering::Relaxed);
-                        }
-                        if let Some(token) = extract_announced_web_token(&message) {
-                            if let Ok(mut guard) = state.web_token.lock() {
-                                if guard.is_none() {
-                                    *guard = Some(token);
+                        // 仅当本线程仍属于当前代际时才允许写入，杜绝被强杀进程
+                        // 遗留的旧读取线程把旧 token / 旧端口写回新进程状态。
+                        if state.harness_epoch.load(Ordering::Acquire) == epoch {
+                            // 确认 dsh 确实以 Web 服务模式启动（提供可内嵌的 Web 界面）。
+                            // 探活循环据此在宽限时间后判定"非 Web profile"并快速失败。
+                            state
+                                .web_server_announced
+                                .store(true, Ordering::Relaxed);
+                            let url = after.trim_start().split_whitespace().next().unwrap_or("");
+                            if let Some(real_port) = parse_dsh_web_port(url) {
+                                state.port.store(real_port, Ordering::Relaxed);
+                            }
+                            if let Some(token) = extract_announced_web_token(&message) {
+                                if let Ok(mut guard) = state.web_token.lock() {
+                                    if guard.is_none() {
+                                        *guard = Some(token);
+                                    }
                                 }
                             }
                         }
@@ -1166,6 +1177,14 @@ pub(crate) async fn start_harness_inner(
         buf.clear();
     }
     state.web_server_announced.store(false, Ordering::Release);
+    // 每次启动递增代际号：被强杀进程遗留的 stdout 读取线程会因代际过期而
+    // 拒绝再写入 web_token / 端口，避免旧 token 污染新进程导致探活 401、自愈
+    // 卡死。同时清空上一代残留的 token，使新进程的读取线程能重新捕获自己的
+    // 真实 token（token 只在 guard 为 None 时写入，不清空则永远用旧 token）。
+    let epoch = state.harness_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+    if let Ok(mut guard) = state.web_token.lock() {
+        *guard = None;
+    }
     let stderr_capture = state.last_stderr.clone();
 
     let mut child = spawn_dsh(&command, &profile, port, port_patch.as_deref(), app).map_err(|error| {
@@ -1190,7 +1209,7 @@ pub(crate) async fn start_harness_inner(
     }
 
     if let Some(stdout) = stdout {
-        spawn_stdout_token_reader(stdout, app.clone(), state.clone());
+        spawn_stdout_token_reader(stdout, app.clone(), state.clone(), epoch);
     }
     if let Some(stderr) = stderr {
         spawn_output_reader(stderr, app.clone(), state.logs.clone(), "stderr", Some(stderr_capture));
@@ -1510,7 +1529,17 @@ pub(crate) fn spawn_crash_supervisor(app: AppHandle, state: HarnessState) {
             if state.stop_requested.load(Ordering::Acquire) {
                 continue;
             }
-            let _ = start_harness_inner(&app, &state).await;
+            // 仅当本次自动拉起真正成功（端口探测/健康检查通过）才通知前端「已恢复」，
+            // 避免拉起失败时（例如端口仍被旧进程占用）误报恢复。
+            if start_harness_inner(&app, &state).await.is_ok() {
+                let _ = app.emit(
+                    "harness-recovered",
+                    serde_json::json!({
+                        "crashes": crashes,
+                        "safe_mode": state.safe_mode_auto.load(Ordering::Acquire),
+                    }),
+                );
+            }
         }
     });
 }

@@ -35,6 +35,11 @@ pub(crate) struct HarnessState {
     // 不会输出。结合"端口是否实际监听"一起在宽限时间后判定"非 Web profile"
     // 并快速失败，避免空转。
     pub(crate) web_server_announced: Arc<AtomicBool>,
+    // 启动代际计数器：每次启动 dsh 递增。stdout 令牌读取线程只在自己所属代际有效，
+    // 防止被强杀进程遗留的读取线程在管道关闭前延迟 flush 旧 token / 旧端口，污染新进程
+    // 的 web_token / web_server_announced / 端口状态（表现为自动重启后探活拿到旧 token
+    // 或 401、自愈卡死）。
+    pub(crate) harness_epoch: Arc<AtomicU64>,
     pub(crate) logs: Arc<Mutex<VecDeque<HarnessLog>>>,
     pub(crate) last_error: Arc<Mutex<Option<String>>>,
     pub(crate) last_exit_code: Arc<Mutex<Option<i32>>>,

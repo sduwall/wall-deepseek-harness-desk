@@ -92,6 +92,7 @@ pub fn run() {
         dsh_path: Arc::new(Mutex::new(None)),
         web_token: Arc::new(Mutex::new(None)),
         web_server_announced: Arc::new(AtomicBool::new(false)),
+        harness_epoch: Arc::new(AtomicU64::new(0)),
         logs: Arc::new(Mutex::new(VecDeque::new())),
         last_error: Arc::new(Mutex::new(None)),
         last_exit_code: Arc::new(Mutex::new(None)),
