@@ -702,6 +702,24 @@ button:disabled {
   font-size: 12px;
 }
 
+.setting-row input[type="text"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--control);
+  font-size: 12px;
+}
+
+.setting-row input[type="text"]:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+
 .setting-row input[type="checkbox"] {
   position: relative;
   width: 38px;

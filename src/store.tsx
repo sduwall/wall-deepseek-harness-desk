@@ -206,6 +206,7 @@ interface StoreContextValue {
   checkAppUpdate: (interactive?: boolean) => Promise<AppUpdateStatus | null>;
   installAppUpdate: () => Promise<void>;
   setUpdateSourceProvider: (provider: "gitee" | "github") => Promise<void>;
+  setUpdateSourceMirror: (mirror: string) => Promise<void>;
   checkDshUpdate: (automaticallyInstall?: boolean, interactive?: boolean) => Promise<DshUpdateStatus | null>;
   installDshUpdate: (automatically?: boolean) => Promise<void>;
   refreshStatus: () => Promise<void>;
@@ -701,6 +702,16 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       const view = (await call("save_update_source_provider", { provider })) as UpdateSourceView;
       patch({ updateSource: view });
       setToast(t("toast.updateSourceSaved", { provider: view.provider === "github" ? "GitHub" : "Gitee" }));
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  async function setUpdateSourceMirror(mirror: string): Promise<void> {
+    try {
+      const view = (await call("save_update_source_mirror", { mirror })) as UpdateSourceView;
+      patch({ updateSource: view });
+      setToast(t("toast.updateSourceMirrorSaved"));
     } catch (error) {
       setToast(errorMessage(error), true);
     }
@@ -1394,6 +1405,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     checkAppUpdate,
     installAppUpdate,
     setUpdateSourceProvider,
+    setUpdateSourceMirror,
     checkDshUpdate,
     installDshUpdate,
     refreshStatus,

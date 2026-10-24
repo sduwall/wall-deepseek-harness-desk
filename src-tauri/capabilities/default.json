@@ -20,6 +20,7 @@
     "allow-install-dsh-update",
     "allow-get-update-source-config",
     "allow-save-update-source-provider",
+    "allow-save-update-source-mirror",
     "allow-open-release-page",
     "allow-open-releases-page",
     "allow-open-runtime-directory",

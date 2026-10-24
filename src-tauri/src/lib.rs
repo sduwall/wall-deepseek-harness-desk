@@ -218,6 +218,7 @@ pub fn run() {
             update::open_releases_page,
             update::get_update_source_config,
             update::save_update_source_provider,
+            update::save_update_source_mirror,
             update::open_runtime_directory,
             update::open_logs_directory,
             platform::set_launch_at_login,

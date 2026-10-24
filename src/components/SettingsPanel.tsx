@@ -216,13 +216,17 @@ function UpdateProgressCard() {
 }
 
 function UpdatesTab() {
-  const { state, t, call, checkAppUpdate, installAppUpdate, checkDshUpdate, installDshUpdate, setUpdateSourceProvider, setAutoCheckApp, setAutoCheckDsh, setAutoInstallDsh, setAutoCheckInterval } =
+  const { state, t, call, checkAppUpdate, installAppUpdate, checkDshUpdate, installDshUpdate, setUpdateSourceProvider, setUpdateSourceMirror, setAutoCheckApp, setAutoCheckDsh, setAutoInstallDsh, setAutoCheckInterval } =
     useHarness();
   const app = state.appUpdate;
   const dsh = state.dshUpdate;
   const appAvailable = app?.available === true;
   const dshAvailable = dsh?.available === true;
   const source = state.updateSource;
+  const [mirrorDraft, setMirrorDraft] = useState(source?.mirror ?? "");
+  useEffect(() => {
+    setMirrorDraft(source?.mirror ?? "");
+  }, [source?.mirror]);
   return (
     <section className="settings-page" data-settings-page="updates" role="tabpanel">
       <div className="settings-list">
@@ -253,6 +257,29 @@ function UpdatesTab() {
                 </small>
               </span>
             </div>
+            <label className="setting-row">
+              <span>
+                <strong>{t("updates.sourceMirror")}</strong>
+                <small>{t("updates.sourceMirrorDesc")}</small>
+              </span>
+              <span className="setting-row-inline">
+                <input
+                  type="text"
+                  id="update-source-mirror"
+                  placeholder={t("updates.sourceMirrorPlaceholder")}
+                  value={mirrorDraft}
+                  onChange={(e) => setMirrorDraft(e.target.value)}
+                />
+                <button
+                  className="toolbar-button"
+                  id="save-mirror-button"
+                  disabled={state.busy || mirrorDraft.trim() === (source.mirror ?? "")}
+                  onClick={() => void setUpdateSourceMirror(mirrorDraft)}
+                >
+                  {t("updates.saveMirror")}
+                </button>
+              </span>
+            </label>
           </div>
         ) : (
           <p className="setting-note">{t("updates.sourceUnconfigured")}</p>

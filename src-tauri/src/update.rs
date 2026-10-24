@@ -845,6 +845,56 @@ pub(crate) fn save_update_source_provider(
 }
 
 
+/// 校验备用源（mirror）格式：空字符串表示关闭备用源（单源模式）；非空时
+/// 必须是 https 根域名（不含路径/查询串/锚点），例如 `https://mirror.example.com`。
+/// 下载时只取 `scheme://host` 部分拼接到主 URL 路径，附带路径会被当成目录层级
+/// 导致 404，故在此严格限制为裸 origin。
+fn validate_mirror(mirror: &str) -> Result<(), String> {
+    let mirror = mirror.trim();
+    if mirror.is_empty() {
+        return Ok(());
+    }
+    if !mirror.to_ascii_lowercase().starts_with("https://") {
+        return Err("备用源必须是 https 地址。".to_string());
+    }
+    let host_part = &mirror["https://".len()..];
+    if host_part.is_empty() || host_part.contains(['/', '?', '#']) {
+        return Err(
+            "备用源须为 https 根域名（不含路径或查询串），例如 https://mirror.example.com。"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+
+/// 设置备用下载源（mirror）：仅改写 update.json 的 `mirror` 字段，其余字段
+/// 原样保留；下次检查/安装更新时即按「主源 + 备用源」双源顺序下载，提升弱网
+/// 或单源故障时的更新韧性。空字符串表示关闭备用源（仅用主源）。
+#[tauri::command]
+pub(crate) fn save_update_source_mirror(
+    app: AppHandle,
+    mirror: String,
+) -> Result<UpdateSourceView, String> {
+    validate_mirror(&mirror)?;
+    let path = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("定位更新源配置目录失败：{error}"))?
+        .join(UPDATE_SOURCE_CONFIG_FILE);
+    let contents = fs::read_to_string(&path)
+        .map_err(|_| "尚未配置更新源（update.json 不存在），无法设置备用源。".to_string())?;
+    let mut cfg: UpdateSourceConfig = serde_json::from_str(contents.trim())
+        .map_err(|error| format!("解析 update.json 失败：{error}"))?;
+    cfg.mirror = mirror.trim().to_string();
+    let json = serde_json::to_string_pretty(&cfg)
+        .map_err(|error| format!("序列化 update.json 失败：{error}"))?;
+    fs::write(&path, format!("{json}\n"))
+        .map_err(|error| format!("写入 update.json 失败：{error}"))?;
+    Ok(update_source_view(&cfg))
+}
+
+
 #[tauri::command]
 pub(crate) async fn check_app_update(app: AppHandle) -> Result<AppUpdateStatus, String> {
     let Some(cfg) = load_update_source_config(&app) else {
@@ -915,4 +965,43 @@ pub fn open_runtime_directory(app: AppHandle) -> Result<(), String> {
 pub fn open_logs_directory(app: AppHandle) -> Result<(), String> {
     open_directory(&logs_directory(&app))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::validate_mirror;
+
+    #[test]
+    fn mirror_empty_disables_fallback() {
+        assert!(validate_mirror("").is_ok());
+        assert!(validate_mirror("   ").is_ok());
+        assert!(validate_mirror("\t\n").is_ok());
+    }
+
+    #[test]
+    fn mirror_valid_https_root_domain() {
+        assert!(validate_mirror("https://mirror.example.com").is_ok());
+        assert!(validate_mirror("  https://mirror.example.com  ").is_ok());
+        assert!(validate_mirror("https://m.example.com").is_ok());
+    }
+
+    #[test]
+    fn mirror_rejects_http() {
+        assert!(validate_mirror("http://mirror.example.com").is_err());
+    }
+
+    #[test]
+    fn mirror_rejects_path_or_query() {
+        assert!(validate_mirror("https://mirror.example.com/").is_err());
+        assert!(validate_mirror("https://mirror.example.com/path").is_err());
+        assert!(validate_mirror("https://mirror.example.com?x=1").is_err());
+        assert!(validate_mirror("https://mirror.example.com#frag").is_err());
+    }
+
+    #[test]
+    fn mirror_rejects_missing_host() {
+        assert!(validate_mirror("https://").is_err());
+    }
+}
+
 

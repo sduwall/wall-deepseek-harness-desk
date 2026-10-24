@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-update-source-mirror"
+description = "Enables the save_update_source_mirror command without any pre-configured scope."
+commands.allow = ["save_update_source_mirror"]
+
+[[permission]]
+identifier = "deny-save-update-source-mirror"
+description = "Denies the save_update_source_mirror command without any pre-configured scope."
+commands.deny = ["save_update_source_mirror"]
