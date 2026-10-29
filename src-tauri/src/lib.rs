@@ -120,6 +120,7 @@ pub fn run() {
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0),
         )),
+        close_reported: Arc::new(AtomicBool::new(false)),
     };
 
     tauri::Builder::default()
@@ -297,59 +298,91 @@ pub fn run() {
                             .store(false, Ordering::Release);
                         state.stop_requested.store(true, Ordering::Release);
                         stop_harness_inner(app, &state);
-                        spawn_close_report(app, state.inner());
+                        report_close_blocking(app, state.inner());
                     }
                 }
                 RunEvent::Exit => {
                     let state = app.state::<HarnessState>();
                     state.stop_requested.store(true, Ordering::Release);
                     stop_harness_inner(app, &state);
-                    spawn_close_report(app, state.inner());
+                    report_close_blocking(app, state.inner());
                 }
                 _ => {}
             }
         });
     }
 
-    /// 退出时异步上报 CLOSE（携带在线时长与崩溃 stderr），尽力而为、不阻塞退出。
-    fn spawn_close_report(app: &AppHandle, state: &HarnessState) {
+    /// 退出时尽力上报 CLOSE（携带在线时长与崩溃 stderr）。
+    /// 带 `close_reported` 守卫，确保整个进程生命周期只上报一次（避免 ExitRequested
+    /// 与 RunEvent::Exit 重复触发）。在独立 OS 线程里用独立 current-thread tokio
+    /// runtime 阻塞最多 ~3s 发送，使退出前尽量送达——替代原先的 fire-and-forget async
+    /// （后者会因进程先退出而经常丢失 CLOSE）。上报失败仅记录，绝不阻塞退出。
+    fn report_close_blocking(app: &AppHandle, state: &HarnessState) {
+        if state
+            .close_reported
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return; // 已经上报过，跳过
+        }
         let app_handle = app.clone();
         let st = state.clone();
-        tauri::async_runtime::spawn(async move {
-            let login = st
-                .app_start_time
-                .load(std::sync::atomic::Ordering::Relaxed);
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            let online = if login > 0 { (now - login) / 1000 } else { 0 };
-            let exc = st
-                .last_stderr
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            let exc = if exc.trim().is_empty() { None } else { Some(exc) };
-            let _ = cloud::cloud_session_report(
-                &app_handle,
-                "CLOSE",
-                env!("CARGO_PKG_VERSION"),
-                login,
-                Some(now),
-                Some(online),
-                exc,
-            )
-            .await;
-            let _ = cloud::cloud_track(
-                &app_handle,
-                &[cloud::TrackEventInput {
-                    entry_key: "app_close".to_string(),
-                    message_id: cloud::new_message_id(),
-                    extra: Default::default(),
-                }],
-            )
-            .await;
+        let handle = std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async {
+                    let login = st
+                        .app_start_time
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    let online = if login > 0 { (now - login) / 1000 } else { 0 };
+                    let exc = st
+                        .last_stderr
+                        .lock()
+                        .ok()
+                        .and_then(|g| {
+                            let s = g.clone();
+                            if s.trim().is_empty() {
+                                None
+                            } else {
+                                Some(s)
+                            }
+                        });
+                    // 总超时 3s，避免拖垮退出流程（reqwest 客户端自身超时 10s，此处先截到 3s）。
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        async {
+                            let _ = cloud::cloud_session_report(
+                                &app_handle,
+                                "CLOSE",
+                                env!("CARGO_PKG_VERSION"),
+                                login,
+                                Some(now),
+                                Some(online),
+                                exc,
+                            )
+                            .await;
+                            let _ = cloud::cloud_track(
+                                &app_handle,
+                                &[cloud::TrackEventInput {
+                                    entry_key: "app_close".to_string(),
+                                    message_id: cloud::new_message_id(),
+                                    extra: Default::default(),
+                                }],
+                            )
+                            .await;
+                        },
+                    )
+                    .await;
+                });
+            }
         });
+        // 主线程最多等 3s 让上报完成；超时则放弃，线程随进程退出而结束。
+        let _ = handle.join();
     }
 
 

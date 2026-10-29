@@ -82,6 +82,9 @@ pub(crate) struct HarnessState {
     pub(crate) last_stderr: Arc<Mutex<String>>,
     // App 启动时刻（Unix 毫秒），用于遥测上报在线时长与 loginTime。
     pub(crate) app_start_time: Arc<std::sync::atomic::AtomicI64>,
+    // CLOSE 遥测上报守卫：整个进程生命周期只上报一次，避免 ExitRequested 与
+    // RunEvent::Exit 重复触发导致双份 CLOSE。
+    pub(crate) close_reported: Arc<AtomicBool>,
     // 当前选中的 dsh profile（默认 "web"）；非安全模式下以此 profile 启动 Harness。
     // 安全模式（手动或崩溃自动）会强制回退到干净的 web 基线，忽略此值。
     pub(crate) active_profile: Arc<Mutex<String>>,
