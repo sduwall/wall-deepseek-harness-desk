@@ -5,6 +5,7 @@ import { LogsPanel } from "./components/LogsPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { RecipesPanel } from "./components/RecipesPanel";
 import { PluginsPanel } from "./components/PluginsPanel";
+import { CapabilityAnalyticsPanel } from "./components/CapabilityAnalyticsPanel";
 import { Onboarding } from "./components/Onboarding";
 import { Toast } from "./components/Toast";
 
@@ -22,6 +23,7 @@ export function App() {
       <SettingsPanel />
       <RecipesPanel />
       <PluginsPanel />
+      <CapabilityAnalyticsPanel />
       <Onboarding />
       <Toast />
     </main>

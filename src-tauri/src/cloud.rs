@@ -207,6 +207,52 @@ pub(crate) fn set_telemetry_enabled(app: AppHandle, enabled: bool) -> Result<Clo
     })
 }
 
+/// 通用能力分析 GET（仅允许 `/api/v1/capability` 前缀，防止泛型命令越权访问其他端点）。
+/// 返回原始 JSON，由前端按各接口结构解析。
+#[tauri::command]
+pub(crate) async fn cloud_capability_get(
+    app: AppHandle,
+    path: String,
+    query: Vec<(String, String)>,
+) -> Result<serde_json::Value, String> {
+    if !path.starts_with("/api/v1/capability") {
+        return Err(format!("非法的能力分析路径：{path}"));
+    }
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    let q: Vec<(&str, &str)> = query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    cloud_get::<serde_json::Value>(&cfg, &path, &q).await
+}
+
+/// 通用能力上报 POST（仅允许 `/api/v1/capability/upload` 前缀）。
+/// 自动注入 `clientId`/`clientIp`（后端必填），其余字段由调用方给出。
+#[tauri::command]
+pub(crate) async fn cloud_capability_upload(
+    app: AppHandle,
+    path: String,
+    body: serde_json::Value,
+) -> Result<(), String> {
+    if !path.starts_with("/api/v1/capability/upload") {
+        return Err(format!("非法的能力上报路径：{path}"));
+    }
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    let mut body = body;
+    if let Some(obj) = body.as_object_mut() {
+        obj.entry("clientId")
+            .or_insert_with(|| serde_json::Value::String(local_client_id(&app)));
+        obj.entry("clientIp")
+            .or_insert_with(|| serde_json::Value::String(local_client_ip(&app)));
+    }
+    cloud_post::<serde_json::Value>(&cfg, &path, body)
+        .await
+        .map(|_| ())
+}
+
 /// 通用 POST 封装：附加 Bearer 鉴权头，发送 JSON，解析 `ApiResult` 信封并返回 `data`。
 async fn cloud_post<T: DeserializeOwned>(
     config: &CloudConfig,

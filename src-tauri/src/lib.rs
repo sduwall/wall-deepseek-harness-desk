@@ -270,6 +270,8 @@ pub fn run() {
             cloud::cloud_release_latest,
             cloud::cloud_release_list,
             cloud::set_telemetry_enabled,
+            cloud::cloud_capability_get,
+            cloud::cloud_capability_upload,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

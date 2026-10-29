@@ -58,6 +58,8 @@
     "allow-cloud-status",
     "allow-cloud-release-latest",
     "allow-cloud-release-list",
-    "allow-set-telemetry-enabled"
+    "allow-set-telemetry-enabled",
+    "allow-cloud-capability-get",
+    "allow-cloud-capability-upload"
   ]
 }

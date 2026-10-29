@@ -1,0 +1,337 @@
+import { useEffect, useState } from "react";
+import { useHarness } from "../store";
+import {
+  capabilityApi,
+  type CapType,
+  type OverviewVO,
+  type TopResult,
+  type InstallTrendResult,
+  type InvokeTrendResult,
+  type DistributionResult,
+  type DetailPage,
+  type TenantResult,
+  type CapUsageItem,
+} from "../lib/capabilityApi";
+
+const RANGES = [7, 30, 90];
+
+function errorMessage(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
+function pct(v: number | null): string {
+  return v == null ? "—" : `${v.toFixed(1)}%`;
+}
+
+function delta(v: number | null): string {
+  if (v == null) return "新增";
+  return `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
+}
+
+function BarList({
+  items,
+  getLabel,
+  getV,
+  unit = "",
+}: {
+  items: Array<Record<string, unknown>>;
+  getLabel: (it: Record<string, unknown>) => string;
+  getV: (it: Record<string, unknown>) => number;
+  unit?: string;
+}) {
+  const max = Math.max(1, ...items.map(getV));
+  if (items.length === 0) return <p className="setting-note">{""}</p>;
+  return (
+    <div className="cap-bar-list">
+      {items.map((it, i) => {
+        const v = getV(it);
+        return (
+          <div className="cap-bar-row" key={i}>
+            <span className="cap-bar-label" title={getLabel(it)}>
+              {getLabel(it)}
+            </span>
+            <span className="cap-bar-track">
+              <span className="cap-bar-fill" style={{ width: `${((v / max) * 100).toFixed(1)}%` }} />
+            </span>
+            <span className="cap-bar-val">
+              {v}
+              {unit}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function CapabilityAnalyticsPanel() {
+  const { state, t, closePanels, listProfilePlugins, notifyUser } = useHarness();
+
+  const [type, setType] = useState<CapType>("PLUGIN");
+  const [rangeDays, setRangeDays] = useState<number>(7);
+  const [tenantId, setTenantId] = useState<string>("");
+  const [tenants, setTenants] = useState<TenantResult["list"]>([]);
+
+  const [overview, setOverview] = useState<OverviewVO | null>(null);
+  const [top, setTop] = useState<TopResult | null>(null);
+  const [installTrend, setInstallTrend] = useState<InstallTrendResult | null>(null);
+  const [invokeTrend, setInvokeTrend] = useState<InvokeTrendResult | null>(null);
+  const [distribution, setDistribution] = useState<DistributionResult | null>(null);
+  const [detail, setDetail] = useState<DetailPage | null>(null);
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const filter = { type, rangeDays, tenantId: tenantId || undefined };
+
+  // 打开时拉一次租户下拉。
+  useEffect(() => {
+    if (!state.capabilityOpen) return;
+    let cancelled = false;
+    void capabilityApi
+      .getTenants()
+      .then((r) => {
+        if (!cancelled) setTenants(r.list);
+      })
+      .catch(() => {
+        /* 租户下拉失败不阻断分析主流程 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [state.capabilityOpen]);
+
+  // 筛选条件变化（或面板打开）时重载所有分析数据。
+  useEffect(() => {
+    if (!state.capabilityOpen) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void (async () => {
+      try {
+        const [ov, tp, it, ivt, dist, dt] = await Promise.all([
+          capabilityApi.getOverview(filter),
+          capabilityApi.getTop("invokeCount", filter),
+          capabilityApi.getInstallTrend("installGrowth", filter),
+          capabilityApi.getInvokeTrend(filter),
+          capabilityApi.getDistribution("INSTALL_DIST", filter),
+          capabilityApi.getDetail(1, 10, filter),
+        ]);
+        if (cancelled) return;
+        setOverview(ov);
+        setTop(tp);
+        setInstallTrend(it);
+        setInvokeTrend(ivt);
+        setDistribution(dist);
+        setDetail(dt);
+      } catch (e) {
+        if (!cancelled) setError(errorMessage(e));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [state.capabilityOpen, type, rangeDays, tenantId]);
+
+  if (!state.capabilityOpen) return null;
+
+  async function handleSnapshot(): Promise<void> {
+    if (!state.activeProfile || busy) return;
+    setBusy(true);
+    try {
+      const res = await listProfilePlugins(state.activeProfile);
+      const items: CapUsageItem[] = (res.plugins || []).map((p) => ({
+        capCode: p.name,
+        capName: p.name,
+        capKind: "PLUGIN",
+        capVersion: String(p.version || "").replace(/[^0-9.]/g, "") || undefined,
+      }));
+      await capabilityApi.uploadUsed(items);
+      notifyUser(t("capability.snapshotOkTitle"), t("capability.snapshotOk", { count: items.length }));
+    } catch (e) {
+      notifyUser(t("capability.snapshotFailTitle"), t("capability.snapshotFail", { msg: errorMessage(e) }));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel" id="capability-panel" aria-label={t("capability.title")}>
+      <div className="panel-heading">
+        <div>
+          <span className="panel-kicker">CAPABILITY</span>
+          <h2>{t("capability.title")}</h2>
+        </div>
+        <div className="panel-actions">
+          <button
+            className="toolbar-button"
+            id="capability-snapshot-button"
+            disabled={busy || !state.activeProfile}
+            onClick={() => void handleSnapshot()}
+            title={state.activeProfile ? t("capability.snapshot") : t("capability.snapshotNoProfile")}
+          >
+            {busy ? t("capability.snapshotting") : t("capability.snapshot")}
+          </button>
+          <button className="icon-button" id="close-capability-button" title={t("capability.closeTitle")} onClick={closePanels}>
+            ×
+          </button>
+        </div>
+      </div>
+
+      <div className="cap-filterbar">
+        <div className="cap-seg" role="group" aria-label={t("capability.filterType")}>
+          {(["PLUGIN", "SKILL"] as CapType[]).map((tp) => (
+            <button
+              key={tp}
+              className={`cap-seg-btn${type === tp ? " active" : ""}`}
+              onClick={() => setType(tp)}
+            >
+              {tp === "PLUGIN" ? t("capability.typePlugin") : t("capability.typeSkill")}
+            </button>
+          ))}
+        </div>
+        <select
+          className="cap-select"
+          aria-label={t("capability.filterRange")}
+          value={rangeDays}
+          onChange={(e) => setRangeDays(Number(e.target.value))}
+        >
+          {RANGES.map((r) => (
+            <option key={r} value={r}>
+              {t(`capability.range${r}`)}
+            </option>
+          ))}
+        </select>
+        <select
+          className="cap-select"
+          aria-label={t("capability.filterTenant")}
+          value={tenantId}
+          onChange={(e) => setTenantId(e.target.value)}
+        >
+          {tenants.map((tn) => (
+            <option key={tn.id} value={tn.id}>
+              {tn.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {loading && <p className="setting-note">{t("capability.loading")}</p>}
+      {error && <p className="setting-note" style={{ color: "var(--danger)" }}>{error}</p>}
+
+      {!loading && !error && overview && (
+        <>
+          <div className="cap-metric-grid">
+            <div className="recipe-card cap-metric">
+              <span className="cap-metric-label">{t("capability.cardCount")}</span>
+              <span className="cap-metric-value">{overview.count}</span>
+              <span className="cap-metric-delta">{t("capability.weekRatio")} {delta(overview.weekRatio)}</span>
+            </div>
+            <div className="recipe-card cap-metric">
+              <span className="cap-metric-label">{t("capability.cardInstall")}</span>
+              <span className="cap-metric-value">{overview.installCount}</span>
+              <span className="cap-metric-delta">{t("capability.weekRatio")} {delta(overview.installWeekRatio)}</span>
+            </div>
+            <div className="recipe-card cap-metric">
+              <span className="cap-metric-label">{t("capability.cardInvoke")}</span>
+              <span className="cap-metric-value">{overview.invokeCount}</span>
+              <span className="cap-metric-delta">{t("capability.weekRatio")} {delta(overview.invokeWeekRatio)}</span>
+            </div>
+            <div className="recipe-card cap-metric">
+              <span className="cap-metric-label">{t("capability.cardUseRatio")}</span>
+              <span className="cap-metric-value">{pct(overview.useRatio)}</span>
+              <span className="cap-metric-delta">{t("capability.weekRatio")} {delta(overview.useRatioWeekRatio)}</span>
+            </div>
+          </div>
+
+          <div className="cap-section">
+            <h3>{t("capability.topTitle")}</h3>
+            {top && top.items.length > 0 ? (
+              <ul className="plugin-list">
+                {top.items.map((it, i) => (
+                  <li className="plugin-row" key={`${it.capCode}-${i}`}>
+                    <span className="plugin-name">
+                      {i + 1}. {it.name}
+                    </span>
+                    <span className="cap-bar-val">{it.value}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="setting-note">{t("capability.empty")}</p>
+            )}
+          </div>
+
+          <div className="cap-section">
+            <h3>{t("capability.trendInstall")}</h3>
+            {installTrend && (
+              <BarList
+                items={installTrend.items as unknown as Array<Record<string, unknown>>}
+                getLabel={(it) => String(it.date)}
+                getV={(it) => Number(it.installCount)}
+              />
+            )}
+          </div>
+
+          <div className="cap-section">
+            <h3>{t("capability.trendInvoke")}</h3>
+            {invokeTrend && (
+              <BarList
+                items={invokeTrend.items as unknown as Array<Record<string, unknown>>}
+                getLabel={(it) => String(it.date)}
+                getV={(it) => Number(it.invokeCount)}
+              />
+            )}
+          </div>
+
+          <div className="cap-section">
+            <h3>{t("capability.distribution")}</h3>
+            {distribution && (
+              <BarList
+                items={distribution.buckets as unknown as Array<Record<string, unknown>>}
+                getLabel={(it) => String(it.label)}
+                getV={(it) => Number(it.installCount)}
+              />
+            )}
+          </div>
+
+          <div className="cap-section">
+            <h3>{t("capability.detailTitle")}</h3>
+            {detail && detail.list.length > 0 ? (
+              <table className="cap-table">
+                <thead>
+                  <tr>
+                    <th>{t("capability.colName")}</th>
+                    <th>{t("capability.colType")}</th>
+                    <th>{t("capability.colInvoke")}</th>
+                    <th>{t("capability.colUser")}</th>
+                    <th>{t("capability.colUseRatio")}</th>
+                    <th>{t("capability.colInvokeRatio")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {detail.list.map((row) => (
+                    <tr key={row.capCode}>
+                      <td className="cap-cell-name">{row.name}</td>
+                      <td>{row.type}</td>
+                      <td>{row.invokeCount}</td>
+                      <td>{row.userCount}</td>
+                      <td>{pct(row.useRatio)}</td>
+                      <td>{pct(row.invokeSuccessRatio)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="setting-note">{t("capability.empty")}</p>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

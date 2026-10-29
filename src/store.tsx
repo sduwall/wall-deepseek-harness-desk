@@ -124,6 +124,7 @@ interface StoreState {
   settingsOpen: boolean;
   recipesOpen: boolean;
   pluginsOpen: boolean;
+  capabilityOpen: boolean;
   safeMode: boolean;
   onboardingOpen: boolean;
   recipeProgress: Record<string, PluginInstallStatus[]>;
@@ -185,6 +186,7 @@ function createInitialState(): StoreState {
     settingsOpen: false,
     recipesOpen: false,
     pluginsOpen: false,
+    capabilityOpen: false,
     safeMode: boolPref("safeMode", false),
     onboardingOpen: localStorage.getItem(ONBOARDING_STORAGE_KEY) !== "true",
     recipeProgress: {},
@@ -224,6 +226,7 @@ interface StoreContextValue {
   selectSettingsTab: (tab: string) => void;
   openLogs: () => void;
   openRecipes: () => void;
+  openCapabilityAnalytics: () => void;
   importRecipe: (name: string, bundles: string[]) => Promise<RecipeImportResult>;
   closePanels: () => void;
   clearLogs: () => Promise<void>;
@@ -389,7 +392,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   function closePanels(): void {
-    patch({ logsOpen: false, settingsOpen: false, recipesOpen: false, pluginsOpen: false });
+    patch({ logsOpen: false, settingsOpen: false, recipesOpen: false, pluginsOpen: false, capabilityOpen: false });
   }
 
   function closeOnboarding(): void {
@@ -409,6 +412,11 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
 
   function openRecipes(): void {
     patch({ recipesOpen: true });
+  }
+
+  // C3 能力生态分析：打开分析看板面板。
+  function openCapabilityAnalytics(): void {
+    patch({ capabilityOpen: true });
   }
 
   async function importRecipe(name: string, bundles: string[]): Promise<RecipeImportResult> {
@@ -1237,6 +1245,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         const unsubOpenLogs = await listen("open-logs", () => openLogs());
         const unsubOpenRecipes = await listen("open-recipes", () => openRecipes());
         const unsubOpenPlugins = await listen("open-plugins", () => openPlugins());
+        const unsubOpenCapability = await listen("open-capability", () => openCapabilityAnalytics());
         const unsubRecipeProgress = await listen(
           "recipe-import-progress",
           (event: { payload: RecipeImportProgress }) => {
@@ -1318,6 +1327,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
           unsubCheckDsh,
           unsubOpenLogs,
           unsubOpenRecipes,
+          unsubOpenCapability,
           unsubRecipeProgress,
           unsubStart,
           unsubRestart,
@@ -1423,6 +1433,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     selectSettingsTab,
     openLogs,
     openRecipes,
+    openCapabilityAnalytics,
     importRecipe,
     closePanels,
     clearLogs,
