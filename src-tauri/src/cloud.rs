@@ -280,17 +280,25 @@ async fn cloud_get<T: DeserializeOwned>(
 }
 
 /// 毫秒时间戳 → `yyyy-MM-ddTHH:mm:ss`（UTC），与 dsh-manager LocalDateTime 接受的 ISO 格式一致。
+/// 时间戳一律输出为"本机本地墙上时间"的 naive 字符串（不带时区偏移），格式
+/// `yyyy-MM-ddTHH:mm:ss`。后端 ReportRequest(loginTime/closeTime/reportTime) 与
+/// TrackEventDTO.timestamp 均为 LocalDateTime（无时区），按本地时间原样解析存储；
+/// 服务端 SERVER 模式下在线时长由 server LocalDateTime.now() 与客户端 loginTime 相减得到，
+/// 故客户端必须发本地时间（而非 UTC），否则跨时区部署会令心跳时长偏差一个时区偏移。
 fn fmt_ts(millis: i64) -> String {
     let secs = millis / 1000;
     let nanos = ((millis % 1000) * 1_000_000) as u32;
     match chrono::DateTime::from_timestamp(secs, nanos) {
-        Some(dt) => dt.format("%Y-%m-%dT%H:%M:%S").to_string(),
-        None => chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+        Some(dt) => dt
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string(),
+        None => chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
     }
 }
 
 fn now_ts() -> String {
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S").to_string()
+    chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
 /// 生成本次事件的幂等键（服务端据此去重）。
