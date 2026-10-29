@@ -52,6 +52,11 @@
     "allow-list-profile-plugins",
     "allow-uninstall-plugin",
     "allow-delete-profile",
-    "allow-notify-user"
+    "allow-notify-user",
+    "allow-get-cloud-config",
+    "allow-save-cloud-config",
+    "allow-cloud-status",
+    "allow-cloud-release-latest",
+    "allow-cloud-release-list"
   ]
 }

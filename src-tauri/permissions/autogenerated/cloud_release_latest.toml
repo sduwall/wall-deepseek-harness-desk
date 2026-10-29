@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-release-latest"
+description = "Enables the cloud_release_latest command without any pre-configured scope."
+commands.allow = ["cloud_release_latest"]
+
+[[permission]]
+identifier = "deny-cloud-release-latest"
+description = "Denies the cloud_release_latest command without any pre-configured scope."
+commands.deny = ["cloud_release_latest"]

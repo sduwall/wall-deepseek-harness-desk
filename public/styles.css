@@ -1410,3 +1410,57 @@ button:disabled {
   gap: 8px;
   flex-shrink: 0;
 }
+
+/* ===== 云端发布说明卡片 ===== */
+.cloud-release-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+}
+.cloud-release-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cloud-release-head strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+.cloud-release-head small {
+  color: var(--muted);
+}
+.cloud-release-title {
+  font-size: 13px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.cloud-release-notes {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  max-height: 220px;
+  overflow: auto;
+  background: var(--control);
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.cloud-release-notes pre {
+  white-space: pre-wrap;
+  margin: 0;
+}
+.cloud-release-notes :where(h1, h2, h3) {
+  font-size: 13px;
+  margin: 8px 0 4px;
+  color: var(--ink);
+}
+.cloud-release-notes ul,
+.cloud-release-notes ol {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.cloud-release-notes a {
+  color: var(--accent);
+}

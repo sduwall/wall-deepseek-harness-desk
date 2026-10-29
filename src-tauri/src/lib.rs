@@ -8,6 +8,7 @@ pub mod version;
 mod util;
 pub mod dsh;
 mod runtime;
+pub mod cloud;
 pub mod update;
 pub mod window;
 pub mod platform;
@@ -249,6 +250,11 @@ pub fn run() {
             dsh::uninstall_plugin,
             dsh::delete_profile,
             dsh::notify_user,
+            cloud::get_cloud_config,
+            cloud::save_cloud_config,
+            cloud::cloud_status,
+            cloud::cloud_release_latest,
+            cloud::cloud_release_list,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -59,6 +59,11 @@ fn main() {
             "uninstall_plugin",
             "delete_profile",
             "notify_user",
+            "get_cloud_config",
+            "save_cloud_config",
+            "cloud_status",
+            "cloud_release_latest",
+            "cloud_release_list",
         ]),
     ))
     .expect("failed to run tauri-build");

@@ -1,11 +1,36 @@
 import { useState, useEffect } from "react";
 import { useHarness } from "../store";
 
+interface CloudConfigView {
+  baseUrl: string;
+  token: string;
+}
+
+interface CloudStatus {
+  reachable: boolean;
+  authed: boolean;
+  message: string;
+  latestVersion: string | null;
+}
+
+interface ReleaseNote {
+  id: number;
+  version: string;
+  title: string;
+  releaseDate: string | null;
+  status: string;
+  latest: boolean;
+  newFlag: boolean;
+  contentMd: string;
+  contentHtml: string;
+}
+
 const TABS = [
   { id: "general", labelKey: "tabs.general", glyph: "M10 2.7v2M10 15.3v2M17.3 10h-2M4.7 10h-2M15.15 4.85l-1.4 1.4M6.25 13.75l-1.4 1.4M15.15 15.15l-1.4-1.4M6.25 6.25l-1.4-1.4" },
   { id: "updates", labelKey: "tabs.updates", glyph: "M15.9 7.2A6.4 6.4 0 0 0 4.4 5.1L3 6.5M3 3.6v2.9h2.9M4.1 12.8a6.4 6.4 0 0 0 11.5 2.1l1.4-1.4M17 16.4v-2.9h-2.9" },
   { id: "harness", labelKey: "tabs.harness", glyph: "M3.2 3.2h13.6v13.6H3.2zM8 7.4l4.7 2.6L8 12.6z" },
   { id: "profiles", labelKey: "tabs.profiles", glyph: "M12 2l-8 4 8 4 8-4-8-4zM4 10l8 4 8-4M4 14l8 4 8-4" },
+  { id: "cloud", labelKey: "tabs.cloud", glyph: "M7 16a4 4 0 0 1-.8-7.9A5 5 0 0 1 16 7.5 3.5 3.5 0 0 1 15.5 16H7z" },
   { id: "advanced", labelKey: "tabs.advanced", glyph: "M3.2 5.2h13.6M3.2 10h13.6M3.2 14.8h13.6" },
   { id: "about", labelKey: "tabs.about", glyph: "M10 10m-7 0a7 7 0M10 9.1v4.2M10 6.5h.01" },
 ] as const;
@@ -227,6 +252,18 @@ function UpdatesTab() {
   useEffect(() => {
     setMirrorDraft(source?.mirror ?? "");
   }, [source?.mirror]);
+  const [cloudRelease, setCloudRelease] = useState<ReleaseNote | null>(null);
+  const [cloudReleaseErr, setCloudReleaseErr] = useState<string | null>(null);
+  useEffect(() => {
+    (async () => {
+      try {
+        const note = (await call("cloud_release_latest")) as ReleaseNote;
+        setCloudRelease(note);
+      } catch (error) {
+        setCloudReleaseErr(String(error));
+      }
+    })();
+  }, [call]);
   return (
     <section className="settings-page" data-settings-page="updates" role="tabpanel">
       <div className="settings-list">
@@ -284,6 +321,38 @@ function UpdatesTab() {
         ) : (
           <p className="setting-note">{t("updates.sourceUnconfigured")}</p>
         )}
+        <div className="settings-section-heading">{t("cloud.section.release")}</div>
+        <p className="setting-note">{t("cloud.releaseDesc")}</p>
+        <div className="settings-group">
+          {cloudReleaseErr ? (
+            <p className="setting-note" style={{ color: "var(--danger)" }}>
+              {t("cloud.releaseLoadFail", { msg: cloudReleaseErr })}
+            </p>
+          ) : cloudRelease && cloudRelease.version ? (
+            <div className="setting-row stacked cloud-release-card" id="cloud-release-card">
+              <div className="cloud-release-head">
+                <strong>{cloudRelease.version}</strong>
+                {cloudRelease.latest ? <span className="profile-manage-badge">{t("cloud.releaseLatest")}</span> : null}
+                {cloudRelease.newFlag ? <span className="profile-manage-badge">{t("cloud.releaseNew")}</span> : null}
+                {cloudRelease.releaseDate ? (
+                  <small>{t("cloud.releaseDate")}：{cloudRelease.releaseDate}</small>
+                ) : null}
+              </div>
+              {cloudRelease.title ? <div className="cloud-release-title">{cloudRelease.title}</div> : null}
+              {cloudRelease.contentHtml ? (
+                <div
+                  className="cloud-release-notes"
+                  id="cloud-release-notes"
+                  dangerouslySetInnerHTML={{ __html: cloudRelease.contentHtml }}
+                />
+              ) : cloudRelease.contentMd ? (
+                <pre className="cloud-release-notes">{cloudRelease.contentMd}</pre>
+              ) : null}
+            </div>
+          ) : (
+            <p className="setting-note">{t("cloud.releaseEmpty")}</p>
+          )}
+        </div>
         <div className="settings-section-heading">{t("updates.section.app")}</div>
         <div className="settings-group">
           <div className="setting-row stacked update-setting-row">
@@ -564,6 +633,130 @@ function ProfilesTab() {
   );
 }
 
+function CloudTab() {
+  const { state, t, call } = useHarness();
+  const [baseUrl, setBaseUrl] = useState("");
+  const [token, setToken] = useState("");
+  const [status, setStatus] = useState<CloudStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [saveMsg, setSaveMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const cfg = (await call("get_cloud_config")) as CloudConfigView;
+        setBaseUrl(cfg.baseUrl);
+        setToken(cfg.token);
+      } catch {
+        /* 忽略：使用默认空值，用户手动填写 */
+      }
+    })();
+  }, [call]);
+
+  async function testConnection() {
+    setBusy(true);
+    setSaveMsg(null);
+    try {
+      const s = (await call("cloud_status")) as CloudStatus;
+      setStatus(s);
+    } catch (error) {
+      setStatus({ reachable: false, authed: false, message: String(error), latestVersion: null });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save() {
+    setBusy(true);
+    setSaveMsg(null);
+    try {
+      const cfg = (await call("save_cloud_config", { baseUrl, token })) as CloudConfigView;
+      setBaseUrl(cfg.baseUrl);
+      setToken(cfg.token);
+      setSaveMsg(t("cloud.savedToast"));
+    } catch (error) {
+      setSaveMsg(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="settings-page" data-settings-page="cloud" role="tabpanel">
+      <div className="settings-list">
+        <div className="settings-section-heading">{t("cloud.title")}</div>
+        <p className="setting-note">{t("cloud.sectionDesc")}</p>
+        <div className="settings-group">
+          <label className="setting-row">
+            <span>
+              <strong>{t("cloud.baseUrl")}</strong>
+            </span>
+            <span className="setting-row-inline">
+              <input
+                type="text"
+                id="cloud-base-url"
+                placeholder={t("cloud.baseUrlPlaceholder")}
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+              />
+            </span>
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("cloud.token")}</strong>
+            </span>
+            <span className="setting-row-inline">
+              <input
+                type="text"
+                id="cloud-token"
+                placeholder={t("cloud.tokenPlaceholder")}
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+              />
+            </span>
+          </label>
+          <div className="setting-row stacked">
+            <span>
+              <strong>{t("cloud.testConnection")}</strong>
+              <small>
+                {status
+                  ? status.message
+                  : t("cloud.statusDisconnected")}
+              </small>
+            </span>
+            <div className="setting-actions">
+              <button
+                className="toolbar-button"
+                id="cloud-test-button"
+                disabled={busy}
+                onClick={() => void testConnection()}
+              >
+                {t("cloud.testConnection")}
+              </button>
+              <button
+                className="toolbar-button"
+                id="cloud-save-button"
+                disabled={busy}
+                onClick={() => void save()}
+              >
+                {t("cloud.save")}
+              </button>
+            </div>
+            {status ? (
+              <small style={{ color: status.reachable ? "var(--green)" : "var(--danger)" }}>
+                {status.reachable
+                  ? t("cloud.statusConnected", { version: status.latestVersion || "—" })
+                  : t("cloud.statusDisconnected")}
+              </small>
+            ) : null}
+            {saveMsg ? <small>{saveMsg}</small> : null}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function AdvancedTab() {
   const { state, t, installRuntime, refreshRuntime, openRuntimeDirectory, openLogsDirectory, setMemorySaver, setMemorySaverUnfocus, setMemorySaverRecycle, setNotifyEnabled, setNotifyTask, setNotifyInteraction } =
     useHarness();
@@ -708,6 +901,7 @@ export function SettingsPanel() {
           {tab === "updates" && <UpdatesTab />}
           {tab === "harness" && <HarnessTab />}
           {tab === "profiles" && <ProfilesTab />}
+          {tab === "cloud" && <CloudTab />}
           {tab === "advanced" && <AdvancedTab />}
           {tab === "about" && <AboutTab />}
         </div>

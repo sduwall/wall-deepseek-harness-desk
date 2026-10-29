@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-cloud-config"
+description = "Enables the get_cloud_config command without any pre-configured scope."
+commands.allow = ["get_cloud_config"]
+
+[[permission]]
+identifier = "deny-get-cloud-config"
+description = "Denies the get_cloud_config command without any pre-configured scope."
+commands.deny = ["get_cloud_config"]
