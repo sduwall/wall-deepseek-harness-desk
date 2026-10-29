@@ -114,6 +114,12 @@ pub fn run() {
         active_profile: Arc::new(Mutex::new("web".to_string())),
         last_profile_is_web: Arc::new(AtomicBool::new(true)),
         last_stderr: Arc::new(Mutex::new(String::new())),
+        app_start_time: Arc::new(std::sync::atomic::AtomicI64::new(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0),
+        )),
     };
 
     tauri::Builder::default()
@@ -151,6 +157,13 @@ pub fn run() {
                 app.handle().clone(),
                 app.state::<HarnessState>().inner().clone(),
             );
+            // 遥测会话：启动上报(LOGIN)+启动埋点+定时心跳(HEARTBEAT)。失败仅记录，不阻塞。
+            {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    cloud::run_telemetry_session(app_handle).await;
+                });
+            }
             Ok(())
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -255,6 +268,7 @@ pub fn run() {
             cloud::cloud_status,
             cloud::cloud_release_latest,
             cloud::cloud_release_list,
+            cloud::set_telemetry_enabled,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -283,17 +297,60 @@ pub fn run() {
                             .store(false, Ordering::Release);
                         state.stop_requested.store(true, Ordering::Release);
                         stop_harness_inner(app, &state);
+                        spawn_close_report(app, state.inner());
                     }
                 }
                 RunEvent::Exit => {
                     let state = app.state::<HarnessState>();
                     state.stop_requested.store(true, Ordering::Release);
                     stop_harness_inner(app, &state);
+                    spawn_close_report(app, state.inner());
                 }
                 _ => {}
             }
         });
-}
+    }
+
+    /// 退出时异步上报 CLOSE（携带在线时长与崩溃 stderr），尽力而为、不阻塞退出。
+    fn spawn_close_report(app: &AppHandle, state: &HarnessState) {
+        let app_handle = app.clone();
+        let st = state.clone();
+        tauri::async_runtime::spawn(async move {
+            let login = st
+                .app_start_time
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let online = if login > 0 { (now - login) / 1000 } else { 0 };
+            let exc = st
+                .last_stderr
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let exc = if exc.trim().is_empty() { None } else { Some(exc) };
+            let _ = cloud::cloud_session_report(
+                &app_handle,
+                "CLOSE",
+                env!("CARGO_PKG_VERSION"),
+                login,
+                Some(now),
+                Some(online),
+                exc,
+            )
+            .await;
+            let _ = cloud::cloud_track(
+                &app_handle,
+                &[cloud::TrackEventInput {
+                    entry_key: "app_close".to_string(),
+                    message_id: cloud::new_message_id(),
+                    extra: Default::default(),
+                }],
+            )
+            .await;
+        });
+    }
 
 
 

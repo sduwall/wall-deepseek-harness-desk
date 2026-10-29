@@ -337,6 +337,8 @@ const messages = {
     "cloud.releaseNotes": "发布说明",
     "cloud.releaseEmpty": "暂无已发布的版本。",
     "cloud.releaseLoadFail": "加载云端发布说明失败：{msg}",
+    "cloud.telemetry": "发送匿名使用遥测",
+    "cloud.telemetryDesc": "向云端上报启动、心跳与崩溃事件，用于改进稳定性；可随时关闭。",
   },
   en: {
     "startup.title.starting": "Starting Wall Harness…",
@@ -646,6 +648,8 @@ const messages = {
     "cloud.releaseNotes": "Release notes",
     "cloud.releaseEmpty": "No published releases yet.",
     "cloud.releaseLoadFail": "Failed to load cloud release notes: {msg}",
+    "cloud.telemetry": "Send anonymous usage telemetry",
+    "cloud.telemetryDesc": "Reports launch, heartbeat and crash events to the cloud to improve stability. Can be disabled at any time.",
   },
 };
 

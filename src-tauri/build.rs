@@ -64,6 +64,7 @@ fn main() {
             "cloud_status",
             "cloud_release_latest",
             "cloud_release_list",
+            "set_telemetry_enabled",
         ]),
     ))
     .expect("failed to run tauri-build");

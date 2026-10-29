@@ -57,6 +57,7 @@
     "allow-save-cloud-config",
     "allow-cloud-status",
     "allow-cloud-release-latest",
-    "allow-cloud-release-list"
+    "allow-cloud-release-list",
+    "allow-set-telemetry-enabled"
   ]
 }

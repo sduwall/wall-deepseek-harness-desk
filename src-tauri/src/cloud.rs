@@ -2,15 +2,22 @@
 //! 但流程按标准云端进行）。所有受保护接口使用 `Authorization: Bearer <token>`
 //! 鉴权；统一响应体为 `ApiResult { code, message, data }`，`code == 0` 表示成功。
 //!
-//! 当前实现 C0 基础 + C2 更新发布说明（ReleaseController）。后续 C3/C4 直接在
-//! 本模块的 `cloud_post` 封装上追加命令即可。
+//! 当前实现：C0 基础 + C2 更新发布说明（ReleaseController）+ C4 遥测
+//! （session 上报 / track 批量埋点 / track 配置拉取）。C1/C3 后续在此模块的
+//! `cloud_post`/`cloud_get` 封装上追加即可。
 
 use crate::prelude::*;
+use chrono;
+use network_interface::{NetworkInterface, NetworkInterfaceConfig};
 use serde::de::DeserializeOwned;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 const CLOUD_CONFIG_FILE: &str = "cloud.json";
 const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8080";
 const DEFAULT_TOKEN: &str = "dsh-manager-token-2026";
+const APP_ID: &str = "WallHarnessDesk";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +26,9 @@ pub(crate) struct CloudConfig {
     pub base_url: String,
     #[serde(default = "default_token")]
     pub token: String,
+    /// 是否向云端上报匿名使用遥测（启动/心跳/崩溃）。默认开启，可在设置中关闭。
+    #[serde(default = "default_true")]
+    pub telemetry_enabled: bool,
 }
 
 fn default_base_url() -> String {
@@ -29,11 +39,16 @@ fn default_token() -> String {
     DEFAULT_TOKEN.to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for CloudConfig {
     fn default() -> Self {
         CloudConfig {
             base_url: DEFAULT_BASE_URL.to_string(),
             token: DEFAULT_TOKEN.to_string(),
+            telemetry_enabled: true,
         }
     }
 }
@@ -43,6 +58,7 @@ impl Default for CloudConfig {
 pub(crate) struct CloudConfigView {
     pub base_url: String,
     pub token: String,
+    pub telemetry_enabled: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,6 +114,22 @@ pub(crate) struct CloudStatusView {
     pub latest_version: Option<String>,
 }
 
+/// dsh-manager `/api/v1/track/config` 返回（仅用需要的字段，未知字段忽略）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub(crate) struct TrackConfigView {
+    pub enabled: Option<bool>,
+    pub sample_rate: f64,
+}
+
+/// 单条埋点事件的输入（服务端要求 `entryDetail.messageId` 作为幂等键）。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TrackEventInput {
+    pub entry_key: String,
+    pub message_id: String,
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 fn cloud_config_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
@@ -116,12 +148,22 @@ pub(crate) fn load_cloud_config(app: &AppHandle) -> CloudConfig {
     }
 }
 
+fn write_cloud_config(app: &AppHandle, cfg: &CloudConfig) -> Result<(), String> {
+    let path = cloud_config_path(app)?;
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("序列化云端配置失败：{e}"))?;
+    fs::write(&path, format!("{json}\n")).map_err(|e| format!("写入云端配置失败：{e}"))
+}
+
 #[tauri::command]
 pub(crate) fn get_cloud_config(app: AppHandle) -> CloudConfigView {
     let cfg = load_cloud_config(&app);
     CloudConfigView {
         base_url: cfg.base_url,
         token: cfg.token,
+        telemetry_enabled: cfg.telemetry_enabled,
     }
 }
 
@@ -135,26 +177,33 @@ pub(crate) fn save_cloud_config(
     if base_url.is_empty() {
         return Err("云端地址不能为空。".to_string());
     }
-    if !base_url
-        .to_ascii_lowercase()
-        .starts_with("http://")
+    if !base_url.to_ascii_lowercase().starts_with("http://")
         && !base_url.to_ascii_lowercase().starts_with("https://")
     {
         return Err("云端地址须以 http(s):// 开头。".to_string());
     }
-    let cfg = CloudConfig {
-        base_url: base_url.to_string(),
-        token: token.trim().to_string(),
-    };
-    let path = cloud_config_path(&app)?;
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| format!("序列化云端配置失败：{e}"))?;
-    fs::write(&path, format!("{json}\n")).map_err(|e| format!("写入云端配置失败：{e}"))?;
+    // 保留既有的遥测开关，仅更新地址与令牌。
+    let mut cfg = load_cloud_config(&app);
+    cfg.base_url = base_url.to_string();
+    cfg.token = token.trim().to_string();
+    write_cloud_config(&app, &cfg)?;
     Ok(CloudConfigView {
         base_url: cfg.base_url,
         token: cfg.token,
+        telemetry_enabled: cfg.telemetry_enabled,
+    })
+}
+
+/// 设置遥测开关并落盘（与 save_cloud_config 共用同一份云端配置）。
+#[tauri::command]
+pub(crate) fn set_telemetry_enabled(app: AppHandle, enabled: bool) -> Result<CloudConfigView, String> {
+    let mut cfg = load_cloud_config(&app);
+    cfg.telemetry_enabled = enabled;
+    write_cloud_config(&app, &cfg)?;
+    Ok(CloudConfigView {
+        base_url: cfg.base_url,
+        token: cfg.token,
+        telemetry_enabled: cfg.telemetry_enabled,
     })
 }
 
@@ -167,7 +216,7 @@ async fn cloud_post<T: DeserializeOwned>(
     let base = config.base_url.trim_end_matches('/');
     let url = format!("{base}{path}");
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(10))
         .no_proxy()
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
@@ -190,6 +239,246 @@ async fn cloud_post<T: DeserializeOwned>(
         return Err(api.message);
     }
     api.data.ok_or_else(|| "云端返回数据为空".to_string())
+}
+
+/// 通用 GET 封装：附加 Bearer 鉴权头，解析 `ApiResult` 信封并返回 `data`。
+async fn cloud_get<T: DeserializeOwned>(
+    config: &CloudConfig,
+    path: &str,
+    query: &[(&str, &str)],
+) -> Result<T, String> {
+    let base = config.base_url.trim_end_matches('/');
+    let mut url = format!("{base}{path}");
+    if !query.is_empty() {
+        let q: Vec<String> = query.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+        url.push('?');
+        url.push_str(&q.join("&"));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", config.token))
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("请求云端失败（{url}）：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("云端返回 HTTP {}", resp.status()));
+    }
+    let api: ApiResult<T> = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析云端响应失败：{e}"))?;
+    if api.code != 0 {
+        return Err(api.message);
+    }
+    api.data.ok_or_else(|| "云端返回数据为空".to_string())
+}
+
+/// 毫秒时间戳 → `yyyy-MM-ddTHH:mm:ss`（UTC），与 dsh-manager LocalDateTime 接受的 ISO 格式一致。
+fn fmt_ts(millis: i64) -> String {
+    let secs = millis / 1000;
+    let nanos = ((millis % 1000) * 1_000_000) as u32;
+    match chrono::DateTime::from_timestamp(secs, nanos) {
+        Some(dt) => dt.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        None => chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+    }
+}
+
+fn now_ts() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+/// 生成本次事件的幂等键（服务端据此去重）。
+pub(crate) fn new_message_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("evt-{nanos}")
+}
+
+/// 本机 MAC 地址（后端 clientId 期望硬件 MAC；取第一个非回环、非零地址）。
+/// 极端情况下回退到持久化的随机设备标识。
+pub(crate) fn local_client_id(app: &AppHandle) -> String {
+    if let Ok(ifaces) = NetworkInterface::show() {
+        for iface in ifaces {
+            if iface.name == "lo" || iface.name.starts_with("lo") {
+                continue;
+            }
+            if let Some(mac) = iface.mac_addr {
+                let m = mac.to_string();
+                if !m.starts_with("00:00:00") {
+                    return m;
+                }
+            }
+        }
+    }
+    fallback_device_id(app)
+}
+
+/// 本机首个非回环、非链路本地 IPv4（服务端在缺失时从请求头兜底，故可空）。
+pub(crate) fn local_client_ip(_app: &AppHandle) -> String {
+    if let Ok(ifaces) = NetworkInterface::show() {
+        for iface in ifaces {
+            if iface.name.starts_with("lo") {
+                continue;
+            }
+            for addr in &iface.addr {
+                if let network_interface::Addr::V4(v4) = addr {
+                    let ip = v4.ip.to_string();
+                    if !ip.starts_with("127.") && !ip.starts_with("169.254.") {
+                        return ip;
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+/// 持久化随机设备标识，作为 MAC 不可用时的兜底 clientId。
+fn fallback_device_id(app: &AppHandle) -> String {
+    if let Ok(dir) = app.path().app_data_dir() {
+        let p = dir.join("device_id");
+        if let Ok(s) = fs::read_to_string(&p) {
+            let s = s.trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+        let dur = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let mut hasher = DefaultHasher::new();
+        dur.hash(&mut hasher);
+        std::process::id().hash(&mut hasher);
+        let id = format!("dev-{:016x}", hasher.finish());
+        let _ = fs::write(&p, &id);
+        return id;
+    }
+    "dev-unknown".to_string()
+}
+
+/// 会话状态上报（LOGIN / HEARTBEAT / CLOSE）。失败仅记录，不影响主流程。
+pub(crate) async fn cloud_session_report(
+    app: &AppHandle,
+    report_type: &str,
+    client_version: &str,
+    login_time: i64,
+    close_time: Option<i64>,
+    online_duration: Option<i64>,
+    exception_info: Option<String>,
+) -> Result<(), String> {
+    let cfg = load_cloud_config(app);
+    if !cfg.telemetry_enabled || cfg.base_url.trim().is_empty() {
+        return Ok(());
+    }
+    let body = serde_json::json!({
+        "reportType": report_type,
+        "clientId": local_client_id(app),
+        "clientVersion": client_version,
+        "userIp": local_client_ip(app),
+        "loginTime": fmt_ts(login_time),
+        "closeTime": close_time.map(fmt_ts),
+        "onlineDuration": online_duration,
+        "exceptionInfo": exception_info,
+        "reportTime": now_ts(),
+    });
+    match cloud_post::<serde_json::Value>(&cfg, "/api/v1/client/session/report", body).await {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            eprintln!("[cloud] session report {report_type} 失败：{e}");
+            Err(e)
+        }
+    }
+}
+
+/// 批量埋点上报（单批最多 20 条，超出自动分片）。
+pub(crate) async fn cloud_track(app: &AppHandle, events: &[TrackEventInput]) -> Result<(), String> {
+    if events.is_empty() {
+        return Ok(());
+    }
+    let cfg = load_cloud_config(app);
+    if !cfg.telemetry_enabled || cfg.base_url.trim().is_empty() {
+        return Ok(());
+    }
+    let client_id = local_client_id(app);
+    let client_ip = local_client_ip(app);
+    let now = now_ts();
+    for chunk in events.chunks(20) {
+        let mut batch = Vec::with_capacity(chunk.len());
+        for ev in chunk {
+            let mut detail = serde_json::Map::new();
+            detail.insert("messageId".into(), serde_json::Value::String(ev.message_id.clone()));
+            detail.insert("event".into(), serde_json::Value::String(ev.entry_key.clone()));
+            for (k, v) in &ev.extra {
+                detail.insert(k.clone(), v.clone());
+            }
+            batch.push(serde_json::json!({
+                "entry_key": ev.entry_key,
+                "appId": APP_ID,
+                "clientId": client_id,
+                "clientIp": client_ip,
+                "timestamp": now,
+                "entry_detail": detail,
+            }));
+        }
+        let body = serde_json::json!({ "batch": batch });
+        if let Err(e) = cloud_post::<serde_json::Value>(&cfg, "/api/v1/track", body).await {
+            eprintln!("[cloud] track 上报失败：{e}");
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// 拉取埋点采集配置（采样/开关），目前仅作诊断日志。
+pub(crate) async fn cloud_track_config(app: &AppHandle) -> Result<TrackConfigView, String> {
+    let cfg = load_cloud_config(app);
+    cloud_get::<TrackConfigView>(&cfg, "/api/v1/track/config", &[("appId", APP_ID)]).await
+}
+
+/// 启动遥测会话：LOGIN 上报 + 启动埋点 + 心跳（每 5 分钟 HEARTBEAT）。
+/// 在 Tauri 异步运行时中 spawn，失败仅记录。
+pub(crate) async fn run_telemetry_session(app: AppHandle) {
+    let cfg = load_cloud_config(&app);
+    if !cfg.telemetry_enabled || cfg.base_url.trim().is_empty() {
+        return;
+    }
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    let login_time = app
+        .state::<crate::models::HarnessState>()
+        .app_start_time
+        .load(std::sync::atomic::Ordering::Relaxed);
+
+    let _ = cloud_session_report(&app, "LOGIN", &version, login_time, None, None, None).await;
+    let _ = cloud_track(
+        &app,
+        &[TrackEventInput {
+            entry_key: "app_launch".to_string(),
+            message_id: new_message_id(),
+            extra: Default::default(),
+        }],
+    )
+    .await;
+    if let Ok(view) = cloud_track_config(&app).await {
+        eprintln!(
+            "[cloud] track config: enabled={:?} sample_rate={}",
+            view.enabled, view.sample_rate
+        );
+    }
+
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        let _ = cloud_session_report(&app, "HEARTBEAT", &version, login_time, None, None, None).await;
+    }
 }
 
 #[tauri::command]

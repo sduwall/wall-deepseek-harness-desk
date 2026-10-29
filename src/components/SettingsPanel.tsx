@@ -4,6 +4,7 @@ import { useHarness } from "../store";
 interface CloudConfigView {
   baseUrl: string;
   token: string;
+  telemetryEnabled?: boolean;
 }
 
 interface CloudStatus {
@@ -640,6 +641,7 @@ function CloudTab() {
   const [status, setStatus] = useState<CloudStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
+  const [telemetryEnabled, setTelemetryEnabled] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -647,6 +649,7 @@ function CloudTab() {
         const cfg = (await call("get_cloud_config")) as CloudConfigView;
         setBaseUrl(cfg.baseUrl);
         setToken(cfg.token);
+        setTelemetryEnabled(Boolean(cfg.telemetryEnabled));
       } catch {
         /* 忽略：使用默认空值，用户手动填写 */
       }
@@ -751,6 +754,27 @@ function CloudTab() {
             ) : null}
             {saveMsg ? <small>{saveMsg}</small> : null}
           </div>
+          <label className="setting-row">
+            <span>
+              <strong>{t("cloud.telemetry")}</strong>
+              <small>{t("cloud.telemetryDesc")}</small>
+            </span>
+            <input
+              type="checkbox"
+              id="cloud-telemetry-toggle"
+              checked={telemetryEnabled}
+              onChange={(e) =>
+                void (async () => {
+                  try {
+                    const cfg = (await call("set_telemetry_enabled", { enabled: e.target.checked })) as CloudConfigView;
+                    setTelemetryEnabled(Boolean(cfg.telemetryEnabled));
+                  } catch {
+                    /* 忽略：开关状态保持本地值 */
+                  }
+                })()
+              }
+            />
+          </label>
         </div>
       </div>
     </section>

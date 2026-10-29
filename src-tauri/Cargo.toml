@@ -48,6 +48,8 @@ sha2 = "0.10"
 axum = { version = "0.7", features = ["ws"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "util"] }
+# 取本机 MAC / IP 作为遥测 clientId（失败回退持久随机标识）。
+network-interface = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
