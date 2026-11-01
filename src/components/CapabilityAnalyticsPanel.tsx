@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useHarness } from "../store";
+import { LazyErrorBoundary } from "./LazyErrorBoundary";
 import {
   capabilityApi,
   type CapType,
@@ -14,6 +15,26 @@ import {
 } from "../lib/capabilityApi";
 
 const RANGES = [7, 30, 90];
+
+/**
+ * recharts 走懒加载（标准实践）：图表实现隔离在独立模块，
+ * 打包成独立 chunk —— 只有真正要渲染趋势图时才下载/解析，
+ * 首屏主包不再包含 recharts + d3。
+ */
+const LazyTrendChart = lazy(() => import("./CapabilityTrendChart"));
+
+/** 图表 chunk 预取：面板打开即在后台拉取，等数据到达时图表秒出。 */
+function prefetchTrendChart(): void {
+  void import("./CapabilityTrendChart").catch(() => {
+    /* 预取失败忽略，真正渲染时 lazy 会再次尝试 */
+  });
+}
+
+/** 图表加载中的骨架屏（占位高度与真实图表一致，避免布局跳动）。 */
+function ChartSkeleton() {
+  return <div className="cap-chart-skeleton" aria-hidden="true" />;
+}
+
 
 function errorMessage(e: unknown): string {
   if (e instanceof Error) return e.message;
@@ -86,9 +107,11 @@ export function CapabilityAnalyticsPanel() {
 
   const filter = { type, rangeDays, tenantId: tenantId || undefined };
 
-  // 打开时拉一次租户下拉。
+  // 打开时拉一次租户下拉，同时预取图表 chunk（recharts 体积大，
+  // 后台预取让趋势图在数据到达时无需等待加载）。
   useEffect(() => {
     if (!state.capabilityOpen) return;
+    prefetchTrendChart();
     let cancelled = false;
     void capabilityApi
       .getTenants()
@@ -220,6 +243,7 @@ export function CapabilityAnalyticsPanel() {
         </select>
       </div>
 
+      <div className="cap-scroll">
       {loading && <p className="setting-note">{t("capability.loading")}</p>}
       {error && <p className="setting-note" style={{ color: "var(--danger)" }}>{error}</p>}
 
@@ -269,22 +293,34 @@ export function CapabilityAnalyticsPanel() {
           <div className="cap-section">
             <h3>{t("capability.trendInstall")}</h3>
             {installTrend && (
-              <BarList
-                items={installTrend.items as unknown as Array<Record<string, unknown>>}
-                getLabel={(it) => String(it.date)}
-                getV={(it) => Number(it.installCount)}
-              />
+              <LazyErrorBoundary fallback={t("capability.chartLoadFailed")} retryLabel={t("common.retry")}>
+                <Suspense fallback={<ChartSkeleton />}>
+                  <LazyTrendChart
+                    items={installTrend.items as unknown as Array<Record<string, unknown>>}
+                    getLabel={(it) => String(it.date)}
+                    getV={(it) => Number(it.installCount)}
+                    variant="install"
+                    emptyText={t("capability.empty")}
+                  />
+                </Suspense>
+              </LazyErrorBoundary>
             )}
           </div>
 
           <div className="cap-section">
             <h3>{t("capability.trendInvoke")}</h3>
             {invokeTrend && (
-              <BarList
-                items={invokeTrend.items as unknown as Array<Record<string, unknown>>}
-                getLabel={(it) => String(it.date)}
-                getV={(it) => Number(it.invokeCount)}
-              />
+              <LazyErrorBoundary fallback={t("capability.chartLoadFailed")} retryLabel={t("common.retry")}>
+                <Suspense fallback={<ChartSkeleton />}>
+                  <LazyTrendChart
+                    items={invokeTrend.items as unknown as Array<Record<string, unknown>>}
+                    getLabel={(it) => String(it.date)}
+                    getV={(it) => Number(it.invokeCount)}
+                    variant="invoke"
+                    emptyText={t("capability.empty")}
+                  />
+                </Suspense>
+              </LazyErrorBoundary>
             )}
           </div>
 
@@ -332,6 +368,7 @@ export function CapabilityAnalyticsPanel() {
           </div>
         </>
       )}
+      </div>
     </section>
   );
 }

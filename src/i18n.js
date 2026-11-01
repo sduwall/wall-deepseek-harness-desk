@@ -48,6 +48,7 @@ const messages = {
     "common.stopped": "已停止",
     "common.failed": "启动失败",
     "common.restart": "重新启动",
+    "common.retry": "重试",
     "common.viewLogs": "查看日志",
     "common.start": "启动 Harness",
     "common.started": "已启动",
@@ -119,6 +120,7 @@ const messages = {
     "capability.colInvokeRatio": "调用成功率",
     "capability.empty": "暂无数据",
     "capability.loading": "加载中…",
+    "capability.chartLoadFailed": "趋势图加载失败",
 
     // Settings
     "settings.title": "设置",
@@ -407,6 +409,7 @@ const messages = {
     "common.stopped": "Stopped",
     "common.failed": "Failed to start",
     "common.restart": "Restart",
+    "common.retry": "Retry",
     "common.viewLogs": "View logs",
     "common.start": "Start Harness",
     "common.started": "Started",
@@ -476,6 +479,7 @@ const messages = {
     "capability.colInvokeRatio": "Invoke %",
     "capability.empty": "No data",
     "capability.loading": "Loading…",
+    "capability.chartLoadFailed": "Failed to load the trend chart",
 
     "settings.title": "Settings",
     "settings.category": "Settings categories",

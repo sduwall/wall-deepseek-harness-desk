@@ -38,5 +38,15 @@ export default defineConfig({
     outDir: "../dist",
     emptyOutDir: true,
     sourcemap: false,
+    // recharts + d3 体积较大（min 后约 500KB）。图表实现隔离在独立模块并用
+    // React.lazy 动态引入，Rollup 会沿动态 import 边界自动切出异步 chunk，
+    // 首屏主包不含图表库。
+    //
+    // 注意：这里刻意不用 manualChunks 强制分包。Rollup 4 的 manualChunks
+    // 默认会把被指派模块的依赖一并吸进该 chunk（onlyExplicitManualChunks=false），
+    // 导致 react/react-dom 被拖进图表 chunk、首屏反而静态依赖它。依赖动态
+    // import 边界自动切分才是正确姿势。
+    // 图表库单包超过 500KB 属正常，把告警阈值上调到 1024 消除噪音。
+    chunkSizeWarningLimit: 1024,
   },
 });
