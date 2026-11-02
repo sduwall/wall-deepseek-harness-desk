@@ -635,13 +635,56 @@ function ProfilesTab() {
 }
 
 function CloudTab() {
-  const { state, t, call } = useHarness();
+  const { state, t, call, configSyncUpload, configSyncDownload, fetchDeviceId } = useHarness();
   const [baseUrl, setBaseUrl] = useState("");
   const [token, setToken] = useState("");
   const [status, setStatus] = useState<CloudStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const [telemetryEnabled, setTelemetryEnabled] = useState(false);
+  const [deviceId, setDeviceId] = useState<string>("");
+  const [lastSyncAt, setLastSyncAt] = useState<string>("");
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        setDeviceId(await fetchDeviceId());
+      } catch {
+        /* 忽略：设备指纹不可用时仅不展示 */
+      }
+      try {
+        setLastSyncAt(localStorage.getItem("configSyncLastAt") || "");
+      } catch {
+        /* 忽略 */
+      }
+    })();
+  }, [fetchDeviceId]);
+
+  async function handleSyncUpload(): Promise<void> {
+    setBusy(true);
+    setSyncMsg(null);
+    try {
+      const ts = await configSyncUpload();
+      setLastSyncAt(ts);
+    } catch {
+      /* 错误已由 store 以 toast 反馈 */
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSyncDownload(): Promise<void> {
+    setBusy(true);
+    setSyncMsg(null);
+    try {
+      await configSyncDownload();
+    } catch {
+      /* 错误已由 store 以 toast 反馈 */
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     (async () => {
@@ -775,6 +818,46 @@ function CloudTab() {
               }
             />
           </label>
+        </div>
+
+        <div className="settings-section-heading">{t("cloud.sync.title")}</div>
+        <p className="setting-note">{t("cloud.sync.desc")}</p>
+        <div className="settings-group">
+          <div className="setting-row stacked">
+            <span>
+              <strong>{t("cloud.sync.device")}</strong>
+              <small>
+                {deviceId
+                  ? `${deviceId.slice(0, 8)}…${deviceId.slice(-4)}`
+                  : t("cloud.sync.loadingDevice")}
+              </small>
+            </span>
+          </div>
+          <div className="setting-row stacked">
+            <span>
+              <strong>{t("cloud.sync.lastSync")}</strong>
+              <small>{lastSyncAt ? lastSyncAt : t("cloud.sync.never")}</small>
+            </span>
+          </div>
+          <div className="setting-actions">
+            <button
+              className="toolbar-button"
+              id="sync-upload-button"
+              disabled={busy}
+              onClick={() => void handleSyncUpload()}
+            >
+              {t("cloud.sync.backup")}
+            </button>
+            <button
+              className="toolbar-button"
+              id="sync-download-button"
+              disabled={busy}
+              onClick={() => void handleSyncDownload()}
+            >
+              {t("cloud.sync.restore")}
+            </button>
+          </div>
+          {syncMsg ? <small>{syncMsg}</small> : null}
         </div>
       </div>
     </section>

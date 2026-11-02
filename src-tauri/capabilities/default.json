@@ -60,6 +60,9 @@
     "allow-cloud-release-list",
     "allow-set-telemetry-enabled",
     "allow-cloud-capability-get",
-    "allow-cloud-capability-upload"
+    "allow-cloud-capability-upload",
+    "allow-config-sync-upload",
+    "allow-config-sync-download",
+    "allow-get-device-id"
   ]
 }

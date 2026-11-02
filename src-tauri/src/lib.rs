@@ -9,6 +9,7 @@ mod util;
 pub mod dsh;
 mod runtime;
 pub mod cloud;
+pub mod sync;
 pub mod update;
 pub mod window;
 pub mod platform;
@@ -272,6 +273,9 @@ pub fn run() {
             cloud::set_telemetry_enabled,
             cloud::cloud_capability_get,
             cloud::cloud_capability_upload,
+            sync::config_sync_upload,
+            sync::config_sync_download,
+            sync::get_device_id,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

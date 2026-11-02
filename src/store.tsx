@@ -14,6 +14,7 @@ import { applyColorScheme, watchColorScheme, rememberColorScheme } from "./lib/t
 import { DEFAULT_ZOOM, ZOOM_STEP, clampZoom, zoomFromShortcut } from "./zoom.js";
 import { notificationPrefsPayload } from "./notification-prefs.js";
 import { shouldShowAppUpdateBanner } from "./update-banner.js";
+import { configSyncUpload as apiConfigSyncUpload, configSyncDownload as apiConfigSyncDownload, getDeviceId as apiGetDeviceId } from "./lib/configSyncApi";
 import type {
   AppUpdateStatus,
   BusyOperation,
@@ -256,6 +257,9 @@ interface StoreContextValue {
   listBackups: () => Promise<string[]>;
   importConfig: (fileName: string) => Promise<number>;
   backupDirPath: () => Promise<string>;
+  configSyncUpload: () => Promise<string>;
+  configSyncDownload: () => Promise<number>;
+  fetchDeviceId: () => Promise<string>;
   openPlugins: () => void;
   listProfilePlugins: (name: string) => Promise<ProfilePlugins>;
   uninstallPlugin: (name: string, plugin: string) => Promise<void>;
@@ -1059,29 +1063,34 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  // 把解密后的偏好键值对写回 localStorage，并让主题/语言/当前 profile/安全模式等关键项立即生效。
+  // A6 本地导入与 C1 云端下载共用此逻辑。
+  async function applyImportedPrefs(prefs: Record<string, string | null>): Promise<void> {
+    for (const [k, v] of Object.entries(prefs)) {
+      if (v === null || v === undefined) localStorage.removeItem(k);
+      else localStorage.setItem(k, v);
+    }
+    // 主题立即生效（index.html 在启动时读取 windowTheme，这里同步当前渲染）。
+    const theme = prefs[THEME_STORAGE_KEY];
+    if (theme === "dark" || theme === "light") {
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme;
+    }
+    if (prefs[LANG_PREF_STORAGE_KEY]) {
+      await setLanguage(prefs[LANG_PREF_STORAGE_KEY] as string).catch(() => {});
+    }
+    if (prefs["activeProfile"]) setActiveProfile(prefs["activeProfile"] as string);
+    if (prefs["safeMode"] !== undefined) setSafeMode(prefs["safeMode"] === "true");
+    // 恢复会把 profile 配置写回磁盘；刷新列表让恢复的 profile 立即出现在切换器。
+    await refreshProfiles();
+  }
+
   // A6 跨设备继续：从指定备份文件恢复 profile 配置与应用偏好，并让关键项立即生效；返回导入的 profile 数量。
   async function importConfig(fileName: string): Promise<number> {
     try {
       const raw = (await call("import_config", { fileName })) as string;
       const parsed = JSON.parse(raw) as { prefs: Record<string, string | null>; profile_count: number };
-      const prefs = parsed.prefs;
-      for (const [k, v] of Object.entries(prefs)) {
-        if (v === null || v === undefined) localStorage.removeItem(k);
-        else localStorage.setItem(k, v);
-      }
-      // 主题立即生效（index.html 在启动时读取 windowTheme，这里同步当前渲染）。
-      const theme = prefs[THEME_STORAGE_KEY];
-      if (theme === "dark" || theme === "light") {
-        document.documentElement.dataset.theme = theme;
-        document.documentElement.style.colorScheme = theme;
-      }
-      if (prefs[LANG_PREF_STORAGE_KEY]) {
-        await setLanguage(prefs[LANG_PREF_STORAGE_KEY] as string).catch(() => {});
-      }
-      if (prefs["activeProfile"]) setActiveProfile(prefs["activeProfile"] as string);
-      if (prefs["safeMode"] !== undefined) setSafeMode(prefs["safeMode"] === "true");
-      // 恢复备份会把 profile 配置写回磁盘；刷新列表让恢复的 profile 立即出现在切换器。
-      await refreshProfiles();
+      await applyImportedPrefs(parsed.prefs);
       setToast(
         t("crossdevice.importSuccess", { count: String(parsed.profile_count ?? 0) }),
         false,
@@ -1090,6 +1099,47 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       setToast(t("crossdevice.importFail", { msg: errorMessage(error) }), true);
       return 0;
+    }
+  }
+
+  // C1 配置云同步：收集当前应用偏好，交由 Rust 加密后上传到云端；返回云端接收时戳。
+  async function configSyncUpload(): Promise<string> {
+    const prefs: Record<string, string | null> = {};
+    for (const k of EXPORT_PREFS_KEYS) {
+      prefs[k] = localStorage.getItem(k);
+    }
+    try {
+      const ts = await apiConfigSyncUpload(JSON.stringify(prefs));
+      localStorage.setItem("configSyncLastAt", ts);
+      setToast(t("cloud.sync.uploadSuccess", { time: ts }), false);
+      return ts;
+    } catch (error) {
+      const msg = errorMessage(error);
+      setToast(t("cloud.sync.uploadFail", { msg }), true);
+      throw error;
+    }
+  }
+
+  // C1 配置云同步：从云端下载并解密本机备份，还原 profile 与应用偏好；返回还原的 profile 数量。
+  async function configSyncDownload(): Promise<number> {
+    try {
+      const res = await apiConfigSyncDownload();
+      await applyImportedPrefs(res.prefs);
+      setToast(t("cloud.sync.downloadSuccess", { count: String(res.profileCount ?? 0) }), false);
+      return res.profileCount ?? 0;
+    } catch (error) {
+      const msg = errorMessage(error);
+      setToast(t("cloud.sync.downloadFail", { msg }), true);
+      throw error;
+    }
+  }
+
+  // C1 配置云同步：获取稳定设备指纹（用于「当前设备」展示）。
+  async function fetchDeviceId(): Promise<string> {
+    try {
+      return await apiGetDeviceId();
+    } catch {
+      return "";
     }
   }
 
@@ -1463,6 +1513,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     listBackups,
     importConfig,
     backupDirPath,
+    configSyncUpload,
+    configSyncDownload,
+    fetchDeviceId,
     openPlugins,
     listProfilePlugins,
     uninstallPlugin,

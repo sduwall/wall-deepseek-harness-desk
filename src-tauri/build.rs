@@ -67,6 +67,9 @@ fn main() {
             "set_telemetry_enabled",
             "cloud_capability_get",
             "cloud_capability_upload",
+            "config_sync_upload",
+            "config_sync_download",
+            "get_device_id",
         ]),
     ))
     .expect("failed to run tauri-build");

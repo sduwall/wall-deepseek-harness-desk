@@ -253,8 +253,46 @@ pub(crate) async fn cloud_capability_upload(
         .map(|_| ())
 }
 
+/// 与 `cloud_get` 相同，但 `data` 为 null 时返回 `None`（用于「尚无云端备份」与「请求失败」的语义区分）。
+pub(crate) async fn cloud_get_optional<T: DeserializeOwned>(
+    config: &CloudConfig,
+    path: &str,
+    query: &[(&str, &str)],
+) -> Result<Option<T>, String> {
+    let base = config.base_url.trim_end_matches('/');
+    let mut url = format!("{base}{path}");
+    if !query.is_empty() {
+        let q: Vec<String> = query.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+        url.push('?');
+        url.push_str(&q.join("&"));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", config.token))
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("请求云端失败（{url}）：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("云端返回 HTTP {}", resp.status()));
+    }
+    let api: ApiResult<T> = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析云端响应失败：{e}"))?;
+    if api.code != 0 {
+        return Err(api.message);
+    }
+    Ok(api.data)
+}
+
 /// 通用 POST 封装：附加 Bearer 鉴权头，发送 JSON，解析 `ApiResult` 信封并返回 `data`。
-async fn cloud_post<T: DeserializeOwned>(
+pub(crate) async fn cloud_post<T: DeserializeOwned>(
     config: &CloudConfig,
     path: &str,
     body: serde_json::Value,
@@ -287,8 +325,44 @@ async fn cloud_post<T: DeserializeOwned>(
     api.data.ok_or_else(|| "云端返回数据为空".to_string())
 }
 
+/// 通用 POST 封装（容忍空 data）：附加 Bearer 鉴权头，解析 `ApiResult` 信封，
+/// 返回 `Option<T>`。`data` 为 null 时返回 `None`，用于服务端只回 `success()`
+/// 不携带载荷的接口（如配置同步上传）。
+pub(crate) async fn cloud_post_optional<T: DeserializeOwned>(
+    config: &CloudConfig,
+    path: &str,
+    body: serde_json::Value,
+) -> Result<Option<T>, String> {
+    let base = config.base_url.trim_end_matches('/');
+    let url = format!("{base}{path}");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", config.token))
+        .header("Accept", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("请求云端失败（{url}）：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("云端返回 HTTP {}", resp.status()));
+    }
+    let api: ApiResult<T> = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析云端响应失败：{e}"))?;
+    if api.code != 0 {
+        return Err(api.message);
+    }
+    Ok(api.data)
+}
+
 /// 通用 GET 封装：附加 Bearer 鉴权头，解析 `ApiResult` 信封并返回 `data`。
-async fn cloud_get<T: DeserializeOwned>(
+pub(crate) async fn cloud_get<T: DeserializeOwned>(
     config: &CloudConfig,
     path: &str,
     query: &[(&str, &str)],

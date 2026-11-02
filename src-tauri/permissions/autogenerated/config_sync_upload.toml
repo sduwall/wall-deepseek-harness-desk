@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-config-sync-upload"
+description = "Enables the config_sync_upload command without any pre-configured scope."
+commands.allow = ["config_sync_upload"]
+
+[[permission]]
+identifier = "deny-config-sync-upload"
+description = "Denies the config_sync_upload command without any pre-configured scope."
+commands.deny = ["config_sync_upload"]

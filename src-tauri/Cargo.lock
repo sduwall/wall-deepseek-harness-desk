@@ -764,6 +764,7 @@ name = "deepseek-harness-desk"
 version = "0.0.5"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
  "futures-util",
  "network-interface",
@@ -772,6 +773,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-web-kit",
  "reqwest 0.12.28",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

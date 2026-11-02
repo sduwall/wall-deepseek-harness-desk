@@ -2051,11 +2051,32 @@ fn backup_dir() -> Result<PathBuf, String> {
 /// 注意：只导出「配置」层面（bundles / patch），不导 `node_modules`、`.dsh`
 /// 运行时数据与 `pnpm-lock.yaml`；导入后需在新机器重新安装 profile 依赖以启用。
 #[tauri::command]
-pub(crate) fn export_config(prefs_json: String) -> Result<String, String> {
+/// A6 跨设备继续：把当前应用偏好收集并交给 Rust 导出到备份目录，结果以 toast 反馈。
+pub(crate) fn export_config(app: AppHandle, prefs_json: String) -> Result<String, String> {
     // 应用偏好（前端传来的 localStorage 快照）；解析失败则用空对象，不影响 profile 导出。
     let app_prefs: serde_json::Value =
         serde_json::from_str(&prefs_json).unwrap_or(serde_json::Value::Object(Default::default()));
+    let payload = build_config_payload(&app, &app_prefs)?;
 
+    let backup_dir = backup_dir()?;
+    std::fs::create_dir_all(&backup_dir).map_err(|e| format!("无法创建备份目录：{e}"))?;
+    let now = chrono::Local::now();
+    let file_name = format!(
+        "wall-harness-desk-config-{}.json",
+        now.format("%Y%m%d-%H%M%S")
+    );
+    let file_path = backup_dir.join(&file_name);
+    let json = serde_json::to_string_pretty(&payload).map_err(|e| format!("序列化配置失败：{e}"))?;
+    std::fs::write(&file_path, json).map_err(|e| format!("写入备份文件失败：{e}"))?;
+    Ok(file_path.to_string_lossy().into_owned())
+}
+
+/// 收集待同步/备份的配置包：应用偏好 + 各 profile 文件 + 云端配置(CloudConfig)。
+/// 供 `export_config` 与 C1 云端同步共用。
+pub(crate) fn build_config_payload(
+    app: &AppHandle,
+    app_prefs: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let profiles_dir = dsh_home_dir().join("profiles");
     let mut profiles = serde_json::Map::new();
     for name in list_profiles_inner() {
@@ -2073,25 +2094,18 @@ pub(crate) fn export_config(prefs_json: String) -> Result<String, String> {
         }
     }
 
+    let cloud = crate::cloud::load_cloud_config(app);
+    let cloud_val = serde_json::to_value(&cloud).map_err(|e| format!("序列化云端配置失败：{e}"))?;
+
     let now = chrono::Local::now();
-    let payload = serde_json::json!({
+    Ok(serde_json::json!({
         "schema_version": 1,
         "app": "wall-harness-desk",
         "exported_at": now.to_rfc3339(),
-        "app_prefs": app_prefs,
+        "app_prefs": app_prefs.clone(),
         "profiles": serde_json::Value::Object(profiles),
-    });
-
-    let backup_dir = backup_dir()?;
-    std::fs::create_dir_all(&backup_dir).map_err(|e| format!("无法创建备份目录：{e}"))?;
-    let file_name = format!(
-        "wall-harness-desk-config-{}.json",
-        now.format("%Y%m%d-%H%M%S")
-    );
-    let file_path = backup_dir.join(&file_name);
-    let json = serde_json::to_string_pretty(&payload).map_err(|e| format!("序列化配置失败：{e}"))?;
-    std::fs::write(&file_path, json).map_err(|e| format!("写入备份文件失败：{e}"))?;
-    Ok(file_path.to_string_lossy().into_owned())
+        "cloud_config": cloud_val,
+    }))
 }
 
 /// A6 跨设备继续：返回备份目录的绝对路径，供前端在 UI 中明确展示，
@@ -2133,6 +2147,18 @@ pub(crate) fn import_config(file_name: String) -> Result<String, String> {
     let content = std::fs::read_to_string(&path).map_err(|e| format!("读取备份文件失败：{e}"))?;
     let payload: serde_json::Value =
         serde_json::from_str(&content).map_err(|e| format!("解析备份文件失败：{e}"))?;
+    let (prefs, profile_count) = restore_config_payload(&payload)?;
+    serde_json::to_string(&serde_json::json!({
+        "prefs": prefs,
+        "profile_count": profile_count,
+    }))
+    .map_err(|e| format!("序列化偏好失败：{e}"))
+}
+
+/// 还原 profiles 文件并提取应用偏好；供 `import_config` 与 C1 云端同步下载共用。
+pub(crate) fn restore_config_payload(
+    payload: &serde_json::Value,
+) -> Result<(serde_json::Value, usize), String> {
     if payload.get("app").and_then(|v| v.as_str()) != Some("wall-harness-desk") {
         return Err("该文件不是 Wall Harness Desk 的配置备份。".to_string());
     }
@@ -2163,7 +2189,6 @@ pub(crate) fn import_config(file_name: String) -> Result<String, String> {
         }
     }
 
-    // 返回 { prefs, profile_count }，由前端写回 localStorage 并使关键项（语言/当前 profile/安全模式）生效。
     let app_prefs = payload
         .get("app_prefs")
         .cloned()
@@ -2173,11 +2198,7 @@ pub(crate) fn import_config(file_name: String) -> Result<String, String> {
         .and_then(|v| v.as_object())
         .map(|m| m.len())
         .unwrap_or(0);
-    serde_json::to_string(&serde_json::json!({
-        "prefs": app_prefs,
-        "profile_count": profile_count,
-    }))
-    .map_err(|e| format!("序列化偏好失败：{e}"))
+    Ok((app_prefs, profile_count))
 }
 
 /// A7 插件管理：列出某个 profile 已安装的插件（来源是其 `package.json` 的 `dependencies`）。

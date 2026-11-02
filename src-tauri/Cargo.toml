@@ -50,6 +50,11 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "util"] }
 # 取本机 MAC / IP 作为遥测 clientId（失败回退持久随机标识）。
 network-interface = "2"
+# C1 配置云同步：设备端 AES-256-GCM 加密（密钥仅存本机，服务端只存密文）。
+# 直接复用项目既有传递依赖 ring（已缓存/锁定 0.17.14），避免联网拉取 aes-gcm；
+# ring 原生提供 AES_256_GCM（ring::aead）+ SystemRandom 随机数。
+ring = "0.17"
+base64 = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
