@@ -2237,6 +2237,26 @@ pub(crate) fn list_profile_plugins(name: String) -> Result<serde_json::Value, St
     Ok(serde_json::json!({ "profile": name, "plugins": items }))
 }
 
+/// 上报安装/卸载事件到能力分析后端（best-effort：失败仅忽略，不影响主流程）。
+///
+/// 钩在真实生命周期事件上：[`import_recipe`] 每装成一个 bundle、`uninstall_plugin` 卸载成功时
+/// 分别上报 install / uninstall。invoke 目前桌面侧无对应事件源（调用发生在 dsh 运行时内部，
+/// 桌面不观测），故不在此伪造。
+async fn report_install_event(app: &AppHandle, cap_code: &str, cap_kind: &str, install_action: i32) {
+    let body = serde_json::json!({
+        "capCode": cap_code,
+        "capKind": cap_kind,
+        "installAction": install_action,
+        "installStatus": 1,
+    });
+    let _ = crate::cloud::cloud_capability_upload(
+        app.clone(),
+        "/api/v1/capability/upload/install".to_string(),
+        body,
+    )
+    .await;
+}
+
 /// A7 插件管理：从某个 profile 卸载一个插件。
 ///
 /// 机制与 `import_recipe` 对称——`import_recipe` 用 `dsh plugin --profile <name> add <pkg>`
@@ -2308,6 +2328,7 @@ pub(crate) async fn uninstall_plugin(
                         .trim()
                         .to_string();
                     if status.success() {
+                        report_install_event(&app, &plugin, "PLUGIN", 0).await;
                         Ok(())
                     } else {
                         let combined = format!("{stdout} {stderr}").trim().to_string();
@@ -2531,6 +2552,10 @@ pub(crate) async fn import_recipe(
                         )
                     }
                 };
+
+                if ok {
+                    report_install_event(&app, bundle, "PLUGIN", 1).await;
+                }
 
                 plugins.push(PluginInstallStatus {
                     name: bundle.clone(),
