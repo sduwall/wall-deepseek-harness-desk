@@ -51,6 +51,7 @@
     "allow-backup-dir-path",
     "allow-list-profile-plugins",
     "allow-uninstall-plugin",
+    "allow-install-plugin",
     "allow-delete-profile",
     "allow-notify-user",
     "allow-get-cloud-config",

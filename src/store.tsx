@@ -126,6 +126,7 @@ interface StoreState {
   recipesOpen: boolean;
   pluginsOpen: boolean;
   capabilityOpen: boolean;
+  marketOpen: boolean;
   safeMode: boolean;
   onboardingOpen: boolean;
   recipeProgress: Record<string, PluginInstallStatus[]>;
@@ -188,6 +189,7 @@ function createInitialState(): StoreState {
     recipesOpen: false,
     pluginsOpen: false,
     capabilityOpen: false,
+    marketOpen: false,
     safeMode: boolPref("safeMode", false),
     onboardingOpen: localStorage.getItem(ONBOARDING_STORAGE_KEY) !== "true",
     recipeProgress: {},
@@ -228,6 +230,8 @@ interface StoreContextValue {
   openLogs: () => void;
   openRecipes: () => void;
   openCapabilityAnalytics: () => void;
+  openMarket: () => void;
+  installPlugin: (profile: string, plugin: string) => Promise<void>;
   importRecipe: (name: string, bundles: string[]) => Promise<RecipeImportResult>;
   closePanels: () => void;
   clearLogs: () => Promise<void>;
@@ -396,7 +400,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   function closePanels(): void {
-    patch({ logsOpen: false, settingsOpen: false, recipesOpen: false, pluginsOpen: false, capabilityOpen: false });
+    patch({ logsOpen: false, settingsOpen: false, recipesOpen: false, pluginsOpen: false, capabilityOpen: false, marketOpen: false });
   }
 
   function closeOnboarding(): void {
@@ -421,6 +425,16 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   // C3 能力生态分析：打开分析看板面板。
   function openCapabilityAnalytics(): void {
     patch({ capabilityOpen: true });
+  }
+
+  // C3 收尾：打开插件市场面板（浏览 / 一键安装目录项）。
+  function openMarket(): void {
+    patch({ marketOpen: true });
+  }
+
+  // C3 收尾：把市场目录项安装到指定 profile（底层 dsh plugin --profile <name> add <plugin>）。
+  async function installPlugin(profile: string, plugin: string): Promise<void> {
+    await call("install_plugin", { name: profile, plugin });
   }
 
   async function importRecipe(name: string, bundles: string[]): Promise<RecipeImportResult> {
@@ -1296,6 +1310,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         const unsubOpenRecipes = await listen("open-recipes", () => openRecipes());
         const unsubOpenPlugins = await listen("open-plugins", () => openPlugins());
         const unsubOpenCapability = await listen("open-capability", () => openCapabilityAnalytics());
+        const unsubOpenMarket = await listen("open-market", () => openMarket());
         const unsubRecipeProgress = await listen(
           "recipe-import-progress",
           (event: { payload: RecipeImportProgress }) => {
@@ -1484,6 +1499,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     openLogs,
     openRecipes,
     openCapabilityAnalytics,
+    openMarket,
+    installPlugin,
     importRecipe,
     closePanels,
     clearLogs,

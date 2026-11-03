@@ -263,6 +263,7 @@ pub fn run() {
             dsh::backup_dir_path,
             dsh::list_profile_plugins,
             dsh::uninstall_plugin,
+            dsh::install_plugin,
             dsh::delete_profile,
             dsh::notify_user,
             cloud::get_cloud_config,

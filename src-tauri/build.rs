@@ -57,6 +57,7 @@ fn main() {
             "backup_dir_path",
             "list_profile_plugins",
             "uninstall_plugin",
+            "install_plugin",
             "delete_profile",
             "notify_user",
             "get_cloud_config",

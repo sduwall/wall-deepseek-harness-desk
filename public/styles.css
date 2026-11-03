@@ -1074,6 +1074,50 @@ button:disabled {
   font-weight: 650;
 }
 
+.recipe-card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.recipe-version-badge {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--window);
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.recipe-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.recipe-type-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--control);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.recipe-author {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.recipe-hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .recipe-desc {
   margin: 0;
   color: var(--muted);
