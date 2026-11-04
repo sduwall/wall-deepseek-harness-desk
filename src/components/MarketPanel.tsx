@@ -9,6 +9,12 @@ const FILTERS: Array<{ key: MarketType | "ALL"; labelKey: string }> = [
   { key: "RECIPE", labelKey: "market.filterRecipe" },
 ];
 
+/** 每条目录项的安装结果：进行中 / 成功 / 失败（失败带原因）。 */
+type InstallState =
+  | { kind: "running" }
+  | { kind: "done"; installed: string }
+  | { kind: "failed"; message: string };
+
 function errorMessage(e: unknown): string {
   if (e instanceof Error) return e.message;
   return String(e);
@@ -20,15 +26,18 @@ function installable(type: MarketType): boolean {
 }
 
 export function MarketPanel() {
-  const { state, t, closePanels, installPlugin, notifyUser, refreshProfiles } = useHarness();
+  const { state, t, closePanels, installPlugin, notifyUser, refreshProfiles, listProfilePlugins } =
+    useHarness();
   const lang = state.lang;
 
   const [filter, setFilter] = useState<MarketType | "ALL">("ALL");
   const [items, setItems] = useState<CatalogItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [installing, setInstalling] = useState<string | null>(null);
-  const [installed, setInstalled] = useState<Set<string>>(new Set());
+  // 每条目录项一个状态机；键为 capCode。
+  const [states, setStates] = useState<Record<string, InstallState>>({});
+  // 当前 profile 已安装的依赖名（小写匹配），用于标记「已安装」。
+  const [installedNames, setInstalledNames] = useState<Set<string>>(new Set());
 
   // 面板打开或切换筛选时拉取目录。
   useEffect(() => {
@@ -51,21 +60,49 @@ export function MarketPanel() {
     };
   }, [state.marketOpen, filter]);
 
+  // 读取当前 profile 的已装插件，让目录能标出「已安装」（而不是只有本次会话的记忆）。
+  useEffect(() => {
+    if (!state.marketOpen || !state.activeProfile) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const result = await listProfilePlugins(state.activeProfile);
+        if (cancelled) return;
+        setInstalledNames(new Set(result.plugins.map((p) => p.name.toLowerCase())));
+      } catch {
+        // 读不到已装列表不影响浏览，仅不显示「已安装」标记。
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [state.marketOpen, state.activeProfile, listProfilePlugins]);
+
   if (!state.marketOpen) return null;
 
   async function handleInstall(item: CatalogItem): Promise<void> {
     const profile = state.activeProfile;
-    if (!profile || installing) return;
-    setInstalling(item.capCode);
+    // installSpec 才是真正能装的东西（capCode 只是能力标识，在 npm 上不存在）。
+    if (!profile || !item.installSpec) return;
+    setStates((prev) => ({ ...prev, [item.capCode]: { kind: "running" } }));
     try {
-      await installPlugin(profile, item.capCode);
-      setInstalled((prev) => new Set(prev).add(item.capCode));
-      await refreshProfiles();
-      notifyUser(t("market.installedTitle"), t("market.installed", { name: item.name, profile }));
+      const outcome = await installPlugin(profile, item.installSpec, item.capCode);
+      if (outcome.ok) {
+        setStates((prev) => ({
+          ...prev,
+          [item.capCode]: { kind: "done", installed: outcome.installed ?? item.installSpec },
+        }));
+        await refreshProfiles();
+        notifyUser(t("market.installedTitle"), t("market.installed", { name: item.name, profile }));
+      } else {
+        const message = outcome.message ?? t("market.installFailUnknown");
+        setStates((prev) => ({ ...prev, [item.capCode]: { kind: "failed", message } }));
+        notifyUser(t("market.installFailTitle"), t("market.installFail", { name: item.name, msg: message }));
+      }
     } catch (e) {
-      notifyUser(t("market.installFailTitle"), t("market.installFail", { name: item.name, msg: errorMessage(e) }));
-    } finally {
-      setInstalling(null);
+      const message = errorMessage(e);
+      setStates((prev) => ({ ...prev, [item.capCode]: { kind: "failed", message } }));
+      notifyUser(t("market.installFailTitle"), t("market.installFail", { name: item.name, msg: message }));
     }
   }
 
@@ -124,13 +161,29 @@ export function MarketPanel() {
           !error &&
           items.map((item) => {
             const canInstall = installable(item.capType);
-            const isInstalled = installed.has(item.capCode);
+            // 无安装规格 = 该条目暂不可一键安装（例：插件尚未发布到 npm）。
+            const hasSpec = Boolean(item.installSpec);
+            const installableHere = canInstall && hasSpec;
+            const st = states[item.capCode];
+            const running = st?.kind === "running";
+            const done = st?.kind === "done";
+            const failed = st?.kind === "failed";
+            // 已安装判定：本会话装成功过，或当前 profile 的依赖里已有同名包。
+            const alreadyInstalled =
+              done ||
+              installedNames.has(item.installSpec?.toLowerCase() ?? "") ||
+              installedNames.has(item.capCode.toLowerCase());
             const tags = item.tags
               ? item.tags
                   .split(",")
                   .map((s) => s.trim())
                   .filter(Boolean)
               : [];
+            const disabledReason = !state.activeProfile
+              ? t("market.installNoProfile")
+              : !hasSpec
+                ? t("market.installNoSpec")
+                : null;
             return (
               <article className="recipe-card" data-cap-code={item.capCode} key={item.id}>
                 <div className="recipe-card-heading">
@@ -157,23 +210,42 @@ export function MarketPanel() {
                     ))}
                   </div>
                 )}
+                {item.installSpec && (
+                  <p className="recipe-source-hint">
+                    {t("market.installSource")}: <code>{item.installSpec}</code>
+                  </p>
+                )}
+                {/* 安装结果就地展示：成功 / 失败（含原因），不依赖系统通知。 */}
+                {done && (
+                  <p className="recipe-install-result ok" role="status">
+                    {t("market.installed", { name: item.name, profile: state.activeProfile })}
+                  </p>
+                )}
+                {failed && (
+                  <p className="recipe-install-result fail" role="alert">
+                    {t("market.installFail", { name: item.name, msg: st.message })}
+                  </p>
+                )}
                 <div className="recipe-actions">
                   {canInstall ? (
                     <button
                       className="primary-button compact-button"
                       id={`install-market-${item.capCode}`}
-                      disabled={installing != null || isInstalled || !state.activeProfile}
-                      title={state.activeProfile ? t("market.install") : t("market.installNoProfile")}
+                      disabled={running || alreadyInstalled || !installableHere}
+                      title={disabledReason ?? (alreadyInstalled ? t("market.installedShort") : t("market.install"))}
                       onClick={() => void handleInstall(item)}
                     >
-                      {isInstalled
+                      {done || alreadyInstalled
                         ? t("market.installedShort")
-                        : installing === item.capCode
+                        : running
                           ? t("market.installing")
                           : t("market.install")}
                     </button>
                   ) : (
                     <span className="recipe-hint">{t("market.recipeHint")}</span>
+                  )}
+                  {!hasSpec && canInstall && (
+                    <span className="recipe-hint">{t("market.installNoSpec")}</span>
                   )}
                   {item.downloadUrl ? (
                     <button

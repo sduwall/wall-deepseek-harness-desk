@@ -119,3 +119,12 @@ export interface ProfilePlugins {
   profile: string;
   plugins: PluginInfo[];
 }
+
+// C3 市场：`install_plugin` 命令的结果。失败也返回（而非抛错），让面板能内联展示原因。
+export interface InstallOutcome {
+  ok: boolean;
+  // 成功时装上的真实依赖名；失败时为空。
+  installed: string | null;
+  // 失败原因 / 附加说明；成功时为空。
+  message: string | null;
+}

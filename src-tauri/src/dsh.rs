@@ -2353,8 +2353,12 @@ pub(crate) async fn uninstall_plugin(
 /// A7 插件管理：向某个已存在的 profile 安装一个插件。
 ///
 /// 与 `uninstall_plugin` 对称——`uninstall_plugin` 用 `… remove <pkg>` 卸载，这里用
-/// `… add <pkg>` 安装（dsh 的 plugin 子命令会透传给 profile 内的 pnpm）。安装成功后会
+/// `… add <spec>` 安装（dsh 的 plugin 子命令会透传给 profile 内的 pnpm）。安装成功后会
 /// 经 `report_install_event` 上报 install 事件，供能力分析统计。
+///
+/// `spec` 是**真实的 pnpm 依赖规格**（如 `@scope/pkg`、`git+https://…#path:subdir`），
+/// 不是能力码——能力码（如 `dsh-wall-notifier`）在 npm 上并不存在，直接拿去 add 必然 404。
+/// 能力码由调用方另行传入，仅用于上报。
 ///
 /// 注意：这里只往**已存在**的 profile 装（通常是当前 active profile），不会像
 /// `import_recipe` 那样自动新建 profile；profile 不存在时直接报错，避免误建。
@@ -2362,8 +2366,9 @@ pub(crate) async fn uninstall_plugin(
 pub(crate) async fn install_plugin(
     app: AppHandle,
     name: String,
-    plugin: String,
-) -> Result<(), String> {
+    spec: String,
+    cap_code: String,
+) -> Result<InstallOutcome, String> {
     let Some(command) = dsh_command(&app) else {
         return Err("未找到可用的 dsh 命令，请先确保 dsh 已安装并在 PATH 中。".to_string());
     };
@@ -2387,11 +2392,15 @@ pub(crate) async fn install_plugin(
         .arg("--profile")
         .arg(&name)
         .arg("add")
-        .arg(&plugin)
+        .arg(&spec)
         .current_dir(&home)
         .env("PATH", &path_env)
         .env("NODE_OPTIONS", &node_options)
         .env("DSH_HOME", &dsh_home)
+        // pnpm v10+ 在无 TTY 时会阻塞等待交互确认（如「是否允许构建脚本」），
+        // 导致安装永远不返回、UI 停在「安装中…」。CI=true 让它直接按默认策略
+        // 执行或失败，不等待输入（与官方 dshmarket 的 spawnEnv 做法一致）。
+        .env("CI", "true")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -2411,34 +2420,80 @@ pub(crate) async fn install_plugin(
                 let _ = Read::read_to_end(&mut stderr, &mut buf);
                 buf
             });
-            match process.wait() {
-                Ok(status) => {
-                    let stdout = String::from_utf8_lossy(&stdout_handle.join().unwrap_or_default())
-                        .trim()
-                        .to_string();
-                    let stderr = String::from_utf8_lossy(&stderr_handle.join().unwrap_or_default())
-                        .trim()
-                        .to_string();
-                    if status.success() {
-                        report_install_event(&app, &plugin, "PLUGIN", 1).await;
-                        Ok(())
-                    } else {
-                        let combined = format!("{stdout} {stderr}").trim().to_string();
-                        Err(if combined.is_empty() {
-                            "安装失败（无输出）".to_string()
-                        } else {
-                            combined
-                        })
+
+            // 轮询等待，给安装设一个上限：网络慢 / pnpm 卡住时不让 UI 无限期停在
+            // 「安装中…」，而是明确失败并把原因带回前端。
+            const INSTALL_TIMEOUT_SECS: u64 = 600;
+            let deadline = Instant::now() + Duration::from_secs(INSTALL_TIMEOUT_SECS);
+            let status = loop {
+                match process.try_wait() {
+                    Ok(Some(status)) => break Some(status),
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = process.kill();
+                            let _ = process.wait();
+                            break None;
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    Err(error) => {
+                        let _ = process.kill();
+                        let _ = process.wait();
+                        return Err(format!("等待 dsh 进程结束失败：{error}"));
                     }
                 }
-                Err(error) => {
-                    let _ = process.kill();
-                    let _ = process.wait();
-                    Err(format!("等待 dsh 进程结束失败：{error}"))
-                }
+            };
+
+            let stdout = String::from_utf8_lossy(&stdout_handle.join().unwrap_or_default())
+                .trim()
+                .to_string();
+            let stderr = String::from_utf8_lossy(&stderr_handle.join().unwrap_or_default())
+                .trim()
+                .to_string();
+
+            let Some(status) = status else {
+                return Ok(InstallOutcome::failure(format!(
+                    "安装超时（超过 {INSTALL_TIMEOUT_SECS} 秒未完成），已中止。{}",
+                    summarize_install_output(&stdout, &stderr)
+                )));
+            };
+
+            if status.success() {
+                // 上报用能力码（不是包名），保持与能力分析口径一致。
+                report_install_event(&app, &cap_code, "PLUGIN", 1).await;
+                Ok(InstallOutcome::success(spec))
+            } else {
+                Ok(InstallOutcome::failure(summarize_install_output(
+                    &stdout, &stderr,
+                )))
             }
         }
         Err(error) => Err(format!("启动 dsh 失败：{error}")),
+    }
+}
+
+/// 从 pnpm/dsh 的输出里提炼一条人话错误：优先给出真正的失败原因行，
+/// 去掉进度行等噪音；输出为空时给出兜底文案。
+fn summarize_install_output(stdout: &str, stderr: &str) -> String {
+    let combined = format!("{stdout}\n{stderr}");
+    // pnpm 的诊断行形如 `[ERR_PNPM_FETCH_404] GET …: Not Found - 404`，
+    // 取第一条 ERR_ 行最能说明问题；否则取最后一行非空输出（通常是结论）。
+    let err_line = combined
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("[ERR_") || line.contains("error") && line.len() > 8);
+    if let Some(line) = err_line {
+        return line.to_string();
+    }
+    let last = combined
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter(|line| !line.starts_with("Progress:"))
+        .next_back();
+    match last {
+        Some(line) => line.to_string(),
+        None => "安装失败（无输出）".to_string(),
     }
 }
 

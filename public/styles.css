@@ -1125,6 +1125,40 @@ button:disabled {
   line-height: 1.5;
 }
 
+/* 市场卡片上的「安装来源」提示：把真正交给 pnpm 的依赖规格摊开给用户看，
+   避免「点了安装却不知道从哪下载」的困惑。 */
+.recipe-source-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.recipe-source-hint code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--ink);
+  background: var(--control);
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+
+/* 安装结果就地展示：成功为绿色，失败为红色并允许换行（错误信息较长）。 */
+.recipe-install-result {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.recipe-install-result.ok {
+  color: var(--green);
+}
+
+.recipe-install-result.fail {
+  color: var(--danger);
+}
+
 .recipe-field {
   display: flex;
   flex-direction: column;

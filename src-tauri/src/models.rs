@@ -323,3 +323,36 @@ pub(crate) struct RecipeImportResult {
     pub(crate) error: Option<String>,
 }
 
+/// `install_plugin` 命令的结果：安装成功时给出新装上的依赖名（前端可据此刷新
+/// 「已安装」标记），失败时给出可读的原因。
+///
+/// 失败**不**用 `Err` 返回：命令本身执行成功、只是 pnpm 装不上属于业务结果，
+/// 前端要在面板内联展示失败原因（而不是只弹一个系统通知）。
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct InstallOutcome {
+    /// 是否安装成功。
+    pub(crate) ok: bool,
+    /// 成功时装上的真实依赖名（pnpm 解析后的包名），失败时为空。
+    pub(crate) installed: Option<String>,
+    /// 失败原因 / 附加说明（成功时为空）。
+    pub(crate) message: Option<String>,
+}
+
+impl InstallOutcome {
+    pub(crate) fn success(installed: String) -> Self {
+        Self {
+            ok: true,
+            installed: Some(installed),
+            message: None,
+        }
+    }
+
+    pub(crate) fn failure(message: String) -> Self {
+        Self {
+            ok: false,
+            installed: None,
+            message: Some(message),
+        }
+    }
+}
+

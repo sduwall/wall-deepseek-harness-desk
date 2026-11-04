@@ -15,6 +15,12 @@ export interface CatalogItem {
   version: string;
   author: string;
   downloadUrl: string;
+  /**
+   * 真正可安装的 pnpm 依赖规格（npm 包名 / git+URL#path:子目录）。
+   * 与 capCode 严格区分：capCode 是能力标识，本身在 npm 上不存在。
+   * 为空 = 该条目暂不可一键安装。
+   */
+  installSpec: string;
   installMethod: string;
   tags: string;
   cover: string;

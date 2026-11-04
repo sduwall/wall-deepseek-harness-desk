@@ -33,6 +33,7 @@ import type {
   RecipeImportProgress,
   PluginInstallStatus,
   ProfilePlugins,
+  InstallOutcome,
 } from "./types";
 
 const ZOOM_STORAGE_KEY = "uiZoom";
@@ -231,7 +232,7 @@ interface StoreContextValue {
   openRecipes: () => void;
   openCapabilityAnalytics: () => void;
   openMarket: () => void;
-  installPlugin: (profile: string, plugin: string) => Promise<void>;
+  installPlugin: (profile: string, spec: string, capCode: string) => Promise<InstallOutcome>;
   importRecipe: (name: string, bundles: string[]) => Promise<RecipeImportResult>;
   closePanels: () => void;
   clearLogs: () => Promise<void>;
@@ -432,9 +433,17 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     patch({ marketOpen: true });
   }
 
-  // C3 收尾：把市场目录项安装到指定 profile（底层 dsh plugin --profile <name> add <plugin>）。
-  async function installPlugin(profile: string, plugin: string): Promise<void> {
-    await call("install_plugin", { name: profile, plugin });
+  // C3 收尾：把市场目录项安装到指定 profile（底层 dsh plugin --profile <name> add <spec>）。
+  //
+  // `spec` 是真实的 pnpm 依赖规格（npm 包名 / git+URL#path:子目录），不是能力码——
+  // 能力码在 npm 上并不存在，直接拿去 add 必然 404。`capCode` 仅用于安装事件上报。
+  // 返回结构化结果（而非抛错），让面板能内联展示失败原因。
+  async function installPlugin(
+    profile: string,
+    spec: string,
+    capCode: string
+  ): Promise<InstallOutcome> {
+    return (await call("install_plugin", { name: profile, spec, capCode })) as InstallOutcome;
   }
 
   async function importRecipe(name: string, bundles: string[]): Promise<RecipeImportResult> {
