@@ -71,6 +71,7 @@ fn main() {
             "config_sync_upload",
             "config_sync_download",
             "get_device_id",
+            "download_plugin",
         ]),
     ))
     .expect("failed to run tauri-build");

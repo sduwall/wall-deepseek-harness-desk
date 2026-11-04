@@ -274,6 +274,7 @@ pub fn run() {
             cloud::set_telemetry_enabled,
             cloud::cloud_capability_get,
             cloud::cloud_capability_upload,
+            cloud::download_plugin,
             sync::config_sync_upload,
             sync::config_sync_download,
             sync::get_device_id,

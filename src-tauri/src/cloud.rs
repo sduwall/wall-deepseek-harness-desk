@@ -253,6 +253,95 @@ pub(crate) async fn cloud_capability_upload(
         .map(|_| ())
 }
 
+/// 从 dsh-manager 插件分发中枢下载 `.tgz` 包到本机缓存目录，并返回本地路径。
+/// 前端随后以 `file:<path>` 规格交给 `dsh plugin add` 安装（复用已验证的 pnpm 链路）。
+///
+/// 端点与后端 `PluginController.download` 对齐：
+/// `GET /api/v1/plugin/{capCode}/download?version=`
+/// 成功返回 `application/octet-stream` 二进制；缺包/错误返回 HTTP 非 2xx
+/// （404 时带 JSON `ApiResult.fail` 信封）。这就是用户要的「客户端直接下载
+/// 管控端存储的插件」。
+#[tauri::command]
+pub(crate) async fn download_plugin(
+    app: AppHandle,
+    cap_code: String,
+    version: String,
+) -> Result<String, String> {
+    if cap_code.trim().is_empty() {
+        return Err("插件标识不能为空".to_string());
+    }
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    let base = cfg.base_url.trim_end_matches('/');
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let mut req = client
+        .get(format!("{base}/api/v1/plugin/{cap_code}/download"))
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .header("Accept", "application/octet-stream");
+    if !version.trim().is_empty() {
+        req = req.query(&[("version", version.trim())]);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("请求云端失败（{base}）：{e}"))?;
+    if !resp.status().is_success() {
+        // 后端错误响应体可能是 JSON ApiResult（如 404 的 ApiResult.fail），也可能为空；
+        // 优先取 ApiResult.message 作为可读错误，否则回退到状态码。
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if let Ok(api) = serde_json::from_str::<ApiResult<serde_json::Value>>(&body) {
+            if !api.message.is_empty() {
+                return Err(api.message);
+            }
+        }
+        return Err(format!("云端返回 HTTP {status}"));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取插件包失败：{e}"))?;
+    if bytes.is_empty() {
+        return Err("下载的插件包为空".to_string());
+    }
+    // 落盘到应用数据目录下的 plugin_cache，避免污染用户目录。
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("定位缓存目录失败：{e}"))?
+        .join("plugin_cache");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建缓存目录失败：{e}"))?;
+    // 文件名做安全化处理（capCode 可能含 @ 等字符），统一为小写无空格。
+    let safe_code = cap_code
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '@' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    let file_name = if version.trim().is_empty() {
+        format!("{safe_code}-latest.tgz")
+    } else {
+        let safe_ver = version
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '.' { c } else { '_' })
+            .collect::<String>();
+        format!("{safe_code}-{safe_ver}.tgz")
+    };
+    let path = dir.join(&file_name);
+    fs::write(&path, &bytes).map_err(|e| format!("写入插件包失败：{e}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
 /// 与 `cloud_get` 相同，但 `data` 为 null 时返回 `None`（用于「尚无云端备份」与「请求失败」的语义区分）。
 pub(crate) async fn cloud_get_optional<T: DeserializeOwned>(
     config: &CloudConfig,

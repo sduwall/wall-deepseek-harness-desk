@@ -26,7 +26,7 @@ function installable(type: MarketType): boolean {
 }
 
 export function MarketPanel() {
-  const { state, t, closePanels, installPlugin, notifyUser, refreshProfiles, listProfilePlugins } =
+  const { state, t, closePanels, installPlugin, downloadPlugin, notifyUser, refreshProfiles, listProfilePlugins } =
     useHarness();
   const lang = state.lang;
 
@@ -82,15 +82,29 @@ export function MarketPanel() {
 
   async function handleInstall(item: CatalogItem): Promise<void> {
     const profile = state.activeProfile;
-    // installSpec 才是真正能装的东西（capCode 只是能力标识，在 npm 上不存在）。
-    if (!profile || !item.installSpec) return;
+    // installSpec 才是真正能装的东西（capCode 只是能力标识，在 npm 上不存在）；
+    // 而 installMethod === "server" 时由管控端存储分发：先下载 .tgz 再本地 file: 安装。
+    if (!profile || !installable(item.capType)) return;
+    let spec: string;
+    if (item.installMethod === "server") {
+      spec = "";
+    } else if (item.installSpec) {
+      spec = item.installSpec;
+    } else {
+      return;
+    }
     setStates((prev) => ({ ...prev, [item.capCode]: { kind: "running" } }));
     try {
-      const outcome = await installPlugin(profile, item.installSpec, item.capCode);
+      if (spec === "") {
+        // server 分发：先下载到本机缓存，再交回 installPlugin 以 file: 规格安装。
+        const localPath = await downloadPlugin(item.capCode, item.version);
+        spec = `file:${localPath}`;
+      }
+      const outcome = await installPlugin(profile, spec, item.capCode);
       if (outcome.ok) {
         setStates((prev) => ({
           ...prev,
-          [item.capCode]: { kind: "done", installed: outcome.installed ?? item.installSpec },
+          [item.capCode]: { kind: "done", installed: outcome.installed ?? spec },
         }));
         await refreshProfiles();
         notifyUser(t("market.installedTitle"), t("market.installed", { name: item.name, profile }));
@@ -161,9 +175,11 @@ export function MarketPanel() {
           !error &&
           items.map((item) => {
             const canInstall = installable(item.capType);
-            // 无安装规格 = 该条目暂不可一键安装（例：插件尚未发布到 npm）。
+            // 无安装规格 = 该条目暂不可一键安装（例：插件尚未发布到 npm）；
+            // 但 installMethod === "server" 由管控端存储分发，无需 npm 规格。
             const hasSpec = Boolean(item.installSpec);
-            const installableHere = canInstall && hasSpec;
+            const fromServer = item.installMethod === "server";
+            const installableHere = canInstall && (hasSpec || fromServer);
             const st = states[item.capCode];
             const running = st?.kind === "running";
             const done = st?.kind === "done";
@@ -181,7 +197,7 @@ export function MarketPanel() {
               : [];
             const disabledReason = !state.activeProfile
               ? t("market.installNoProfile")
-              : !hasSpec
+              : !hasSpec && !fromServer
                 ? t("market.installNoSpec")
                 : null;
             return (
@@ -210,11 +226,15 @@ export function MarketPanel() {
                     ))}
                   </div>
                 )}
-                {item.installSpec && (
+                {fromServer ? (
+                  <p className="recipe-source-hint">
+                    {t("market.installSource")}: <code>{t("market.sourceServer")}</code>
+                  </p>
+                ) : item.installSpec ? (
                   <p className="recipe-source-hint">
                     {t("market.installSource")}: <code>{item.installSpec}</code>
                   </p>
-                )}
+                ) : null}
                 {/* 安装结果就地展示：成功 / 失败（含原因），不依赖系统通知。 */}
                 {done && (
                   <p className="recipe-install-result ok" role="status">
@@ -244,7 +264,7 @@ export function MarketPanel() {
                   ) : (
                     <span className="recipe-hint">{t("market.recipeHint")}</span>
                   )}
-                  {!hasSpec && canInstall && (
+                  {!hasSpec && canInstall && !fromServer && (
                     <span className="recipe-hint">{t("market.installNoSpec")}</span>
                   )}
                   {item.downloadUrl ? (

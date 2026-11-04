@@ -64,6 +64,7 @@
     "allow-cloud-capability-upload",
     "allow-config-sync-upload",
     "allow-config-sync-download",
-    "allow-get-device-id"
+    "allow-get-device-id",
+    "allow-download-plugin"
   ]
 }

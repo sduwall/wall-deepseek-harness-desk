@@ -233,6 +233,8 @@ interface StoreContextValue {
   openCapabilityAnalytics: () => void;
   openMarket: () => void;
   installPlugin: (profile: string, spec: string, capCode: string) => Promise<InstallOutcome>;
+  /** 从云端分发中枢下载插件 .tgz 到本机缓存目录，返回本地绝对路径（供 file: 安装）。 */
+  downloadPlugin: (capCode: string, version: string) => Promise<string>;
   importRecipe: (name: string, bundles: string[]) => Promise<RecipeImportResult>;
   closePanels: () => void;
   clearLogs: () => Promise<void>;
@@ -435,8 +437,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
 
   // C3 收尾：把市场目录项安装到指定 profile（底层 dsh plugin --profile <name> add <spec>）。
   //
-  // `spec` 是真实的 pnpm 依赖规格（npm 包名 / git+URL#path:子目录），不是能力码——
-  // 能力码在 npm 上并不存在，直接拿去 add 必然 404。`capCode` 仅用于安装事件上报。
+  // `spec` 是真实的 pnpm 依赖规格（npm 包名 / git+URL#path:子目录 / file:本地路径），
+  // 不是能力码——能力码在 npm 上并不存在，直接拿去 add 必然 404。`capCode` 仅用于安装事件上报。
   // 返回结构化结果（而非抛错），让面板能内联展示失败原因。
   async function installPlugin(
     profile: string,
@@ -444,6 +446,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     capCode: string
   ): Promise<InstallOutcome> {
     return (await call("install_plugin", { name: profile, spec, capCode })) as InstallOutcome;
+  }
+
+  // 自研市场：从管控端分发中枢下载插件包到本机缓存，返回本地绝对路径。
+  // 仅当目录项 installMethod === "server" 时调用，随后以 file:<path> 交给 installPlugin。
+  async function downloadPlugin(capCode: string, version: string): Promise<string> {
+    return (await call("download_plugin", { capCode, version })) as string;
   }
 
   async function importRecipe(name: string, bundles: string[]): Promise<RecipeImportResult> {
@@ -1510,6 +1518,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     openCapabilityAnalytics,
     openMarket,
     installPlugin,
+    downloadPlugin,
     importRecipe,
     closePanels,
     clearLogs,
