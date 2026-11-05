@@ -104,15 +104,6 @@ export function MarketTab({ installedNames, onInstalled }: MarketTabProps) {
     }
   }
 
-  async function handleCopySource(item: CatalogItem): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(item.downloadUrl);
-      notifyUser(t("market.sourceCopiedTitle"), t("market.sourceCopied", { name: item.name }));
-    } catch {
-      notifyUser(t("market.sourceCopiedTitle"), item.downloadUrl);
-    }
-  }
-
   return (
     <>
       <div className="recipe-intro">
@@ -167,13 +158,8 @@ export function MarketTab({ installedNames, onInstalled }: MarketTabProps) {
                   .map((s) => s.trim())
                   .filter(Boolean)
               : [];
-            const disabledReason = !state.activeProfile
-              ? t("market.installNoProfile")
-              : !hasSpec && !fromServer
-                ? t("market.installNoSpec")
-                : null;
             return (
-              <article className="recipe-card" data-cap-code={item.capCode} key={item.id}>
+              <article className="recipe-card market-card" data-cap-code={item.capCode} key={item.id}>
                 <div className="recipe-card-heading">
                   <h3>{item.name}</h3>
                   <span className="recipe-version-badge">{item.version}</span>
@@ -199,11 +185,12 @@ export function MarketTab({ installedNames, onInstalled }: MarketTabProps) {
                   </div>
                 )}
                 {fromServer ? (
-                  <p className="recipe-source-hint">
+                  <p className="recipe-source-hint" title={t("market.sourceServer")}>
                     {t("market.installSource")}: <code>{t("market.sourceServer")}</code>
                   </p>
                 ) : item.installSpec ? (
-                  <p className="recipe-source-hint">
+                  // 安装规格可能很长（git+https://…#path:…），单行省略，完整值放 title。
+                  <p className="recipe-source-hint" title={item.installSpec}>
                     {t("market.installSource")}: <code>{item.installSpec}</code>
                   </p>
                 ) : null}
@@ -219,12 +206,20 @@ export function MarketTab({ installedNames, onInstalled }: MarketTabProps) {
                   </p>
                 )}
                 <div className="recipe-actions">
-                  {canInstall ? (
+                  {/* 不可一键安装的条目不再摆灰色「安装」按钮，也不给无法闭环的
+                      「复制源码地址」——只说明数据缺口，由管控端上架安装包解决。 */}
+                  {installableHere ? (
                     <button
                       className="primary-button compact-button"
                       id={`install-market-${item.capCode}`}
-                      disabled={running || alreadyInstalled || !installableHere}
-                      title={disabledReason ?? (alreadyInstalled ? t("market.installedShort") : t("market.install"))}
+                      disabled={running || alreadyInstalled || !state.activeProfile}
+                      title={
+                        !state.activeProfile
+                          ? t("market.installNoProfile")
+                          : alreadyInstalled
+                            ? t("market.installedShort")
+                            : t("market.install")
+                      }
                       onClick={() => void handleInstall(item)}
                     >
                       {done || alreadyInstalled
@@ -234,21 +229,10 @@ export function MarketTab({ installedNames, onInstalled }: MarketTabProps) {
                           : t("market.install")}
                     </button>
                   ) : (
-                    <span className="recipe-hint">{t("market.recipeHint")}</span>
+                    <span className="recipe-hint">
+                      {canInstall ? t("market.installNoSpec") : t("market.recipeHint")}
+                    </span>
                   )}
-                  {!hasSpec && canInstall && !fromServer && (
-                    <span className="recipe-hint">{t("market.installNoSpec")}</span>
-                  )}
-                  {item.downloadUrl ? (
-                    <button
-                      className="secondary-button compact-button"
-                      id={`market-source-${item.capCode}`}
-                      onClick={() => void handleCopySource(item)}
-                      title={item.downloadUrl}
-                    >
-                      {t("market.source")}
-                    </button>
-                  ) : null}
                 </div>
               </article>
             );

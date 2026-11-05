@@ -396,7 +396,7 @@ const messages = {
     "cloud.sync.downloadFail": "恢复失败：{msg}",
 
     // Plugin market (C3 收尾)
-    "market.intro": "浏览 dsh 生态的插件 / 技能 / Recipe，一键安装到当前 Profile；或复制源码地址自行集成。",
+    "market.intro": "浏览 dsh 生态的插件 / 技能 / Recipe，一键安装到当前 Profile；尚未上架安装包的条目需在管控端补充后才能安装。",
     "market.note": "安装会调用本机 dsh 把插件加入当前 Profile（与能力分析上报的安装事件同源）；Recipe 请在「配方广场」导入。",
     "market.filterType": "类型",
     "market.filterAll": "全部",
@@ -415,7 +415,7 @@ const messages = {
     "market.installFail": "「{name}」安装失败：{msg}",
     "market.installFailUnknown": "未知原因",
     "market.installNoProfile": "需先选择当前 Profile",
-    "market.installNoSpec": "暂不可一键安装（未发布到 npm），请复制源码地址自行集成",
+    "market.installNoSpec": "暂未上架安装包，请在管控端上传插件包或填写安装规格",
     "market.installSource": "安装来源",
     "market.sourceServer": "管控端存储",
     "market.recipeHint": "Recipe 请通过配方广场导入",
@@ -423,9 +423,6 @@ const messages = {
     "market.typeSkill": "技能",
     "market.typeRecipe": "配方",
     "market.author": "作者",
-    "market.source": "复制源码地址",
-    "market.sourceCopiedTitle": "已复制源码地址",
-    "market.sourceCopied": "「{name}」的源码地址已复制到剪贴板。",
   },
   en: {
     "startup.title.starting": "Starting Wall Harness…",
@@ -794,7 +791,7 @@ const messages = {
     "cloud.sync.downloadFail": "Restore failed: {msg}",
 
     // Plugin market (C3 wrap-up)
-    "market.intro": "Browse plugins, skills and recipes from the dsh ecosystem and install them into the current profile with one click, or copy the source URL to integrate on your own.",
+    "market.intro": "Browse plugins, skills and recipes from the dsh ecosystem and install them into the current profile with one click; items without a published package must be completed in the manager console first.",
     "market.note": "Installing runs the local dsh to add the plugin to the current profile (same source as the capability-analytics install events); import recipes from the Recipe Plaza.",
     "market.filterType": "Type",
     "market.filterAll": "All",
@@ -813,7 +810,7 @@ const messages = {
     "market.installFail": "Failed to install \u201c{name}\u201d: {msg}",
     "market.installFailUnknown": "unknown reason",
     "market.installNoProfile": "Select the current profile first",
-    "market.installNoSpec": "Not installable with one click yet (not published to npm) — copy the source URL and integrate it yourself",
+    "market.installNoSpec": "No installable package yet — upload a plugin package or set an install spec in the manager console",
     "market.installSource": "Install source",
     "market.sourceServer": "Manager storage",
     "market.recipeHint": "Import recipes from the Recipe Plaza",
@@ -821,9 +818,6 @@ const messages = {
     "market.typeSkill": "Skill",
     "market.typeRecipe": "Recipe",
     "market.author": "Author",
-    "market.source": "Copy source URL",
-    "market.sourceCopiedTitle": "Source URL copied",
-    "market.sourceCopied": "Source URL for \u201c{name}\u201d copied to the clipboard.",
   },
 };
 

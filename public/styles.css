@@ -1765,8 +1765,8 @@ button:disabled {
 }
 
 /* 插件中心：原「插件管理」「插件市场」合并为一个面板 + 两个 tab。
-   tab 条固定在 heading 之下，滚动交给当前激活 tab 内部的列表/网格，
-   避免 .panel 的 overflow:hidden 裁掉长列表。 */
+   tab 条固定在 heading 之下；body 是唯一滚动容器，内部网格/列表不再各自滚动，
+   避免 .panel 的 overflow:hidden 把超出屏幕的卡片直接裁掉。 */
 .plugin-center-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -1776,17 +1776,10 @@ button:disabled {
   padding: 12px 22px 6px;
 }
 .plugin-center-body {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: hidden;
-}
-.plugin-center-body .recipe-grid,
-.plugin-center-body .plugins-list {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 /* 两个 tab 的左右边距统一到 22px，与 tab 条 / 市场筛选栏对齐。 */
 .plugin-center-body .plugins-intro {
@@ -1803,4 +1796,50 @@ button:disabled {
 }
 .plugin-center-body .recipe-grid {
   padding: 12px 22px 28px;
+}
+/* 子列表改由 body 统一滚动：取消自身 flex 伸缩与滚动（配方广场不受影响）。 */
+.plugin-center-body .recipe-grid,
+.plugin-center-body .plugins-list {
+  flex: none;
+  overflow: visible;
+}
+
+/* 市场卡片：限定在插件中心市场 tab，不影响配方广场复用 .recipe-* 样式。
+   长描述限行、安装来源单行省略、提示文字独占一行，操作区贴底对齐。 */
+.market-card {
+  min-height: 208px;
+}
+.market-card .recipe-card-heading h3 {
+  min-width: 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.market-card .recipe-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.market-card .recipe-source-hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.market-card .recipe-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--separator-light);
+}
+.market-card .recipe-actions > .recipe-hint {
+  order: -1;
+  flex: 1 1 100%;
+  line-height: 1.45;
+  text-align: left;
+}
+.market-card .recipe-actions .compact-button {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
