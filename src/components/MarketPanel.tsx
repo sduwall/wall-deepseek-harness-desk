@@ -15,6 +15,13 @@ type InstallState =
   | { kind: "done"; installed: string }
   | { kind: "failed"; message: string };
 
+type MarketTabProps = {
+  /** 由 PluginCenterPanel 统一加载的已装依赖名（小写），安装 / 卸载后同步更新。 */
+  installedNames: Set<string>;
+  /** 安装成功后刷新共享的已装列表。 */
+  onInstalled: () => void;
+};
+
 function errorMessage(e: unknown): string {
   if (e instanceof Error) return e.message;
   return String(e);
@@ -25,10 +32,9 @@ function installable(type: MarketType): boolean {
   return type === "PLUGIN" || type === "SKILL";
 }
 
-export function MarketPanel() {
-  const { state, t, closePanels, installPlugin, downloadPlugin, notifyUser, refreshProfiles, listProfilePlugins } =
-    useHarness();
-  const lang = state.lang;
+// 插件中心「市场」tab：容器只在 tab 激活时挂载本组件，故目录随挂载 / 筛选变化拉取。
+export function MarketTab({ installedNames, onInstalled }: MarketTabProps) {
+  const { state, t, installPlugin, downloadPlugin, notifyUser, refreshProfiles } = useHarness();
 
   const [filter, setFilter] = useState<MarketType | "ALL">("ALL");
   const [items, setItems] = useState<CatalogItem[]>([]);
@@ -36,12 +42,8 @@ export function MarketPanel() {
   const [error, setError] = useState<string | null>(null);
   // 每条目录项一个状态机；键为 capCode。
   const [states, setStates] = useState<Record<string, InstallState>>({});
-  // 当前 profile 已安装的依赖名（小写匹配），用于标记「已安装」。
-  const [installedNames, setInstalledNames] = useState<Set<string>>(new Set());
 
-  // 面板打开或切换筛选时拉取目录。
   useEffect(() => {
-    if (!state.marketOpen) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -58,27 +60,7 @@ export function MarketPanel() {
     return () => {
       cancelled = true;
     };
-  }, [state.marketOpen, filter]);
-
-  // 读取当前 profile 的已装插件，让目录能标出「已安装」（而不是只有本次会话的记忆）。
-  useEffect(() => {
-    if (!state.marketOpen || !state.activeProfile) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const result = await listProfilePlugins(state.activeProfile);
-        if (cancelled) return;
-        setInstalledNames(new Set(result.plugins.map((p) => p.name.toLowerCase())));
-      } catch {
-        // 读不到已装列表不影响浏览，仅不显示「已安装」标记。
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [state.marketOpen, state.activeProfile, listProfilePlugins]);
-
-  if (!state.marketOpen) return null;
+  }, [filter]);
 
   async function handleInstall(item: CatalogItem): Promise<void> {
     const profile = state.activeProfile;
@@ -106,6 +88,8 @@ export function MarketPanel() {
           ...prev,
           [item.capCode]: { kind: "done", installed: outcome.installed ?? spec },
         }));
+        // 通知容器刷新共享列表，让「已安装」tab 与这里的已装标记立即一致。
+        onInstalled();
         await refreshProfiles();
         notifyUser(t("market.installedTitle"), t("market.installed", { name: item.name, profile }));
       } else {
@@ -130,19 +114,7 @@ export function MarketPanel() {
   }
 
   return (
-    <section className="panel" id="market-panel" aria-label={t("market.title")}>
-      <div className="panel-heading">
-        <div>
-          <span className="panel-kicker">MARKET</span>
-          <h2>{t("market.title")}</h2>
-        </div>
-        <div className="panel-actions">
-          <button className="icon-button" id="close-market-button" title={t("market.closeTitle")} onClick={closePanels}>
-            ×
-          </button>
-        </div>
-      </div>
-
+    <>
       <div className="recipe-intro">
         <p>{t("market.intro")}</p>
         <p className="recipe-note">{t("market.note")}</p>
@@ -282,6 +254,6 @@ export function MarketPanel() {
             );
           })}
       </div>
-    </section>
+    </>
   );
 }

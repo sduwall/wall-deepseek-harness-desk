@@ -125,9 +125,9 @@ interface StoreState {
   logsOpen: boolean;
   settingsOpen: boolean;
   recipesOpen: boolean;
-  pluginsOpen: boolean;
+  pluginCenterOpen: boolean;
+  pluginCenterTab: "installed" | "market";
   capabilityOpen: boolean;
-  marketOpen: boolean;
   safeMode: boolean;
   onboardingOpen: boolean;
   recipeProgress: Record<string, PluginInstallStatus[]>;
@@ -188,9 +188,9 @@ function createInitialState(): StoreState {
     logsOpen: false,
     settingsOpen: false,
     recipesOpen: false,
-    pluginsOpen: false,
+    pluginCenterOpen: false,
+    pluginCenterTab: "installed",
     capabilityOpen: false,
-    marketOpen: false,
     safeMode: boolPref("safeMode", false),
     onboardingOpen: localStorage.getItem(ONBOARDING_STORAGE_KEY) !== "true",
     recipeProgress: {},
@@ -231,7 +231,10 @@ interface StoreContextValue {
   openLogs: () => void;
   openRecipes: () => void;
   openCapabilityAnalytics: () => void;
+  /** 打开插件中心并定位到「市场」tab（兼容旧 open-market 入口）。 */
   openMarket: () => void;
+  /** 切换插件中心的 tab，两个 tab 共享同一份已装插件列表。 */
+  selectPluginCenterTab: (tab: "installed" | "market") => void;
   installPlugin: (profile: string, spec: string, capCode: string) => Promise<InstallOutcome>;
   /** 从云端分发中枢下载插件 .tgz 到本机缓存目录，返回本地绝对路径（供 file: 安装）。 */
   downloadPlugin: (capCode: string, version: string) => Promise<string>;
@@ -267,6 +270,7 @@ interface StoreContextValue {
   configSyncUpload: () => Promise<string>;
   configSyncDownload: () => Promise<number>;
   fetchDeviceId: () => Promise<string>;
+  /** 打开插件中心并定位到「已安装」tab（兼容旧 open-plugins 入口）。 */
   openPlugins: () => void;
   listProfilePlugins: (name: string) => Promise<ProfilePlugins>;
   uninstallPlugin: (name: string, plugin: string) => Promise<void>;
@@ -403,7 +407,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   function closePanels(): void {
-    patch({ logsOpen: false, settingsOpen: false, recipesOpen: false, pluginsOpen: false, capabilityOpen: false, marketOpen: false });
+    patch({ logsOpen: false, settingsOpen: false, recipesOpen: false, pluginCenterOpen: false, capabilityOpen: false });
   }
 
   function closeOnboarding(): void {
@@ -430,9 +434,14 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     patch({ capabilityOpen: true });
   }
 
-  // C3 收尾：打开插件市场面板（浏览 / 一键安装目录项）。
+  // 插件中心：原「插件管理」与「插件市场」融合为一个面板，两个 tab 共享已装列表。
+  // 保留 openMarket / openPlugins 两个旧入口，分别定位到对应 tab。
   function openMarket(): void {
-    patch({ marketOpen: true });
+    patch({ pluginCenterOpen: true, pluginCenterTab: "market" });
+  }
+
+  function selectPluginCenterTab(tab: "installed" | "market"): void {
+    patch({ pluginCenterOpen: true, pluginCenterTab: tab });
   }
 
   // C3 收尾：把市场目录项安装到指定 profile（底层 dsh plugin --profile <name> add <spec>）。
@@ -1061,9 +1070,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     return (await call("backup_dir_path")) as string;
   }
 
-  // A7 插件管理：打开插件管理面板。
+  // A7 插件管理：打开插件中心的「已安装」tab。
   function openPlugins(): void {
-    patch({ pluginsOpen: true });
+    patch({ pluginCenterOpen: true, pluginCenterTab: "installed" });
   }
 
   // A7 插件管理：列出某个 profile 已安装的插件。
@@ -1517,6 +1526,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     openRecipes,
     openCapabilityAnalytics,
     openMarket,
+    selectPluginCenterTab,
     installPlugin,
     downloadPlugin,
     importRecipe,

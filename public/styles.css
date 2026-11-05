@@ -1763,3 +1763,44 @@ button:disabled {
 .cloud-release-notes a {
   color: var(--accent);
 }
+
+/* 插件中心：原「插件管理」「插件市场」合并为一个面板 + 两个 tab。
+   tab 条固定在 heading 之下，滚动交给当前激活 tab 内部的列表/网格，
+   避免 .panel 的 overflow:hidden 裁掉长列表。 */
+.plugin-center-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+  padding: 12px 22px 6px;
+}
+.plugin-center-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.plugin-center-body .recipe-grid,
+.plugin-center-body .plugins-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+/* 两个 tab 的左右边距统一到 22px，与 tab 条 / 市场筛选栏对齐。 */
+.plugin-center-body .plugins-intro {
+  padding: 16px 22px 4px;
+}
+.plugin-center-body .plugins-toolbar {
+  padding: 10px 22px 4px;
+}
+.plugin-center-body .plugins-list {
+  padding: 4px 22px 16px;
+}
+.plugin-center-body .cap-filterbar {
+  padding: 10px 22px 4px;
+}
+.plugin-center-body .recipe-grid {
+  padding: 12px 22px 28px;
+}

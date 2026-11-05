@@ -4,9 +4,8 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { LogsPanel } from "./components/LogsPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { RecipesPanel } from "./components/RecipesPanel";
-import { PluginsPanel } from "./components/PluginsPanel";
 import { CapabilityAnalyticsPanel } from "./components/CapabilityAnalyticsPanel";
-import { MarketPanel } from "./components/MarketPanel";
+import { PluginCenterPanel } from "./components/PluginCenterPanel";
 import { Onboarding } from "./components/Onboarding";
 import { Toast } from "./components/Toast";
 
@@ -23,9 +22,8 @@ export function App() {
       <LogsPanel />
       <SettingsPanel />
       <RecipesPanel />
-      <PluginsPanel />
+      <PluginCenterPanel />
       <CapabilityAnalyticsPanel />
-      <MarketPanel />
       <Onboarding />
       <Toast />
     </main>

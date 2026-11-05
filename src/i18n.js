@@ -339,8 +339,12 @@ const messages = {
     "crossdevice.exportFail": "导出失败：{msg}",
     "crossdevice.importSuccess": "已导入 {count} 个 profile 与应用偏好，请重新安装 profile 依赖以启用。",
     "crossdevice.importFail": "导入失败：{msg}",
-    "plugins.title": "插件管理",
-    "plugins.closeTitle": "关闭插件管理",
+    // Plugin center (merged plugin management + market)
+    "pluginCenter.title": "插件中心",
+    "pluginCenter.closeTitle": "关闭插件中心",
+    "pluginCenter.tabInstalled": "已安装",
+    "pluginCenter.tabMarket": "插件市场",
+    "pluginCenter.hint": "安装与卸载都作用于当前 profile。",
     "plugins.intro": "查看并管理当前 profile 已安装的插件；卸载后该 profile 的对应能力会被移除。",
     "plugins.profileLabel": "当前 profile：{profile}",
     "plugins.refresh": "刷新",
@@ -392,8 +396,6 @@ const messages = {
     "cloud.sync.downloadFail": "恢复失败：{msg}",
 
     // Plugin market (C3 收尾)
-    "market.title": "插件市场",
-    "market.closeTitle": "关闭插件市场",
     "market.intro": "浏览 dsh 生态的插件 / 技能 / Recipe，一键安装到当前 Profile；或复制源码地址自行集成。",
     "market.note": "安装会调用本机 dsh 把插件加入当前 Profile（与能力分析上报的安装事件同源）；Recipe 请在「配方广场」导入。",
     "market.filterType": "类型",
@@ -735,8 +737,12 @@ const messages = {
     "crossdevice.exportFail": "Export failed: {msg}",
     "crossdevice.importSuccess": "Imported {count} profiles and app preferences. Reinstall profile dependencies to enable them.",
     "crossdevice.importFail": "Import failed: {msg}",
-    "plugins.title": "Plugin Management",
-    "plugins.closeTitle": "Close plugin management",
+    // Plugin center (merged plugin management + market)
+    "pluginCenter.title": "Plugin center",
+    "pluginCenter.closeTitle": "Close plugin center",
+    "pluginCenter.tabInstalled": "Installed",
+    "pluginCenter.tabMarket": "Market",
+    "pluginCenter.hint": "Install and uninstall affect the current profile.",
     "plugins.intro": "View and manage plugins installed in the current profile; removing one disables that capability.",
     "plugins.profileLabel": "Current profile: {profile}",
     "plugins.refresh": "Refresh",
@@ -788,8 +794,6 @@ const messages = {
     "cloud.sync.downloadFail": "Restore failed: {msg}",
 
     // Plugin market (C3 wrap-up)
-    "market.title": "Plugin Market",
-    "market.closeTitle": "Close plugin market",
     "market.intro": "Browse plugins, skills and recipes from the dsh ecosystem and install them into the current profile with one click, or copy the source URL to integrate on your own.",
     "market.note": "Installing runs the local dsh to add the plugin to the current profile (same source as the capability-analytics install events); import recipes from the Recipe Plaza.",
     "market.filterType": "Type",

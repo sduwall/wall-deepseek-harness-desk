@@ -1,80 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useHarness } from "../store";
 import type { PluginInfo } from "../types";
 
-// A7 插件管理：列出当前 profile 已安装的插件，支持单个卸载（带二次确认）。
-// 与「配方广场」不同，这里不导入整包 profile，而是对单个插件做查看 / 移除。
-export function PluginsPanel() {
-  const { state, t, closePanels, listProfilePlugins, uninstallPlugin } = useHarness();
-  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
-  // loading：首次加载某 profile（无数据可展示，显示占位）；
-  // refreshing：后台静默刷新（保留现有列表，避免被「加载中」整体替换而闪烁）。
-  const [loading, setLoading] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+type InstalledTabProps = {
+  plugins: PluginInfo[];
+  loading: boolean;
+  refreshing: boolean;
+  /** 卸载 / 手动刷新后重新拉取共享的已装列表。 */
+  onRefresh: () => Promise<void>;
+};
+
+// 插件中心「已安装」tab：数据由 PluginCenterPanel 统一加载并与「市场」tab 共享，
+// 避免两个面板各自请求 list_profile_plugins 造成状态不同步。
+export function InstalledTab({ plugins, loading, refreshing, onRefresh }: InstalledTabProps) {
+  const { state, t, uninstallPlugin } = useHarness();
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
-  // 记录已成功加载过的 profile，用于区分「首次加载」与「同一 profile 再次打开」。
-  const loadedProfileRef = useRef<string | null>(null);
 
   const profile = state.activeProfile;
-
-  // listProfilePlugins 是 provider 内的普通函数，状态轮询（每 2.5s）导致 provider
-  // 重渲染时会重建它。用 ref 持有最新引用，避免把它放进 effect 依赖而使列表被反复
-  // 重拉并闪成「加载中」。这里在渲染期同步赋值，保证 effect 触发时引用已最新。
-  const listRef = useRef(listProfilePlugins);
-  listRef.current = listProfilePlugins;
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      if (!state.pluginsOpen || !profile) return;
-      if (loadedProfileRef.current === profile) {
-        // 同一 profile 再次打开：后台静默刷新，不闪列表。
-        setRefreshing(true);
-        try {
-          const result = await listRef.current(profile);
-          if (!cancelled) setPlugins(result.plugins);
-        } catch {
-          // 静默失败：保留当前列表，交由用户手动重试。
-        } finally {
-          if (!cancelled) setRefreshing(false);
-        }
-        return;
-      }
-      // 首次加载该 profile：清空可能属于上一个 profile 的旧列表，再显示加载态。
-      setPlugins([]);
-      setLoading(true);
-      try {
-        const result = await listRef.current(profile);
-        if (cancelled) return;
-        setPlugins(result.plugins);
-        loadedProfileRef.current = profile;
-      } catch {
-        if (!cancelled) setPlugins([]);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [state.pluginsOpen, profile]);
-
-  if (!state.pluginsOpen) return null;
-
-  async function refresh(): Promise<void> {
-    if (!profile || refreshing) return;
-    setRefreshing(true);
-    try {
-      const result = await listRef.current(profile);
-      setPlugins(result.plugins);
-      loadedProfileRef.current = profile;
-    } catch {
-      // 刷新失败：保留当前列表，避免误清空。
-    } finally {
-      setRefreshing(false);
-    }
-  }
+  const fetching = loading || refreshing;
 
   async function handleUninstall(name: string): Promise<void> {
     if (!profile || busy) return;
@@ -82,27 +26,14 @@ export function PluginsPanel() {
     setBusy(true);
     try {
       await uninstallPlugin(profile, name);
-      await refresh();
+      await onRefresh();
     } finally {
       setBusy(false);
     }
   }
 
-  const fetching = loading || refreshing;
-
   return (
-    <section className="panel" id="plugins-panel" aria-label={t("plugins.title")}>
-      <div className="panel-heading">
-        <div>
-          <span className="panel-kicker">PLUGINS</span>
-          <h2>{t("plugins.title")}</h2>
-        </div>
-        <div className="panel-actions">
-          <button className="icon-button" id="close-plugins-button" title={t("plugins.closeTitle")} onClick={closePanels}>
-            ×
-          </button>
-        </div>
-      </div>
+    <>
       <div className="plugins-intro">
         <p>{t("plugins.intro")}</p>
         <p className="recipe-note">
@@ -110,7 +41,7 @@ export function PluginsPanel() {
         </p>
       </div>
       <div className="plugins-toolbar">
-        <button className="toolbar-button" id="refresh-plugins-button" disabled={fetching || busy} onClick={() => void refresh()}>
+        <button className="toolbar-button" id="refresh-plugins-button" disabled={fetching || busy} onClick={() => void onRefresh()}>
           {fetching ? t("plugins.loading") : t("plugins.refresh")}
         </button>
       </div>
@@ -166,6 +97,6 @@ export function PluginsPanel() {
           </ul>
         )}
       </div>
-    </section>
+    </>
   );
 }
