@@ -1157,6 +1157,11 @@ button:disabled {
 
 .recipe-install-result.fail {
   color: var(--danger);
+  /* 版本不兼容等原因会带完整豁免命令与日志路径，限制高度避免把卡片撑出屏幕，
+     内容仍可在块内滚动查看、选中复制。 */
+  max-height: 160px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .recipe-field {

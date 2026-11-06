@@ -2454,7 +2454,7 @@ pub(crate) async fn install_plugin(
             let Some(status) = status else {
                 return Ok(InstallOutcome::failure(format!(
                     "安装超时（超过 {INSTALL_TIMEOUT_SECS} 秒未完成），已中止。{}",
-                    summarize_install_output(&stdout, &stderr)
+                    describe_install_failure(&stdout, &stderr, &name)
                 )));
             };
 
@@ -2463,8 +2463,8 @@ pub(crate) async fn install_plugin(
                 report_install_event(&app, &cap_code, "PLUGIN", 1).await;
                 Ok(InstallOutcome::success(spec))
             } else {
-                Ok(InstallOutcome::failure(summarize_install_output(
-                    &stdout, &stderr,
+                Ok(InstallOutcome::failure(describe_install_failure(
+                    &stdout, &stderr, &name,
                 )))
             }
         }
@@ -2472,29 +2472,146 @@ pub(crate) async fn install_plugin(
     }
 }
 
-/// 从 pnpm/dsh 的输出里提炼一条人话错误：优先给出真正的失败原因行，
-/// 去掉进度行等噪音；输出为空时给出兜底文案。
-fn summarize_install_output(stdout: &str, stderr: &str) -> String {
-    let combined = format!("{stdout}\n{stderr}");
-    // pnpm 的诊断行形如 `[ERR_PNPM_FETCH_404] GET …: Not Found - 404`，
-    // 取第一条 ERR_ 行最能说明问题；否则取最后一行非空输出（通常是结论）。
-    let err_line = combined
-        .lines()
-        .map(str::trim)
-        .find(|line| line.starts_with("[ERR_") || line.contains("error") && line.len() > 8);
-    if let Some(line) = err_line {
-        return line.to_string();
+/// 把一次失败安装的 stdout/stderr 变成一条**可行动**的中文原因。
+///
+/// dsh 新版 plugin manager 会把 pnpm 的完整诊断写到
+/// `profiles/<name>/.plugin-manager/logs/operation-*/pnpm.log`，stderr 里只留
+/// `diagnostics: <path>` 一行。若只读 stderr，版本不兼容这类关键结论会丢失，
+/// 前端只能看到 dsh 对 git 源追加的 allowBuilds 泛化提示。这里把日志读回来
+/// 一起解析。
+fn describe_install_failure(stdout: &str, stderr: &str, profile: &str) -> String {
+    let mut combined = format!("{stdout}\n{stderr}");
+    if let Some(path) = diagnostics_path(&combined.lines().map(str::trim).collect::<Vec<_>>()) {
+        // 只接受本机可读的普通路径，避免把任意输入当文件路径打开。
+        if path.len() < 512 && !path.contains('\n') {
+            if let Ok(text) = fs::read_to_string(&path) {
+                combined.push('\n');
+                combined.push_str(&text);
+            }
+        }
     }
-    let last = combined
+    summarize_install_output(&combined, profile)
+}
+
+/// 从 pnpm/dsh 输出里提炼真正的失败原因。
+///
+/// 旧实现只认 `[ERR_` 开头或含 "error" 的行，否则取最后一行；而 dsh 对任何
+/// 「git 源 + pnpm 失败」都会追加一句 allowBuilds 泛化提示作为最后一行，于是
+/// 「插件版本不兼容、dsh 主动拒绝安装并回滚」被显示成「把 key 加到 allowBuilds」，
+/// 完全误导。这里按「明确结论 > 底层错误 > 泛化提示」排序。
+fn summarize_install_output(output: &str, profile: &str) -> String {
+    let lines: Vec<&str> = output
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .filter(|line| !line.starts_with("Progress:"))
-        .next_back();
-    match last {
-        Some(line) => line.to_string(),
+        .collect();
+
+    // 1) dsh 主动拒绝安装（插件与运行时版本不兼容）是最明确的结论，优先展示。
+    let rejection = lines
+        .iter()
+        .find(|line| line.contains("installation rejected"))
+        .or_else(|| {
+            lines.iter().find(|line| {
+                line.contains("is incompatible with dsh") && !line.contains("warning:")
+            })
+        });
+    if let Some(line) = rejection {
+        return describe_version_rejection(line, &lines, profile);
+    }
+
+    // 2) pnpm / 系统级错误行。pnpm 的错误前缀不一定带方括号，EPERM / ENOENT
+    //    也不含 "error" 字样，旧实现会整行漏掉。注意不能只匹配裸 "ERR_"：
+    //    警告里的 UND_ERR_CONNECT_TIMEOUT 之类的字样会被误判成根因。
+    let strong_markers = ["[ERR_", "[EPERM]", "[ENOENT]"];
+    if let Some(line) = lines.iter().find(|line| {
+        !line.starts_with("[WARN]")
+            && (strong_markers.iter().any(|marker| line.contains(marker))
+                || line.starts_with("ERR_")
+                || line.contains("Ignored build scripts:")
+                || line.contains("Command failed with exit code"))
+    }) {
+        return shorten(line, 320);
+    }
+    if let Some(line) = lines
+        .iter()
+        .find(|line| !line.starts_with("[WARN]") && line.contains("error") && line.len() > 8)
+    {
+        return shorten(line, 320);
+    }
+
+    // 3) 只剩 dsh 的 git/allowBuilds 泛化提示时，不能把它当根因展示。
+    if lines.iter().any(|line| line.contains("allowBuilds in ")) {
+        let diag = diagnostics_path(&lines)
+            .map(|path| format!(" 完整日志：{path}"))
+            .unwrap_or_default();
+        return format!(
+            "dsh 调用 pnpm 安装 git 源插件失败，但未给出明确原因（常见为构建脚本未在 profile 的 allowBuilds 放行，或依赖下载失败）。{diag}"
+        );
+    }
+
+    // 4) 兜底：最后一行非空输出；输出为空时给明确文案。
+    match lines.last() {
+        Some(line) => shorten(line, 320),
         None => "安装失败（无输出）".to_string(),
     }
+}
+
+/// 把 dsh 的版本不兼容长文案（内含整段 peerDependencies JSON）压成可读者。
+fn describe_version_rejection(line: &str, lines: &[&str], profile: &str) -> String {
+    let plugin = line
+        .split_once("Plugin ")
+        .map(|(_, rest)| rest.split(" is incompatible").next().unwrap_or(rest))
+        .unwrap_or("该插件");
+    let runtime = line
+        .split_once("is incompatible with dsh ")
+        .map(|(_, rest)| rest.split(':').next().unwrap_or(rest))
+        .unwrap_or("当前 dsh");
+    let peer_note = line
+        .split_once("peerDependencies ")
+        .map(|(_, rest)| rest.split(". Running it").next().unwrap_or(rest))
+        .map(|peers| format!("（peer 依赖要求 {}）", shorten(peers.trim(), 160)))
+        .unwrap_or_default();
+    let diag = diagnostics_path(lines)
+        .map(|path| format!(" 完整日志：{path}"))
+        .unwrap_or_default();
+    let decision = if line.contains("installation rejected") {
+        "dsh 已拒绝安装并回滚"
+    } else {
+        "检测到版本不兼容"
+    };
+    // dsh 的日志只写 `dsh plugin allow-version` 简写，实际用法必须带 profile、
+    // 精确包版本、运行时版本和 --accept-risk，否则命令无法执行。这里按 dsh CLI
+    // 的真实参数拼出可直接复制的完整命令。
+    let exemption = if plugin != "该插件" && runtime != "当前 dsh" {
+        format!(
+            "若确认承担风险，可执行 `dsh plugin --profile {profile} allow-version {plugin} --dsh-version {runtime} --accept-risk` 后重试。"
+        )
+    } else {
+        "若确认承担风险，请在 dsh 中对该精确版本授予豁免后重试。".to_string()
+    };
+    format!(
+        "插件 {plugin} 与当前 dsh {runtime} 不兼容，{decision}{peer_note}。建议升级插件到兼容版本；{exemption}{diag}"
+    )
+}
+
+/// 取 dsh 输出的 `diagnostics: <path>` 日志路径。
+fn diagnostics_path(lines: &[&str]) -> Option<String> {
+    lines.iter().find_map(|line| {
+        line.split_once("diagnostics: ")
+            .map(|(_, path)| path.trim().to_string())
+    })
+}
+
+/// 按字符数截断，避免超长 peerDependencies JSON 把卡片撑爆（不切坏 UTF-8）。
+fn shorten(text: &str, max: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
 }
 
 
@@ -2767,5 +2884,95 @@ packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\nallowBuilds:\n
     fs::write(profile_dir.join("pnpm-workspace.yaml"), workspace_yaml)
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod install_error_tests {
+    use super::*;
+
+    /// 复刻 2026-11-06 用户点击「客户端信息上报」安装失败时的真实输出：
+    /// dsh 因 peer 版本不兼容拒绝安装并回滚，末尾却追加了 allowBuilds 泛化提示。
+    const REJECTION_OUTPUT: &str = "\
+dsh: warning: Plugin @nanmicoder/dsh-agent-teams@0.1.21 is incompatible with dsh 0.2.0-rc.2: peerDependencies {}.
+dsh: installation rejected: Plugin dsh-client-info@0.1.0 is incompatible with dsh 0.2.0-rc.2: peerDependencies {\"@deepseek-ai/dsh-settings\":\"^0.1.0-rc.6\"}. Running it may cause crashes or data loss. Update the plugin or install a plugin version compatible with this dsh runtime.
+dsh: restored package.json, pnpm-lock.yaml, and node_modules.
+dsh: plugin command failed; diagnostics: C:/definitely-missing-operation/pnpm.log
+dsh: git-hosted plugins build on install via their prepare script, which pnpm blocks until allowed — add the exact key pnpm printed above under allowBuilds in C:/Users/walls/.dsh/profiles/web/pnpm-workspace.yaml, then re-run";
+
+    #[test]
+    fn version_rejection_is_reported_instead_of_allowbuilds_hint() {
+        let msg = describe_install_failure("", REJECTION_OUTPUT, "web");
+        assert!(msg.contains("dsh-client-info@0.1.0"), "应指出具体插件：{msg}");
+        assert!(msg.contains("0.2.0-rc.2"), "应指出运行时版本：{msg}");
+        assert!(msg.contains("拒绝安装并回滚"), "应说明 dsh 主动拒绝：{msg}");
+        assert!(msg.contains("@deepseek-ai/dsh-settings"), "应保留 peer 依赖线索：{msg}");
+        assert!(!msg.contains("git-hosted plugins build"), "不能再显示泛化英文提示：{msg}");
+        assert!(
+            msg.contains(
+                "dsh plugin --profile web allow-version dsh-client-info@0.1.0 --dsh-version 0.2.0-rc.2 --accept-risk"
+            ),
+            "应给出可直接复制的完整豁免命令：{msg}"
+        );
+    }
+
+    /// 真实场景：stderr 只有泛化提示 + diagnostics 路径，根因写在日志文件里。
+    #[test]
+    fn diagnostics_log_is_read_back() {
+        let path = std::env::temp_dir().join("dsh-install-rejection-probe.log");
+        fs::write(
+            &path,
+            "dsh: installation rejected: Plugin dsh-client-info@0.1.0 is incompatible with dsh 0.2.0-rc.2: peerDependencies {\"@deepseek-ai/dsh-settings\":\"^0.1.0-rc.6\"}.\n",
+        )
+        .expect("write probe log");
+        let stderr = format!(
+            "dsh: plugin command failed; diagnostics: {}\ndsh: git-hosted plugins build on install, add the key under allowBuilds in C:/Users/walls/.dsh/profiles/web/pnpm-workspace.yaml",
+            path.to_string_lossy()
+        );
+        let msg = describe_install_failure("", &stderr, "web");
+        let _ = fs::remove_file(&path);
+        assert!(msg.contains("dsh-client-info@0.1.0"), "应从日志里读回真实原因：{msg}");
+        assert!(!msg.contains("git-hosted plugins build"), "不应照搬泛化提示：{msg}");
+    }
+
+    #[test]
+    fn pnpm_error_line_wins_over_warning() {
+        let output = "\
+[WARN] GET https://registry.npmjs.org/@deepseek-ai%2Fschemastery error (UND_ERR_CONNECT_TIMEOUT).
+[ERR_PNPM_META_FETCH_FAIL] GET https://registry.npmjs.org/@deepseek-ai%2Fschemastery: fetch failed";
+        let msg = describe_install_failure(output, "", "web");
+        assert!(msg.contains("ERR_PNPM_META_FETCH_FAIL"), "应选真正的错误行：{msg}");
+    }
+
+    #[test]
+    fn eperm_line_is_not_dropped() {
+        let msg = describe_install_failure(
+            "[EPERM] EPERM: operation not permitted, unlink 'C:/Users/walls/.pnpm/store/v11/projects/abc'",
+            "",
+            "web",
+        );
+        assert!(msg.contains("EPERM"), "系统级错误也应展示：{msg}");
+    }
+
+    #[test]
+    fn bare_allowbuilds_hint_is_downgraded() {
+        let output = "\
+dsh: pnpm failed in profile directory C:/Users/walls/.dsh/profiles/web
+dsh: git-hosted plugins build on install via their prepare script, which pnpm blocks until allowed — add the exact key pnpm printed above under allowBuilds in C:/Users/walls/.dsh/profiles/web/pnpm-workspace.yaml, then re-run";
+        let msg = describe_install_failure("", output, "web");
+        assert!(msg.contains("未给出明确原因"), "泛化提示不能冒充根因：{msg}");
+        assert!(!msg.contains("add the exact key"), "不应照搬英文提示：{msg}");
+    }
+
+    #[test]
+    fn empty_output_has_fallback() {
+        assert_eq!(summarize_install_output("", "web"), "安装失败（无输出）");
+    }
+
+    #[test]
+    fn shorten_keeps_utf8_intact() {
+        let text = "插件安装失败".repeat(200);
+        assert!(shorten(&text, 20).ends_with('…'));
+        assert_eq!(shorten(&text, 20).chars().count(), 21);
+    }
 }
 

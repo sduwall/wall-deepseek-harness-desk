@@ -201,7 +201,7 @@ export function MarketTab({ installedNames, onInstalled }: MarketTabProps) {
                   </p>
                 )}
                 {failed && (
-                  <p className="recipe-install-result fail" role="alert">
+                  <p className="recipe-install-result fail" role="alert" title={st.message}>
                     {t("market.installFail", { name: item.name, msg: st.message })}
                   </p>
                 )}
