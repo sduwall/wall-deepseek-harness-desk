@@ -1483,6 +1483,50 @@ button:disabled {
   border-radius: 7px;
   font-size: 12px;
 }
+/* 能力明细排序：筛选栏前缀、标题行计数、可点击表头（与筛选栏控件同高同色系） */
+.cap-sort-label {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.cap-detail-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.cap-detail-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+/* 明细分页：按钮复用 .toolbar-button（30px），与筛选栏下拉同高 */
+.cap-pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0 4px;
+}
+.cap-sort-th {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cap-sort-th:hover { color: var(--ink); }
+.cap-sort-th.active { color: var(--accent); }
+/* 固定宽度避免箭头出现/消失时列宽跳动 */
+.cap-sort-arrow {
+  display: inline-block;
+  width: 10px;
+  text-align: center;
+  font-size: 11px;
+}
 .cap-metric-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

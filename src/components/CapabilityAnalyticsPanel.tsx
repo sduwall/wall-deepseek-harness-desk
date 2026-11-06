@@ -10,11 +10,15 @@ import {
   type InvokeTrendResult,
   type DistributionResult,
   type DetailPage,
+  type DetailSortBy,
+  type SortDir,
   type TenantResult,
   type CapUsageItem,
 } from "../lib/capabilityApi";
 
 const RANGES = [7, 30, 90];
+/** 能力明细分页大小（与后端 size 上限一致，翻页只重拉明细）。 */
+const PAGE_SIZE = 10;
 
 /**
  * recharts 走懒加载（标准实践）：图表实现隔离在独立模块，
@@ -105,7 +109,15 @@ export function CapabilityAnalyticsPanel() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // 明细排序：默认与管控端一致（安装成功率降序），筛选栏下拉与表头点击共用这两个状态。
+  const [sortBy, setSortBy] = useState<DetailSortBy>("useRatio");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [page, setPage] = useState(1);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
   const filter = { type, rangeDays, tenantId: tenantId || undefined };
+  const totalPages = Math.max(1, Math.ceil((detail?.total ?? 0) / PAGE_SIZE));
 
   // 打开时拉一次租户下拉，同时预取图表 chunk（recharts 体积大，
   // 后台预取让趋势图在数据到达时无需等待加载）。
@@ -126,7 +138,8 @@ export function CapabilityAnalyticsPanel() {
     };
   }, [state.capabilityOpen]);
 
-  // 筛选条件变化（或面板打开）时重载所有分析数据。
+  // 筛选条件变化（或面板打开）时重载总览/趋势/分布。明细单独拉取，
+  // 这样切换排序只发 1 个请求，不会重算与排序无关的 5 个接口。
   useEffect(() => {
     if (!state.capabilityOpen) return;
     let cancelled = false;
@@ -134,13 +147,12 @@ export function CapabilityAnalyticsPanel() {
     setError(null);
     void (async () => {
       try {
-        const [ov, tp, it, ivt, dist, dt] = await Promise.all([
+        const [ov, tp, it, ivt, dist] = await Promise.all([
           capabilityApi.getOverview(filter),
           capabilityApi.getTop("invokeCount", filter),
           capabilityApi.getInstallTrend("installGrowth", filter),
           capabilityApi.getInvokeTrend(filter),
           capabilityApi.getDistribution("INSTALL_DIST", filter),
-          capabilityApi.getDetail(1, 10, filter),
         ]);
         if (cancelled) return;
         setOverview(ov);
@@ -148,7 +160,6 @@ export function CapabilityAnalyticsPanel() {
         setInstallTrend(it);
         setInvokeTrend(ivt);
         setDistribution(dist);
-        setDetail(dt);
       } catch (e) {
         if (!cancelled) setError(errorMessage(e));
       } finally {
@@ -159,6 +170,31 @@ export function CapabilityAnalyticsPanel() {
       cancelled = true;
     };
   }, [state.capabilityOpen, type, rangeDays, tenantId]);
+
+  // 明细分页/排序：与总览解耦，排序或筛选变化都回到第 1 页重新拉取。
+  useEffect(() => {
+    if (!state.capabilityOpen) return;
+    let cancelled = false;
+    setDetailLoading(true);
+    setDetailError(null);
+    void capabilityApi
+      .getDetail(page, PAGE_SIZE, filter, { sortBy, sortDir })
+      .then((dt) => {
+        if (cancelled) return;
+        setDetail(dt);
+        // 目录被其它节点删减导致当前页越界时回到第 1 页，避免停在空白页。
+        if (dt.list.length === 0 && page > 1) setPage(1);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setDetailError(errorMessage(e));
+      })
+      .finally(() => {
+        if (!cancelled) setDetailLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [state.capabilityOpen, type, rangeDays, tenantId, sortBy, sortDir, page]);
 
   if (!state.capabilityOpen) return null;
 
@@ -180,6 +216,38 @@ export function CapabilityAnalyticsPanel() {
     } finally {
       setBusy(false);
     }
+  }
+
+  /** 表头点击：同列切换升降序；换列时数值列默认降序、名称默认升序。换排序回到第 1 页。 */
+  function toggleSort(key: DetailSortBy): void {
+    setPage(1);
+    if (sortBy === key) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(key);
+      setSortDir(key === "name" ? "asc" : "desc");
+    }
+  }
+
+  /** 可排序表头：与筛选栏下拉共用同一状态，箭头指示当前列与方向。 */
+  function sortHeader(key: DetailSortBy, label: string) {
+    const active = sortBy === key;
+    const ariaSort: "none" | "ascending" | "descending" = active
+      ? sortDir === "asc" ? "ascending" : "descending"
+      : "none";
+    return (
+      <th aria-sort={ariaSort}>
+        <button
+          type="button"
+          className={`cap-sort-th${active ? " active" : ""}`}
+          onClick={() => toggleSort(key)}
+          title={t("capability.sortHeaderTip")}
+        >
+          {label}
+          <span className="cap-sort-arrow">{active ? (sortDir === "asc" ? "↑" : "↓") : ""}</span>
+        </button>
+      </th>
+    );
   }
 
   return (
@@ -211,7 +279,7 @@ export function CapabilityAnalyticsPanel() {
             <button
               key={tp}
               className={`cap-seg-btn${type === tp ? " active" : ""}`}
-              onClick={() => setType(tp)}
+              onClick={() => { setType(tp); setPage(1); }}
             >
               {tp === "PLUGIN" ? t("capability.typePlugin") : t("capability.typeSkill")}
             </button>
@@ -221,7 +289,7 @@ export function CapabilityAnalyticsPanel() {
           className="cap-select"
           aria-label={t("capability.filterRange")}
           value={rangeDays}
-          onChange={(e) => setRangeDays(Number(e.target.value))}
+          onChange={(e) => { setRangeDays(Number(e.target.value)); setPage(1); }}
         >
           {RANGES.map((r) => (
             <option key={r} value={r}>
@@ -233,13 +301,35 @@ export function CapabilityAnalyticsPanel() {
           className="cap-select"
           aria-label={t("capability.filterTenant")}
           value={tenantId}
-          onChange={(e) => setTenantId(e.target.value)}
+          onChange={(e) => { setTenantId(e.target.value); setPage(1); }}
         >
           {tenants.map((tn) => (
             <option key={tn.id} value={tn.id}>
               {tn.name}
             </option>
           ))}
+        </select>
+        <span className="cap-sort-label">{t("capability.sortLabel")}</span>
+        <select
+          className="cap-select"
+          aria-label={t("capability.sortBy")}
+          value={sortBy}
+          onChange={(e) => { setSortBy(e.target.value as DetailSortBy); setPage(1); }}
+        >
+          <option value="invokeCount">{t("capability.sortInvoke")}</option>
+          <option value="userCount">{t("capability.sortUser")}</option>
+          <option value="useRatio">{t("capability.sortUseRatio")}</option>
+          <option value="invokeSuccessRatio">{t("capability.sortInvokeRatio")}</option>
+          <option value="name">{t("capability.sortName")}</option>
+        </select>
+        <select
+          className="cap-select"
+          aria-label={t("capability.sortDir")}
+          value={sortDir}
+          onChange={(e) => { setSortDir(e.target.value as SortDir); setPage(1); }}
+        >
+          <option value="desc">{t("capability.sortDesc")}</option>
+          <option value="asc">{t("capability.sortAsc")}</option>
         </select>
       </div>
 
@@ -336,17 +426,26 @@ export function CapabilityAnalyticsPanel() {
           </div>
 
           <div className="cap-section">
-            <h3>{t("capability.detailTitle")}</h3>
+            <div className="cap-detail-head">
+              <h3>{t("capability.detailTitle")}</h3>
+              {detail && (
+                <span className="cap-detail-meta">
+                  {t("capability.detailSummary", { total: detail.total })}
+                  {detailLoading ? ` · ${t("capability.loading")}` : ""}
+                </span>
+              )}
+            </div>
+            {detailError && <p className="setting-note" style={{ color: "var(--danger)" }}>{detailError}</p>}
             {detail && detail.list.length > 0 ? (
-              <table className="cap-table">
+              <table className="cap-table" aria-busy={detailLoading}>
                 <thead>
                   <tr>
-                    <th>{t("capability.colName")}</th>
+                    {sortHeader("name", t("capability.colName"))}
                     <th>{t("capability.colType")}</th>
-                    <th>{t("capability.colInvoke")}</th>
-                    <th>{t("capability.colUser")}</th>
-                    <th>{t("capability.colUseRatio")}</th>
-                    <th>{t("capability.colInvokeRatio")}</th>
+                    {sortHeader("invokeCount", t("capability.colInvoke"))}
+                    {sortHeader("userCount", t("capability.colUser"))}
+                    {sortHeader("useRatio", t("capability.colUseRatio"))}
+                    {sortHeader("invokeSuccessRatio", t("capability.colInvokeRatio"))}
                   </tr>
                 </thead>
                 <tbody>
@@ -364,6 +463,29 @@ export function CapabilityAnalyticsPanel() {
               </table>
             ) : (
               <p className="setting-note">{t("capability.empty")}</p>
+            )}
+            {detail && detail.list.length > 0 && (
+              <div className="cap-pager">
+                <button
+                  className="toolbar-button"
+                  type="button"
+                  disabled={detailLoading || page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  {t("capability.pagePrev")}
+                </button>
+                <span className="cap-detail-meta">
+                  {t("capability.pageInfo", { page, pages: totalPages })}
+                </span>
+                <button
+                  className="toolbar-button"
+                  type="button"
+                  disabled={detailLoading || page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  {t("capability.pageNext")}
+                </button>
+              </div>
             )}
           </div>
         </>

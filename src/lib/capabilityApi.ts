@@ -81,6 +81,14 @@ export interface DetailPage {
   size: number;
 }
 
+/** 明细可排序列，与 dsh-manager 的 CapabilityService 白名单一一对应。 */
+export type DetailSortBy = "invokeCount" | "userCount" | "useRatio" | "invokeSuccessRatio" | "name";
+export type SortDir = "asc" | "desc";
+export interface DetailSort {
+  sortBy: DetailSortBy;
+  sortDir: SortDir;
+}
+
 export interface TenantVO {
   id: string;
   name: string;
@@ -121,8 +129,16 @@ export const capabilityApi = {
   getInvokeTrend: (f?: CapabilityFilter) => get<InvokeTrendResult>(`${BASE}/trend/invoke`, toQuery(f ?? {})),
   getDistribution: (metric: string, f?: CapabilityFilter) =>
     get<DistributionResult>(`${BASE}/distribution`, [...toQuery(f ?? {}), ["metric", metric]]),
-  getDetail: (page: number, size: number, f?: CapabilityFilter) =>
-    get<DetailPage>(`${BASE}/detail`, [...toQuery(f ?? {}), ["page", String(page)], ["size", String(size)]]),
+  getDetail: (page: number, size: number, f?: CapabilityFilter, sort?: DetailSort) => {
+    const q: [string, string][] = [
+      ...toQuery(f ?? {}),
+      ["page", String(page)],
+      ["size", String(size)],
+    ];
+    // 排序参数由后端白名单校验；不传时后端默认 useRatio DESC。
+    if (sort) q.push(["sortBy", sort.sortBy], ["sortDir", sort.sortDir]);
+    return get<DetailPage>(`${BASE}/detail`, q);
+  },
   getTenants: () => get<TenantResult>(`${BASE}/tenants`),
   uploadUsed: (items: CapUsageItem[]) =>
     invoke("cloud_capability_upload", { path: `${BASE}/upload/used`, body: { items } }),
