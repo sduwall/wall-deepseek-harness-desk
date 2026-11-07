@@ -1442,6 +1442,60 @@ button:disabled {
 }
 
 /* C3 能力生态分析面板 */
+
+/* 上报结果条：页面内常驻反馈。系统原生通知受总开关/窗口焦点门控且失败静默，
+   不能作为唯一通道；结果条位于固定头区域，长错误自身限高滚动，不挤压 .cap-scroll。 */
+.cap-snapshot-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 8px 22px 0;
+  padding: 9px 11px;
+  border: 1px solid var(--separator);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: var(--group);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cap-snapshot-result.ok { border-left-color: var(--green); }
+.cap-snapshot-result.fail { border-left-color: var(--danger); }
+.cap-snapshot-mark {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 50%;
+  color: #fff;
+  background: var(--green);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+.cap-snapshot-result.fail .cap-snapshot-mark { background: var(--danger); }
+.cap-snapshot-text { flex: 1 1 auto; min-width: 0; }
+.cap-snapshot-message {
+  max-height: 120px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.cap-snapshot-result.ok .cap-snapshot-message { color: var(--green); }
+.cap-snapshot-result.fail .cap-snapshot-message { color: var(--danger); }
+.cap-snapshot-note { margin-top: 3px; color: var(--muted); font-size: 11px; }
+.cap-snapshot-dismiss {
+  flex: none;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.cap-snapshot-dismiss:hover { color: var(--ink); }
+
 .cap-filterbar {
   display: flex;
   flex-wrap: wrap;

@@ -248,7 +248,9 @@ pub(crate) async fn cloud_capability_upload(
         obj.entry("clientIp")
             .or_insert_with(|| serde_json::Value::String(local_client_ip(&app)));
     }
-    cloud_post::<serde_json::Value>(&cfg, &path, body)
+    // /capability/upload/* 服务端只回 ApiResult.success()（data 为 null），
+    // 必须用容忍空 data 的封装；用 cloud_post 会把成功上报误判成「云端返回数据为空」。
+    cloud_post_optional::<serde_json::Value>(&cfg, &path, body)
         .await
         .map(|_| ())
 }
@@ -380,7 +382,21 @@ pub(crate) async fn cloud_get_optional<T: DeserializeOwned>(
     Ok(api.data)
 }
 
+/// 校验 `ApiResult` 业务码。`data` 为 null 是合法响应（服务端 `success()` 不携带载荷），
+/// 由调用方决定是接受空载荷还是要求必须有值。抽成纯函数便于回归测试。
+fn unwrap_api_result<T>(api: ApiResult<T>) -> Result<Option<T>, String> {
+    if api.code != 0 {
+        return Err(if api.message.is_empty() {
+            format!("云端返回错误码 {}", api.code)
+        } else {
+            api.message
+        });
+    }
+    Ok(api.data)
+}
+
 /// 通用 POST 封装：附加 Bearer 鉴权头，发送 JSON，解析 `ApiResult` 信封并返回 `data`。
+/// 适用于明确返回载荷的接口；`data` 为 null 时报错。
 pub(crate) async fn cloud_post<T: DeserializeOwned>(
     config: &CloudConfig,
     path: &str,
@@ -408,10 +424,7 @@ pub(crate) async fn cloud_post<T: DeserializeOwned>(
         .json()
         .await
         .map_err(|e| format!("解析云端响应失败：{e}"))?;
-    if api.code != 0 {
-        return Err(api.message);
-    }
-    api.data.ok_or_else(|| "云端返回数据为空".to_string())
+    unwrap_api_result(api)?.ok_or_else(|| "云端返回数据为空".to_string())
 }
 
 /// 通用 POST 封装（容忍空 data）：附加 Bearer 鉴权头，解析 `ApiResult` 信封，
@@ -444,10 +457,7 @@ pub(crate) async fn cloud_post_optional<T: DeserializeOwned>(
         .json()
         .await
         .map_err(|e| format!("解析云端响应失败：{e}"))?;
-    if api.code != 0 {
-        return Err(api.message);
-    }
-    Ok(api.data)
+    unwrap_api_result(api)
 }
 
 /// 通用 GET 封装：附加 Bearer 鉴权头，解析 `ApiResult` 信封并返回 `data`。
@@ -606,7 +616,8 @@ pub(crate) async fn cloud_session_report(
         "exceptionInfo": exception_info,
         "reportTime": now_ts(),
     });
-    match cloud_post::<serde_json::Value>(&cfg, "/api/v1/client/session/report", body).await {
+    // 服务端 /client/session/report 只回 success()（data 为 null）。
+    match cloud_post_optional::<serde_json::Value>(&cfg, "/api/v1/client/session/report", body).await {
         Ok(_) => Ok(()),
         Err(e) => {
             eprintln!("[cloud] session report {report_type} 失败：{e}");
@@ -646,7 +657,8 @@ pub(crate) async fn cloud_track(app: &AppHandle, events: &[TrackEventInput]) -> 
             }));
         }
         let body = serde_json::json!({ "batch": batch });
-        if let Err(e) = cloud_post::<serde_json::Value>(&cfg, "/api/v1/track", body).await {
+        // /track 只回 success()（data 为 null），用容忍空载荷的封装。
+        if let Err(e) = cloud_post_optional::<serde_json::Value>(&cfg, "/api/v1/track", body).await {
             eprintln!("[cloud] track 上报失败：{e}");
             return Err(e);
         }
@@ -736,4 +748,42 @@ pub(crate) async fn cloud_release_list(
     let cfg = load_cloud_config(&app);
     let body = serde_json::json!({ "page": page.max(1), "size": size.max(1).min(50) });
     cloud_post::<ReleasePage>(&cfg, "/api/v1/client/release/list", body).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// /capability/upload/* 的真实响应：code=0 但 data 为 null。
+    /// 旧实现用 cloud_post 会因为「云端返回数据为空」把成功上报判成失败。
+    #[test]
+    fn success_without_payload_is_not_an_error() {
+        let api: ApiResult<serde_json::Value> =
+            serde_json::from_str(r#"{"code":0,"message":"success","data":null}"#).unwrap();
+        assert!(unwrap_api_result(api).unwrap().is_none());
+    }
+
+    #[test]
+    fn nonzero_code_keeps_server_message() {
+        let api: ApiResult<serde_json::Value> =
+            serde_json::from_str(r#"{"code":40101,"message":"未授权","data":null}"#).unwrap();
+        assert_eq!(unwrap_api_result(api).unwrap_err(), "未授权");
+    }
+
+    #[test]
+    fn nonzero_code_without_message_has_fallback() {
+        let api: ApiResult<serde_json::Value> =
+            serde_json::from_str(r#"{"code":50001,"data":null}"#).unwrap();
+        assert_eq!(unwrap_api_result(api).unwrap_err(), "云端返回错误码 50001");
+    }
+
+    #[test]
+    fn payload_is_returned_when_present() {
+        let api: ApiResult<serde_json::Value> =
+            serde_json::from_str(r#"{"code":0,"message":"success","data":{"ok":true}}"#).unwrap();
+        assert_eq!(
+            unwrap_api_result(api).unwrap(),
+            Some(serde_json::json!({ "ok": true }))
+        );
+    }
 }

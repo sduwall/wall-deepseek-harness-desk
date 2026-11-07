@@ -108,6 +108,9 @@ export function CapabilityAnalyticsPanel() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 上报结果在页面内常驻，直到下次上报或手动关闭：系统原生通知受总开关 / 窗口焦点门控，
+  // 且失败时静默，不能作为唯一的成功/失败反馈通道。
+  const [snapshotResult, setSnapshotResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   // 明细排序：默认与管控端一致（安装成功率降序），筛选栏下拉与表头点击共用这两个状态。
   const [sortBy, setSortBy] = useState<DetailSortBy>("useRatio");
@@ -201,6 +204,8 @@ export function CapabilityAnalyticsPanel() {
   async function handleSnapshot(): Promise<void> {
     if (!state.activeProfile || busy) return;
     setBusy(true);
+    setSnapshotResult(null);
+    const at = new Date().toLocaleTimeString();
     try {
       const res = await listProfilePlugins(state.activeProfile);
       const items: CapUsageItem[] = (res.plugins || []).map((p) => ({
@@ -210,9 +215,15 @@ export function CapabilityAnalyticsPanel() {
         capVersion: String(p.version || "").replace(/[^0-9.]/g, "") || undefined,
       }));
       await capabilityApi.uploadUsed(items);
-      notifyUser(t("capability.snapshotOkTitle"), t("capability.snapshotOk", { count: items.length }));
+      const text = items.length > 0
+        ? `${t("capability.snapshotOk", { count: items.length })} · ${at}`
+        : t("capability.snapshotResultEmpty", { time: at });
+      setSnapshotResult({ ok: true, text });
+      notifyUser(t("capability.snapshotOkTitle"), text);
     } catch (e) {
-      notifyUser(t("capability.snapshotFailTitle"), t("capability.snapshotFail", { msg: errorMessage(e) }));
+      const text = t("capability.snapshotFail", { msg: errorMessage(e) });
+      setSnapshotResult({ ok: false, text });
+      notifyUser(t("capability.snapshotFailTitle"), text);
     } finally {
       setBusy(false);
     }
@@ -272,6 +283,31 @@ export function CapabilityAnalyticsPanel() {
           </button>
         </div>
       </div>
+
+      {snapshotResult && (
+        <div
+          className={`cap-snapshot-result ${snapshotResult.ok ? "ok" : "fail"}`}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="cap-snapshot-mark" aria-hidden="true">{snapshotResult.ok ? "✓" : "!"}</span>
+          <div className="cap-snapshot-text">
+            <div className="cap-snapshot-message">{snapshotResult.text}</div>
+            {snapshotResult.ok && (
+              <div className="cap-snapshot-note">{t("capability.snapshotResultNote")}</div>
+            )}
+          </div>
+          <button
+            type="button"
+            className="cap-snapshot-dismiss"
+            title={t("capability.snapshotDismiss")}
+            aria-label={t("capability.snapshotDismiss")}
+            onClick={() => setSnapshotResult(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       <div className="cap-filterbar">
         <div className="cap-seg" role="group" aria-label={t("capability.filterType")}>
