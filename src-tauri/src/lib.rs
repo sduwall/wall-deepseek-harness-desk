@@ -102,6 +102,8 @@ pub fn run() {
         runtime_installing: Arc::new(AtomicBool::new(false)),
         runtime_message: Arc::new(Mutex::new(String::new())),
         app_update_installing: Arc::new(AtomicBool::new(false)),
+        // 本次进程内已发过系统通知的更新版本号，避免定时检查反复打扰用户。
+        last_update_notice: Arc::new(Mutex::new(String::new())),
         notify_enabled: Arc::new(AtomicBool::new(true)),
         notify_task_completed: Arc::new(AtomicBool::new(true)),
         notify_interaction: Arc::new(AtomicBool::new(true)),

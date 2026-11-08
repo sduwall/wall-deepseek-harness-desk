@@ -11,6 +11,7 @@ use crate::runtime::*;
 use crate::window::*;
 use crate::platform::*;
 use crate::tray::*;
+use crate::cloud::{cloud_post_optional, load_cloud_config, CloudConfig};
 
 #[derive(Deserialize, Debug)]
 pub(crate) struct NpmMetadata {
@@ -24,6 +25,44 @@ pub(crate) struct NpmDistTags {
     pub(crate) latest: Option<String>,
     pub(crate) next: Option<String>,
 }
+
+/// 管控端安装包元数据（与 dsh-manager `AppPackageVO` 对齐）。
+/// 这是「云端主源」的唯一契约：只信服务端下发的摘要与相对下载路径，
+/// 客户端不做文件名猜平台、不执行未校验的文件。
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CloudAppPackage {
+    #[serde(default)]
+    pub(crate) version: String,
+    #[serde(default)]
+    pub(crate) os: String,
+    #[serde(default)]
+    pub(crate) arch: String,
+    #[serde(default)]
+    pub(crate) file_name: String,
+    #[serde(default)]
+    pub(crate) file_size: u64,
+    #[serde(default)]
+    pub(crate) sha256: String,
+    #[serde(default)]
+    pub(crate) download_path: String,
+    #[serde(default)]
+    pub(crate) notes: Option<String>,
+    #[serde(default)]
+    pub(crate) mandatory: bool,
+}
+
+/// 一次更新检查解析出的下载计划。检查与安装各自重新 resolve，
+/// 保证安装时用的版本/摘要与用户看到的一致，也避免把 GithubAsset 塞进全局状态。
+pub(crate) enum AppUpdatePlan {
+    Cloud(CloudAppPackage),
+    Release(GithubRelease),
+    None,
+}
+
+const CLOUD_APP_PACKAGE_LATEST: &str = "/api/v1/client/app-package/latest";
+const CLOUD_APP_PACKAGE_DOWNLOAD_PREFIX: &str = "/api/v1/client/app-package/download/";
+const MAX_CLOUD_APP_PACKAGE_SIZE: u64 = 512 * 1024 * 1024;
 
 
 #[derive(Serialize, Clone, Debug)]
@@ -193,6 +232,127 @@ pub(crate) async fn fetch_latest_release(cfg: &UpdateSourceConfig) -> Result<Git
 }
 
 
+/// 当前运行平台（与管控端上传时的 os / arch 取值一致，来自 Rust 常量）。
+pub fn current_platform() -> (&'static str, &'static str) {
+    (env::consts::OS, env::consts::ARCH)
+}
+
+/// 只接受服务端下发的相对下载路径，防止元数据被篡改成第三方绝对地址（SSRF）。
+pub fn valid_cloud_download_path(path: &str) -> bool {
+    path.starts_with(CLOUD_APP_PACKAGE_DOWNLOAD_PREFIX)
+        && !path.contains("://")
+        && !path.contains('?')
+        && !path.contains('#')
+        && !path.contains('\\')
+        && path.len() < 256
+}
+
+/// 平台二次校验：服务端已按 os/arch 过滤，客户端再挡一次错配包，
+/// 避免元数据被误配成其它平台的安装程序后被拉起。
+pub(crate) fn cloud_package_matches_platform(pkg: &CloudAppPackage) -> bool {
+    let (os, arch) = current_platform();
+    let os_ok = pkg.os.is_empty() || pkg.os.eq_ignore_ascii_case(os);
+    let arch_ok = pkg.arch.is_empty()
+        || pkg.arch.eq_ignore_ascii_case(arch)
+        || pkg.arch.eq_ignore_ascii_case("universal");
+    os_ok && arch_ok
+}
+
+/// 把云端包元数据映射成前端已在用的 AppUpdateStatus，横幅/设置页零改动即可复用。
+pub(crate) fn cloud_package_status(pkg: &CloudAppPackage) -> AppUpdateStatus {
+    let latest = pkg.version.trim().trim_start_matches(['v', 'V']).to_string();
+    let newer = is_newer_version(&latest, APP_VERSION);
+    let usable = !pkg.file_name.is_empty()
+        && !pkg.sha256.is_empty()
+        && valid_cloud_download_path(&pkg.download_path)
+        && cloud_package_matches_platform(pkg);
+    let mandatory = if pkg.mandatory { " · 强制更新" } else { "" };
+    let (available, status) = if !newer {
+        (false, format!("已是最新版本 {APP_VERSION}"))
+    } else if !usable {
+        (false, format!("云端新版本 {latest} 缺少安装包或校验信息"))
+    } else {
+        (true, format!("发现新版本 {latest}（管控端分发）{mandatory}"))
+    };
+    let latest_version = if newer {
+        Some(latest)
+    } else {
+        Some(APP_VERSION.to_string())
+    };
+    AppUpdateStatus {
+        configured: true,
+        current_version: APP_VERSION.to_string(),
+        latest_version,
+        available,
+        status,
+        source: "cloud".to_string(),
+        release_url: None,
+        download_url: Some(pkg.download_path.clone()),
+        asset_name: Some(pkg.file_name.clone()),
+        notes: pkg.notes.clone(),
+    }
+}
+
+/// 云端主源：向 dsh-manager 查询本平台最新已发布包。
+/// 任何失败（未配置 / 网络 / 无包 / 解析失败）都静默降级为 None，交给 Release 兜底，
+/// 不让云端故障把原有的更新链路一起拖垮。
+pub(crate) async fn fetch_cloud_app_package(app: &AppHandle) -> Option<CloudAppPackage> {
+    let cfg = load_cloud_config(app);
+    if cfg.base_url.trim().is_empty() {
+        return None;
+    }
+    let (os, arch) = current_platform();
+    let body = serde_json::json!({ "os": os, "arch": arch });
+    match cloud_post_optional::<CloudAppPackage>(&cfg, CLOUD_APP_PACKAGE_LATEST, body).await {
+        Ok(Some(pkg)) if !pkg.version.trim().is_empty() => Some(pkg),
+        _ => None,
+    }
+}
+
+/// 云端主源 + Release 兜底：命中云端新版本时直接短路，不再请求上游仓库；
+/// 云端无更新或不可用时才查 Gitee / GitHub，并取两者中版本更高者。
+pub(crate) async fn resolve_app_update(
+    app: &AppHandle,
+) -> Result<(AppUpdateStatus, AppUpdatePlan), String> {
+    let cloud = fetch_cloud_app_package(app).await;
+    if let Some(pkg) = &cloud {
+        let status = cloud_package_status(pkg);
+        if status.available {
+            return Ok((status, AppUpdatePlan::Cloud(pkg.clone())));
+        }
+    }
+    let release_cfg = load_update_source_config(app);
+    if let Some(cfg) = &release_cfg {
+        match fetch_latest_release(cfg).await {
+            Ok(release) => {
+                let upstream_version = release_version(&release);
+                if let Some(pkg) = &cloud {
+                    let cloud_status = cloud_package_status(pkg);
+                    if is_newer_version(
+                        cloud_status.latest_version.as_deref().unwrap_or_default(),
+                        &upstream_version,
+                    ) {
+                        return Ok((cloud_status, AppUpdatePlan::Cloud(pkg.clone())));
+                    }
+                }
+                let status = app_update_status(&release);
+                return Ok((status, AppUpdatePlan::Release(release)));
+            }
+            Err(error) => {
+                if let Some(pkg) = &cloud {
+                    return Ok((cloud_package_status(pkg), AppUpdatePlan::Cloud(pkg.clone())));
+                }
+                return Err(error);
+            }
+        }
+    }
+    if let Some(pkg) = cloud {
+        return Ok((cloud_package_status(&pkg), AppUpdatePlan::Cloud(pkg)));
+    }
+    Ok((disabled_app_update_status(), AppUpdatePlan::None))
+}
+
+
 pub fn platform_app_asset<'a>(release: &'a GithubRelease) -> Option<&'a GithubAsset> {
     let asset = |predicate: &dyn Fn(&str) -> bool| {
         release
@@ -237,9 +397,10 @@ pub(crate) fn app_update_status(release: &GithubRelease) -> AppUpdateStatus {
         return AppUpdateStatus {
             configured: true,
             current_version: APP_VERSION.to_string(),
-            latest_version: Some(latest_version),
+            latest_version: Some(APP_VERSION.to_string()),
             available: false,
             status: format!("已是最新版本 {APP_VERSION}"),
+            source: "release".to_string(),
             release_url: Some(release.html_url.clone()),
             download_url: asset.map(|asset| asset.browser_download_url.clone()),
             asset_name: asset.map(|asset| asset.name.clone()),
@@ -261,6 +422,7 @@ pub(crate) fn app_update_status(release: &GithubRelease) -> AppUpdateStatus {
         latest_version: Some(latest_version),
         available,
         status,
+        source: "release".to_string(),
         release_url: Some(release.html_url.clone()),
         download_url: asset.map(|asset| asset.browser_download_url.clone()),
         asset_name: asset.map(|asset| asset.name.clone()),
@@ -451,8 +613,20 @@ pub async fn fetch_sha256_sidecar(
 
 
 pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
-    let bytes = fs::read(path).map_err(|error| format!("读取更新包失败：{error}"))?;
-    let digest = Sha256::digest(bytes);
+    // 流式摘要：安装包可能上百 MB，不能像插件 tarball 那样整包读进内存。
+    let mut file = fs::File::open(path).map_err(|error| format!("读取更新包失败：{error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("读取更新包失败：{error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
     let actual = digest
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -478,6 +652,94 @@ pub fn update_root() -> PathBuf {
             .map(|duration| duration.as_nanos())
             .unwrap_or_default()
     ))
+}
+
+
+/// 云端主源专用下载器：与插件 tarball 下载器完全独立。
+/// 流式写盘 + 进度事件 + 大小上限 + 服务端 sha256 强制校验，
+/// 只有校验通过的文件才会交给安装段执行。
+pub(crate) async fn download_cloud_app_package<R: Runtime>(
+    app: &AppHandle<R>,
+    cfg: &CloudConfig,
+    pkg: &CloudAppPackage,
+    destination: &Path,
+) -> Result<(), String> {
+    if !valid_cloud_download_path(&pkg.download_path) {
+        return Err("云端下发的下载路径不合法。".to_string());
+    }
+    if pkg.sha256.trim().is_empty() {
+        return Err("云端安装包缺少 sha256 校验值，已拒绝安装。".to_string());
+    }
+    let url = format!("{}{}", cfg.base_url.trim_end_matches('/'), pkg.download_path);
+    emit_update_progress(app, "正在从管控端下载 App 更新…", Some(0.05), false, None);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .no_proxy()
+        .build()
+        .map_err(|error| format!("创建 App 下载客户端失败：{error}"))?;
+    let response = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .header("Accept", "application/octet-stream")
+        .header("Accept-Encoding", "identity")
+        .send()
+        .await
+        .map_err(|error| format!("下载 App 更新失败：{error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("下载 App 更新失败（HTTP {}）", response.status()));
+    }
+    let total = response.content_length().unwrap_or(pkg.file_size);
+    let mut response = response;
+    let mut downloaded = 0_u64;
+    let mut last_fraction = 0.05_f64;
+    {
+        let mut file = fs::File::create(destination)
+            .map_err(|error| format!("创建 App 更新文件失败：{error}"))?;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| format!("读取 App 更新失败：{error}"))?
+        {
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            if downloaded > MAX_CLOUD_APP_PACKAGE_SIZE {
+                drop(file);
+                let _ = fs::remove_file(destination);
+                return Err("云端安装包超过 512MB 上限。".to_string());
+            }
+            file.write_all(&chunk)
+                .map_err(|error| format!("保存 App 更新失败：{error}"))?;
+            if total > 0 {
+                let fraction = 0.05 + (downloaded as f64 / total as f64).min(1.0) * 0.70;
+                if fraction - last_fraction >= 0.02 || downloaded >= total {
+                    let percent = (fraction * 100.0).round() as u8;
+                    emit_update_progress(
+                        app,
+                        format!("正在从管控端下载 App 更新… {percent}%"),
+                        Some(fraction),
+                        false,
+                        None,
+                    );
+                    last_fraction = fraction;
+                }
+            }
+        }
+        file.flush()
+            .map_err(|error| format!("保存 App 更新失败：{error}"))?;
+    }
+    if pkg.file_size > 0 && downloaded != pkg.file_size {
+        let _ = fs::remove_file(destination);
+        return Err(format!(
+            "下载不完整（{downloaded}/{} 字节），请重试。",
+            pkg.file_size
+        ));
+    }
+    emit_update_progress(app, "正在校验 App 更新…", Some(0.85), false, None);
+    if let Err(error) = verify_sha256(destination, &pkg.sha256) {
+        let _ = fs::remove_file(destination);
+        return Err(error);
+    }
+    emit_update_progress(app, "App 更新包校验通过。", Some(0.9), false, None);
+    Ok(())
 }
 
 
@@ -548,77 +810,120 @@ pub(crate) fn launch_macos_replacement(
 }
 
 
+/// 与更新源无关的安装段：接收「已下载且已校验」的本地文件和真实文件名，
+/// 按平台拉起安装程序。云端源与 Gitee/GitHub Release 源共用这一段，
+/// 避免为不同来源维护两套 Windows / macOS / Linux 安装逻辑。
+#[allow(unused_variables)]
+fn install_downloaded_app_update(
+    app: &AppHandle,
+    archive: &Path,
+    version: &str,
+    file_name: &str,
+    fallback_url: &str,
+    root: &Path,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        if file_name.to_ascii_lowercase().ends_with(".app.tar.gz") {
+            launch_macos_replacement(app, archive, version, root)?;
+        } else {
+            if fallback_url.is_empty() {
+                return Err("该安装包需要手动打开安装，请在下载目录中找到它。".to_string());
+            }
+            open_external_url(fallback_url)?;
+            emit_update_progress(app, "已打开 macOS 安装包下载。", Some(1.0), true, None);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if file_name.to_ascii_lowercase().ends_with(".msi") {
+            Command::new("msiexec.exe")
+                .args(["/i"])
+                .arg(archive)
+                .spawn()
+                .map_err(|error| format!("启动 Windows 安装程序失败：{error}"))?;
+        } else {
+            Command::new(archive)
+                .spawn()
+                .map_err(|error| format!("启动 Windows 安装程序失败：{error}"))?;
+        }
+        emit_update_progress(
+            app,
+            "安装程序已启动，正在退出旧版本…",
+            Some(1.0),
+            true,
+            None,
+        );
+        app.exit(0);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if file_name.to_ascii_lowercase().ends_with(".appimage") {
+            let mut permissions = fs::metadata(archive)
+                .map_err(|error| format!("读取 AppImage 权限失败：{error}"))?
+                .permissions();
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(permissions.mode() | 0o755);
+            fs::set_permissions(archive, permissions)
+                .map_err(|error| format!("设置 AppImage 权限失败：{error}"))?;
+            Command::new(archive)
+                .spawn()
+                .map_err(|error| format!("启动 AppImage 失败：{error}"))?;
+            emit_update_progress(app, "新版本 AppImage 已启动。", Some(1.0), true, None);
+        } else {
+            if fallback_url.is_empty() {
+                return Err("该安装包需要手动打开安装，请在下载目录中找到它。".to_string());
+            }
+            open_external_url(fallback_url)?;
+            emit_update_progress(app, "已打开 Linux 安装包下载。", Some(1.0), true, None);
+        }
+    }
+    Ok(())
+}
+
+
 pub(crate) async fn install_app_update_inner(
     app: &AppHandle,
     state: &HarnessState,
-    cfg: &UpdateSourceConfig,
 ) -> Result<AppUpdateStatus, String> {
     if state.app_update_installing.swap(true, Ordering::AcqRel) {
         return Err("App 更新正在进行，请等待当前更新完成。".to_string());
     }
     let result: Result<AppUpdateStatus, String> = async {
-        let release = fetch_latest_release(cfg).await?;
-        let status = app_update_status(&release);
+        // 重新解析一次：安装时以最新元数据为准，避免用户看到 A 版本却装了 B 版本。
+        let (status, plan) = resolve_app_update(app).await?;
         if !status.available {
             return Ok(status);
         }
-        let asset = platform_app_asset(&release).ok_or("最新 Release 没有当前系统的安装包。")?;
         let root = update_root();
         fs::create_dir_all(&root).map_err(|error| format!("创建更新目录失败：{error}"))?;
-        let archive = root.join(safe_asset_filename(&asset.name));
-        download_update_asset(app, cfg, asset, &archive).await?;
-
-        #[cfg(target_os = "macos")]
-        {
-            let version = release_version(&release);
-            if asset.name.to_ascii_lowercase().ends_with(".app.tar.gz") {
-                launch_macos_replacement(app, &archive, &version, &root)?;
-            } else {
-                open_external_url(&asset.browser_download_url)?;
-                emit_update_progress(app, "已打开 macOS 安装包下载。", Some(1.0), true, None);
+        let (file_name, version, fallback_url) = match plan {
+            AppUpdatePlan::Cloud(pkg) => {
+                let name = safe_asset_filename(&pkg.file_name);
+                let archive = root.join(&name);
+                let cfg = load_cloud_config(app);
+                download_cloud_app_package(app, &cfg, &pkg, &archive).await?;
+                (name, pkg.version.clone(), String::new())
             }
-        }
-        #[cfg(target_os = "windows")]
-        {
-            if asset.name.to_ascii_lowercase().ends_with(".msi") {
-                Command::new("msiexec.exe")
-                    .args(["/i"])
-                    .arg(&archive)
-                    .spawn()
-                    .map_err(|error| format!("启动 Windows 安装程序失败：{error}"))?;
-            } else {
-                Command::new(&archive)
-                    .spawn()
-                    .map_err(|error| format!("启动 Windows 安装程序失败：{error}"))?;
+            AppUpdatePlan::Release(release) => {
+                let asset = platform_app_asset(&release)
+                    .ok_or("最新 Release 没有当前系统的安装包。".to_string())?
+                    .clone();
+                let cfg = load_update_source_config(app)
+                    .ok_or("未配置更新源，无法安装更新。".to_string())?;
+                let name = safe_asset_filename(&asset.name);
+                let archive = root.join(&name);
+                download_update_asset(app, &cfg, &asset, &archive).await?;
+                (
+                    name,
+                    release_version(&release),
+                    asset.browser_download_url.clone(),
+                )
             }
-            emit_update_progress(
-                app,
-                "安装程序已启动，正在退出旧版本…",
-                Some(1.0),
-                true,
-                None,
-            );
-            app.exit(0);
-        }
-        #[cfg(target_os = "linux")]
-        {
-            if asset.name.to_ascii_lowercase().ends_with(".appimage") {
-                let mut permissions = fs::metadata(&archive)
-                    .map_err(|error| format!("读取 AppImage 权限失败：{error}"))?
-                    .permissions();
-                use std::os::unix::fs::PermissionsExt;
-                permissions.set_mode(permissions.mode() | 0o755);
-                fs::set_permissions(&archive, permissions)
-                    .map_err(|error| format!("设置 AppImage 权限失败：{error}"))?;
-                Command::new(&archive)
-                    .spawn()
-                    .map_err(|error| format!("启动 AppImage 失败：{error}"))?;
-                emit_update_progress(app, "新版本 AppImage 已启动。", Some(1.0), true, None);
-            } else {
-                open_external_url(&asset.browser_download_url)?;
-                emit_update_progress(app, "已打开 Linux 安装包下载。", Some(1.0), true, None);
-            }
-        }
+            AppUpdatePlan::None => return Ok(status),
+        };
+        let archive = root.join(&file_name);
+        install_downloaded_app_update(app, &archive, &version, &file_name, &fallback_url, &root)?;
         Ok(status)
     }
     .await;
@@ -791,6 +1096,7 @@ pub(crate) fn disabled_app_update_status() -> AppUpdateStatus {
         latest_version: None,
         available: false,
         status: "未配置更新源，已跳过更新检查。".to_string(),
+        source: "none".to_string(),
         release_url: None,
         download_url: None,
         asset_name: None,
@@ -896,12 +1202,37 @@ pub(crate) fn save_update_source_mirror(
 
 
 #[tauri::command]
-pub(crate) async fn check_app_update(app: AppHandle) -> Result<AppUpdateStatus, String> {
-    let Some(cfg) = load_update_source_config(&app) else {
-        return Ok(disabled_app_update_status());
-    };
-    let release = fetch_latest_release(&cfg).await?;
-    Ok(app_update_status(&release))
+pub(crate) async fn check_app_update(
+    app: AppHandle,
+    state: State<'_, HarnessState>,
+) -> Result<AppUpdateStatus, String> {
+    let (status, _) = resolve_app_update(&app).await?;
+    // 云端发布新版本后，自动检查也要给一次系统级提醒；同一版本进程内只提醒一次。
+    if status.available {
+        if let Some(version) = status.latest_version.as_ref() {
+            let already_notified = {
+                let mut last = state
+                    .last_update_notice
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if last.as_str() == version.as_str() {
+                    true
+                } else {
+                    *last = version.clone();
+                    false
+                }
+            };
+            if !already_notified {
+                notify_system(
+                    &app,
+                    &*state,
+                    "发现新版本",
+                    &format!("Wall Harness Desk {version} 已发布，可在设置中更新。"),
+                );
+            }
+        }
+    }
+    Ok(status)
 }
 
 
@@ -910,10 +1241,7 @@ pub(crate) async fn install_app_update(
     app: AppHandle,
     state: State<'_, HarnessState>,
 ) -> Result<AppUpdateStatus, String> {
-    let Some(cfg) = load_update_source_config(&app) else {
-        return Err("未配置更新源，无法安装更新。".to_string());
-    };
-    install_app_update_inner(&app, &state, &cfg).await
+    install_app_update_inner(&app, &*state).await
 }
 
 
@@ -970,6 +1298,84 @@ pub fn open_logs_directory(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::validate_mirror;
+    use super::{
+        cloud_package_status, current_platform, valid_cloud_download_path, verify_sha256,
+        CloudAppPackage, CLOUD_APP_PACKAGE_DOWNLOAD_PREFIX,
+    };
+
+    fn cloud_pkg(version: &str) -> CloudAppPackage {
+        CloudAppPackage {
+            version: version.to_string(),
+            os: "windows".to_string(),
+            arch: "x86_64".to_string(),
+            file_name: "WallHarnessDesk-0.0.6-setup.exe".to_string(),
+            file_size: 1024,
+            sha256: "a".repeat(64),
+            download_path: format!("{CLOUD_APP_PACKAGE_DOWNLOAD_PREFIX}1"),
+            notes: Some("云端发布".to_string()),
+            mandatory: false,
+        }
+    }
+
+    #[test]
+    fn cloud_download_path_only_accepts_relative_endpoint() {
+        assert!(valid_cloud_download_path("/api/v1/client/app-package/download/12"));
+        assert!(!valid_cloud_download_path("https://evil.example.com/setup.exe"));
+        assert!(!valid_cloud_download_path("/api/v1/client/app-package/download/12?token=x"));
+        assert!(!valid_cloud_download_path("/api/v1/plugin/x/download"));
+        assert!(!valid_cloud_download_path("/api/v1/client/app-package/download/\\..\\etc"));
+    }
+
+    #[test]
+    fn cloud_status_requires_newer_version_and_checksum() {
+        let mut pkg = cloud_pkg("999.0.0");
+        let status = cloud_package_status(&pkg);
+        assert!(status.available);
+        assert_eq!(status.source, "cloud");
+        assert_eq!(status.latest_version.as_deref(), Some("999.0.0"));
+        assert_eq!(status.asset_name.as_deref(), Some("WallHarnessDesk-0.0.6-setup.exe"));
+
+        pkg.sha256.clear();
+        assert!(!cloud_package_status(&pkg).available);
+
+        let mut pkg = cloud_pkg("999.0.0");
+        pkg.download_path = "https://evil.example.com/setup.exe".to_string();
+        assert!(!cloud_package_status(&pkg).available);
+
+        // 旧版本不会被当成可更新，避免降级安装。
+        assert!(!cloud_package_status(&cloud_pkg("0.0.1")).available);
+
+        // 错配平台的包即使摘要齐全也不能安装。
+        let mut wrong_platform = cloud_pkg("999.0.0");
+        wrong_platform.os = "plan9".to_string();
+        assert!(!cloud_package_status(&wrong_platform).available);
+
+        let mut forced = cloud_pkg("999.0.0");
+        forced.mandatory = true;
+        assert!(cloud_package_status(&forced).status.contains("强制更新"));
+    }
+
+    #[test]
+    fn platform_values_match_server_contract() {
+        let (os, arch) = current_platform();
+        assert!(matches!(os, "windows" | "macos" | "linux"));
+        assert!(!arch.is_empty());
+    }
+
+    #[test]
+    fn verify_sha256_streams_and_rejects_mismatch() {
+        let bytes = b"wall harness desk installer payload";
+        let expected = Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let path = env::temp_dir().join(format!("whd-sha256-{}.bin", std::process::id()));
+        fs::write(&path, bytes).expect("write temp file");
+        assert!(verify_sha256(&path, &expected).is_ok());
+        assert!(verify_sha256(&path, &format!("sha256:{}", expected)).is_ok());
+        assert!(verify_sha256(&path, &"0".repeat(64)).is_err());
+        let _ = fs::remove_file(&path);
+    }
 
     #[test]
     fn mirror_empty_disables_fallback() {

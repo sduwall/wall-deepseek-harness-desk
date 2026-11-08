@@ -686,6 +686,12 @@ button:disabled {
   margin-top: 14px;
 }
 
+/* 云端同步的按钮直接挂在卡片（settings-group）下，需与上方文字行保持 16px 左缩进，
+   并留出底部间距，避免贴着卡片边缘。其余 setting-actions 均在 setting-row 内，已有内边距。 */
+.settings-group > .setting-actions.sync-actions {
+  padding: 0 16px 12px;
+}
+
 .update-setting-row .setting-actions {
   align-self: flex-start;
 }

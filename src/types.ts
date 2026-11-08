@@ -30,7 +30,12 @@ export interface AppUpdateStatus {
   latest_version?: string;
   status?: string;
   configured?: boolean;
+  /** cloud=管控端分发，release=Gitee/GitHub 兜底，none=无可用源 */
+  source?: string;
   release_url?: string;
+  download_url?: string;
+  asset_name?: string;
+  notes?: string;
 }
 
 export interface DshUpdateStatus {

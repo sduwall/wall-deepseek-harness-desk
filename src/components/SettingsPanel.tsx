@@ -250,6 +250,11 @@ function UpdatesTab() {
   const { state, t, call, checkAppUpdate, installAppUpdate, checkDshUpdate, installDshUpdate, setUpdateSourceProvider, setUpdateSourceMirror, setAutoCheckApp, setAutoCheckDsh, setAutoInstallDsh, setAutoCheckInterval } =
     useHarness();
   const app = state.appUpdate;
+  const updateSourceLabel = app?.source === "cloud"
+    ? t("updates.source.cloud")
+    : app?.source === "release"
+      ? t("updates.source.release")
+      : t("updates.source.none");
   const dsh = state.dshUpdate;
   const appAvailable = app?.available === true;
   const dshAvailable = dsh?.available === true;
@@ -424,6 +429,9 @@ function UpdatesTab() {
             </select>
           </label>
         </div>
+        <p className="setting-note">
+          {t("updates.sourceLabel")}：<strong>{updateSourceLabel}</strong> · {t("updates.sourceDesc")}
+        </p>
         <p className="setting-note">{t("updates.note")}</p>
 
         <div className="settings-section-heading">{t("updates.section.dsh")}</div>
@@ -882,7 +890,7 @@ function CloudTab() {
               <small>{lastSyncAt ? lastSyncAt : t("cloud.sync.never")}</small>
             </span>
           </div>
-          <div className="setting-actions">
+          <div className="setting-actions sync-actions">
             <button
               className="toolbar-button"
               id="sync-upload-button"

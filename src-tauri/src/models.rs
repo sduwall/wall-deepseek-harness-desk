@@ -51,6 +51,8 @@ pub(crate) struct HarnessState {
     pub(crate) runtime_installing: Arc<AtomicBool>,
     pub(crate) runtime_message: Arc<Mutex<String>>,
     pub(crate) app_update_installing: Arc<AtomicBool>,
+    // 已弹过系统通知的 App 新版本号（进程内去重，不落盘）。
+    pub(crate) last_update_notice: Arc<Mutex<String>>,
     pub(crate) notify_enabled: Arc<AtomicBool>,
     pub(crate) notify_task_completed: Arc<AtomicBool>,
     pub(crate) notify_interaction: Arc<AtomicBool>,
@@ -159,6 +161,8 @@ pub(crate) struct AppUpdateStatus {
     pub(crate) latest_version: Option<String>,
     pub(crate) available: bool,
     pub(crate) status: String,
+    /// 本次检查命中的更新源：cloud（管控端）/ release（Gitee·GitHub）/ none。
+    pub(crate) source: String,
     pub(crate) release_url: Option<String>,
     pub(crate) download_url: Option<String>,
     pub(crate) asset_name: Option<String>,
