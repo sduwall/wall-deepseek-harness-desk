@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useHarness } from "../store";
-import type { PluginInfo } from "../types";
+import type { InstalledSkill, PluginInfo } from "../types";
 import { InstalledTab } from "./PluginsPanel";
 import { MarketTab } from "./MarketPanel";
 
@@ -8,11 +8,12 @@ import { MarketTab } from "./MarketPanel";
 // 已装插件列表在这里统一加载一次，两个 tab 共享；安装 / 卸载后统一刷新，
 // 避免两个独立面板各自持有状态导致「市场显示已装、管理里已卸载」的不同步窗口。
 export function PluginCenterPanel() {
-  const { state, t, closePanels, selectPluginCenterTab, listProfilePlugins } = useHarness();
+  const { state, t, closePanels, selectPluginCenterTab, listProfilePlugins, listInstalledSkills } = useHarness();
   const profile = state.activeProfile;
   const tab = state.pluginCenterTab;
 
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
+  const [skills, setSkills] = useState<InstalledSkill[]>([]);
   // loading：首次加载某 profile（无数据可展示，显示占位）；
   // refreshing：后台静默刷新（保留现有列表，避免被「加载中」整体替换而闪烁）。
   const [loading, setLoading] = useState(false);
@@ -24,6 +25,19 @@ export function PluginCenterPanel() {
   // 重渲染时会重建它。用 ref 持有最新引用，避免把它放进 effect 依赖而使列表被反复重拉。
   const listRef = useRef(listProfilePlugins);
   listRef.current = listProfilePlugins;
+  const skillsRef = useRef(listInstalledSkills);
+  skillsRef.current = listInstalledSkills;
+
+  // 技能来自 <dshHome>/skills 全局目录，不按 profile 分库；这里只拉清单，
+  // 每行标注「上报环境」说明快照会按当前 activeProfile 上报。
+  useEffect(() => {
+    if (!state.pluginCenterOpen) return;
+    let cancelled = false;
+    void skillsRef.current()
+      .then((r) => { if (!cancelled) setSkills(r.skills ?? []); })
+      .catch(() => { /* 拉取失败保留上次清单 */ });
+    return () => { cancelled = true; };
+  }, [state.pluginCenterOpen, profile]);
 
   async function refresh(): Promise<void> {
     if (!profile || refreshingRef.current) return;
@@ -118,7 +132,7 @@ export function PluginCenterPanel() {
 
       <div className="plugin-center-body">
         {tab === "installed" ? (
-          <InstalledTab plugins={plugins} loading={loading} refreshing={refreshing} onRefresh={refresh} />
+          <InstalledTab plugins={plugins} skills={skills} loading={loading} refreshing={refreshing} onRefresh={refresh} />
         ) : (
           <MarketTab installedNames={installedNames} onInstalled={() => { void refresh(); }} />
         )}

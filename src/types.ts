@@ -109,7 +109,10 @@ export interface RecipeImportProgress {
 // A7 插件管理：后端 `list_profile_plugins` 返回的单个已安装插件。
 export interface PluginInfo {
   name: string;
+  // dependencies 里的安装规格（可能是 file:/link:/workspace:，不一定是版本号）。
   version: string;
+  // 从已安装包的 package.json 读到的真实版本；读不到时为 null（该项会被快照跳过）。
+  installedVersion?: string | null;
   // @deepseek-ai/dsh-base 等核心运行时标记为保护项，前端禁用其卸载按钮。
   protected: boolean;
 }
@@ -118,6 +121,19 @@ export interface PluginInfo {
 export interface ProfilePlugins {
   profile: string;
   plugins: PluginInfo[];
+}
+
+// C3 能力快照：dsh 本机已安装的技能（<dshHome>/skills，见 dsh-skill-filesystem）。
+// version 取自 SKILL.md frontmatter；为 null 表示该技能无版本，快照会跳过它。
+export interface InstalledSkill {
+  name: string;
+  version: string | null;
+  path: string;
+}
+
+export interface InstalledSkills {
+  root: string;
+  skills: InstalledSkill[];
 }
 
 // C3 市场：`install_plugin` 命令的结果。失败也返回（而非抛错），让面板能内联展示原因。

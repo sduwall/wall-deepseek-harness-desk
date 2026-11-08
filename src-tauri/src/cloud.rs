@@ -29,6 +29,12 @@ pub(crate) struct CloudConfig {
     /// 是否向云端上报匿名使用遥测（启动/心跳/崩溃）。默认开启，可在设置中关闭。
     #[serde(default = "default_true")]
     pub telemetry_enabled: bool,
+    /// 上报能力事件时携带的用户 ID（留空则由本机用户名 + clientId 自动生成）。
+    #[serde(default)]
+    pub user_id: String,
+    /// 上报能力事件时携带的用户名称（留空则取本机登录用户名）。
+    #[serde(default)]
+    pub user_name: String,
 }
 
 fn default_base_url() -> String {
@@ -49,6 +55,8 @@ impl Default for CloudConfig {
             base_url: DEFAULT_BASE_URL.to_string(),
             token: DEFAULT_TOKEN.to_string(),
             telemetry_enabled: true,
+            user_id: String::new(),
+            user_name: String::new(),
         }
     }
 }
@@ -59,6 +67,11 @@ pub(crate) struct CloudConfigView {
     pub base_url: String,
     pub token: String,
     pub telemetry_enabled: bool,
+    /// 配置里显式填写的用户 ID / 名称（空串表示走自动采集）。
+    pub user_id: String,
+    pub user_name: String,
+    /// 本机自动识别到的登录用户名，供设置页展示「留空则使用 XXX」。
+    pub detected_user_name: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -157,14 +170,21 @@ fn write_cloud_config(app: &AppHandle, cfg: &CloudConfig) -> Result<(), String> 
     fs::write(&path, format!("{json}\n")).map_err(|e| format!("写入云端配置失败：{e}"))
 }
 
+/// 统一构造对外视图，避免 get / save / 遥测开关三处字段漏同步。
+fn cloud_config_view(cfg: &CloudConfig) -> CloudConfigView {
+    CloudConfigView {
+        base_url: cfg.base_url.clone(),
+        token: cfg.token.clone(),
+        telemetry_enabled: cfg.telemetry_enabled,
+        user_id: cfg.user_id.clone(),
+        user_name: cfg.user_name.clone(),
+        detected_user_name: local_user_name(),
+    }
+}
+
 #[tauri::command]
 pub(crate) fn get_cloud_config(app: AppHandle) -> CloudConfigView {
-    let cfg = load_cloud_config(&app);
-    CloudConfigView {
-        base_url: cfg.base_url,
-        token: cfg.token,
-        telemetry_enabled: cfg.telemetry_enabled,
-    }
+    cloud_config_view(&load_cloud_config(&app))
 }
 
 #[tauri::command]
@@ -172,6 +192,8 @@ pub(crate) fn save_cloud_config(
     app: AppHandle,
     base_url: String,
     token: String,
+    user_id: Option<String>,
+    user_name: Option<String>,
 ) -> Result<CloudConfigView, String> {
     let base_url = base_url.trim();
     if base_url.is_empty() {
@@ -182,16 +204,18 @@ pub(crate) fn save_cloud_config(
     {
         return Err("云端地址须以 http(s):// 开头。".to_string());
     }
-    // 保留既有的遥测开关，仅更新地址与令牌。
+    // 保留既有的遥测开关；用户字段为 None 时不改动（兼容旧前端只传 baseUrl/token）。
     let mut cfg = load_cloud_config(&app);
     cfg.base_url = base_url.to_string();
     cfg.token = token.trim().to_string();
+    if let Some(v) = user_id {
+        cfg.user_id = v.trim().to_string();
+    }
+    if let Some(v) = user_name {
+        cfg.user_name = v.trim().to_string();
+    }
     write_cloud_config(&app, &cfg)?;
-    Ok(CloudConfigView {
-        base_url: cfg.base_url,
-        token: cfg.token,
-        telemetry_enabled: cfg.telemetry_enabled,
-    })
+    Ok(cloud_config_view(&cfg))
 }
 
 /// 设置遥测开关并落盘（与 save_cloud_config 共用同一份云端配置）。
@@ -200,11 +224,7 @@ pub(crate) fn set_telemetry_enabled(app: AppHandle, enabled: bool) -> Result<Clo
     let mut cfg = load_cloud_config(&app);
     cfg.telemetry_enabled = enabled;
     write_cloud_config(&app, &cfg)?;
-    Ok(CloudConfigView {
-        base_url: cfg.base_url,
-        token: cfg.token,
-        telemetry_enabled: cfg.telemetry_enabled,
-    })
+    Ok(cloud_config_view(&cfg))
 }
 
 /// 通用能力分析 GET（仅允许 `/api/v1/capability` 前缀，防止泛型命令越权访问其他端点）。
@@ -241,12 +261,19 @@ pub(crate) async fn cloud_capability_upload(
     if cfg.base_url.trim().is_empty() {
         return Err("云端地址未配置".to_string());
     }
+    // 所有能力上报（快照 / 安装 / 调用）统一补齐机器与用户上下文。
+    // profile 由前端按当前激活的 dsh Profile 显式传入，这里不做猜测。
+    let (user_id, user_name) = effective_user(&app, &cfg);
     let mut body = body;
     if let Some(obj) = body.as_object_mut() {
         obj.entry("clientId")
             .or_insert_with(|| serde_json::Value::String(local_client_id(&app)));
         obj.entry("clientIp")
             .or_insert_with(|| serde_json::Value::String(local_client_ip(&app)));
+        obj.entry("userId")
+            .or_insert_with(|| serde_json::Value::String(user_id.clone()));
+        obj.entry("userName")
+            .or_insert_with(|| serde_json::Value::String(user_name.clone()));
     }
     // /capability/upload/* 服务端只回 ApiResult.success()（data 为 null），
     // 必须用容忍空 data 的封装；用 cloud_post 会把成功上报误判成「云端返回数据为空」。
@@ -568,6 +595,51 @@ pub(crate) fn local_client_ip(_app: &AppHandle) -> String {
     String::new()
 }
 
+/// 本机登录用户名：Windows 优先 `USERNAME`，类 Unix 回退 `USER`；取不到返回空串。
+/// 只用于标识「这台机器当前是谁在用」，不是账号体系的登录态。
+pub(crate) fn local_user_name() -> String {
+    for key in ["USERNAME", "USER"] {
+        if let Ok(v) = std::env::var(key) {
+            let v = v.trim().to_string();
+            if !v.is_empty() {
+                return v;
+            }
+        }
+    }
+    String::new()
+}
+
+/// 组合出实际上报的用户信息（纯函数，便于单测）。
+///
+/// 优先级：云端设置里手填的 userId / userName > 本机登录用户名（自动采集）。
+/// userId 未配置时用「用户名@clientId」生成，保证多人共用机器时也能区分；
+/// 两者都取不到时返回空串，服务端列允许为空。
+fn compose_user(
+    cfg_user_id: &str,
+    cfg_user_name: &str,
+    detected_user_name: &str,
+    client_id: &str,
+) -> (String, String) {
+    let user_name = if cfg_user_name.trim().is_empty() {
+        detected_user_name.trim().to_string()
+    } else {
+        cfg_user_name.trim().to_string()
+    };
+    let user_id = if !cfg_user_id.trim().is_empty() {
+        cfg_user_id.trim().to_string()
+    } else if !user_name.is_empty() {
+        format!("{user_name}@{client_id}")
+    } else {
+        String::new()
+    };
+    (user_id, user_name)
+}
+
+/// 读取云端配置 + 本机用户名，得到本次能力上报要带的 userId / userName。
+fn effective_user(app: &AppHandle, cfg: &CloudConfig) -> (String, String) {
+    compose_user(&cfg.user_id, &cfg.user_name, &local_user_name(), &local_client_id(app))
+}
+
 /// 持久化随机设备标识，作为 MAC 不可用时的兜底 clientId。
 fn fallback_device_id(app: &AppHandle) -> String {
     if let Ok(dir) = app.path().app_data_dir() {
@@ -785,5 +857,31 @@ mod tests {
             unwrap_api_result(api).unwrap(),
             Some(serde_json::json!({ "ok": true }))
         );
+    }
+
+    #[test]
+    fn user_falls_back_to_local_login_name() {
+        let (id, name) = compose_user("", "", "walls", "00:FF:08:AE:0E:97");
+        assert_eq!(name, "walls");
+        assert_eq!(id, "walls@00:FF:08:AE:0E:97");
+    }
+
+    #[test]
+    fn configured_user_overrides_local_name() {
+        let (id, name) = compose_user("corp-user-1001", "张三", "walls", "00:FF:08:AE:0E:97");
+        assert_eq!(name, "张三");
+        assert_eq!(id, "corp-user-1001");
+    }
+
+    #[test]
+    fn config_can_override_only_one_field() {
+        let (id, name) = compose_user("", "zhangsan", "walls", "MAC-1");
+        assert_eq!(name, "zhangsan");
+        assert_eq!(id, "zhangsan@MAC-1");
+    }
+
+    #[test]
+    fn user_is_empty_when_nothing_available() {
+        assert_eq!(compose_user("", "", "", "MAC-1"), (String::new(), String::new()));
     }
 }

@@ -174,7 +174,8 @@ pub(crate) async fn config_sync_download(app: AppHandle) -> Result<String, Strin
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let _ = crate::cloud::save_cloud_config(app.clone(), base_url, token);
+            // 用户 ID / 名称属于本机身份，不随云端配置恢复覆盖（None = 保留本机设置）。
+            let _ = crate::cloud::save_cloud_config(app.clone(), base_url, token, None, None);
         }
     }
 

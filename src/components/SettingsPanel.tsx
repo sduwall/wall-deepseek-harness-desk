@@ -5,6 +5,11 @@ interface CloudConfigView {
   baseUrl: string;
   token: string;
   telemetryEnabled?: boolean;
+  /** 显式配置的用户 ID / 名称；空串表示走本机用户名自动采集 */
+  userId?: string;
+  userName?: string;
+  /** 本机自动识别到的登录用户名，用于提示留空时的默认值 */
+  detectedUserName?: string;
 }
 
 interface CloudStatus {
@@ -638,6 +643,9 @@ function CloudTab() {
   const { state, t, call, configSyncUpload, configSyncDownload, fetchDeviceId } = useHarness();
   const [baseUrl, setBaseUrl] = useState("");
   const [token, setToken] = useState("");
+  const [userId, setUserId] = useState("");
+  const [userName, setUserName] = useState("");
+  const [detectedUserName, setDetectedUserName] = useState("");
   const [status, setStatus] = useState<CloudStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
@@ -692,6 +700,9 @@ function CloudTab() {
         const cfg = (await call("get_cloud_config")) as CloudConfigView;
         setBaseUrl(cfg.baseUrl);
         setToken(cfg.token);
+        setUserId(cfg.userId ?? "");
+        setUserName(cfg.userName ?? "");
+        setDetectedUserName(cfg.detectedUserName ?? "");
         setTelemetryEnabled(Boolean(cfg.telemetryEnabled));
       } catch {
         /* 忽略：使用默认空值，用户手动填写 */
@@ -716,9 +727,12 @@ function CloudTab() {
     setBusy(true);
     setSaveMsg(null);
     try {
-      const cfg = (await call("save_cloud_config", { baseUrl, token })) as CloudConfigView;
+      const cfg = (await call("save_cloud_config", { baseUrl, token, userId, userName })) as CloudConfigView;
       setBaseUrl(cfg.baseUrl);
       setToken(cfg.token);
+      setUserId(cfg.userId ?? userId);
+      setUserName(cfg.userName ?? userName);
+      setDetectedUserName(cfg.detectedUserName ?? detectedUserName);
       setSaveMsg(t("cloud.savedToast"));
     } catch (error) {
       setSaveMsg(String(error));
@@ -758,6 +772,35 @@ function CloudTab() {
                 placeholder={t("cloud.tokenPlaceholder")}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
+              />
+            </span>
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("cloud.userName")}</strong>
+              <small>{t("cloud.userDesc", { name: detectedUserName || "—" })}</small>
+            </span>
+            <span className="setting-row-inline">
+              <input
+                type="text"
+                id="cloud-user-name"
+                placeholder={t("cloud.userNamePlaceholder")}
+                value={userName}
+                onChange={(e) => setUserName(e.target.value)}
+              />
+            </span>
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("cloud.userId")}</strong>
+            </span>
+            <span className="setting-row-inline">
+              <input
+                type="text"
+                id="cloud-user-id"
+                placeholder={t("cloud.userIdPlaceholder")}
+                value={userId}
+                onChange={(e) => setUserId(e.target.value)}
               />
             </span>
           </label>

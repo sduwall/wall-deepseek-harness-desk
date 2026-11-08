@@ -262,6 +262,7 @@ pub fn run() {
             dsh::import_config,
             dsh::backup_dir_path,
             dsh::list_profile_plugins,
+            dsh::list_installed_skills,
             dsh::uninstall_plugin,
             dsh::install_plugin,
             dsh::delete_profile,

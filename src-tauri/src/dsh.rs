@@ -2201,10 +2201,67 @@ pub(crate) fn restore_config_payload(
     Ok((app_prefs, profile_count))
 }
 
+/// 读取某个 package.json 的 version 字段；文件缺失、JSON 损坏或版本为空都视为「未知版本」。
+fn read_package_version(pkg_json: &std::path::Path) -> Option<String> {
+    let content = fs::read_to_string(pkg_json).ok()?;
+    let pkg: serde_json::Value = serde_json::from_str(&content).ok()?;
+    let version = pkg.get("version")?.as_str()?.trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+/// pnpm 在 Windows 上常把 `link:` 目标写成 MSYS 风格 `/c/foo`，直接交给系统 API
+/// 会被解释成「当前盘根下的 c 目录」。这里还原成原生 `C:/foo`。
+fn native_spec_path(raw: &str) -> PathBuf {
+    let b = raw.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[2] == b'/' && b[1].is_ascii_alphabetic() {
+        let drive = (b[1] as char).to_ascii_uppercase();
+        return PathBuf::from(format!("{drive}:/{}", &raw[3..]));
+    }
+    PathBuf::from(raw)
+}
+
+/// 解析依赖的**真实已安装版本**，而不是 `dependencies` 里的安装规格。
+///
+/// 规格可能是 `file:...pkg.tgz`、`link:/path`、`workspace:*`、`git+https://...`，
+/// 这些都不是版本号（旧实现从规格串里抠数字，得到过 `..4.17.21.` 这种假版本）。
+/// 优先级：profile 的 `node_modules/<pkg>/package.json` → `link:`/`file:` 指向的本地目录
+/// → 规格本身是裸 semver。仍读不到时返回 null，由前端跳过该能力项。
+fn resolve_installed_version(
+    profile_dir: &std::path::Path,
+    pkg_name: &str,
+    spec: &str,
+) -> Option<String> {
+    let mut installed = profile_dir.join("node_modules");
+    for seg in pkg_name.split('/') {
+        installed.push(seg);
+    }
+    if let Some(v) = read_package_version(&installed.join("package.json")) {
+        return Some(v);
+    }
+    if let Some((scheme, raw)) = spec.split_once(':') {
+        if matches!(scheme, "link" | "file" | "workspace") {
+            if let Some(v) = read_package_version(&native_spec_path(raw).join("package.json")) {
+                return Some(v);
+            }
+        }
+    }
+    let bare = spec.trim();
+    if !bare.is_empty()
+        && bare.starts_with(|c: char| c.is_ascii_digit())
+        && bare
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+    {
+        return Some(bare.to_string());
+    }
+    None
+}
+
 /// A7 插件管理：列出某个 profile 已安装的插件（来源是其 `package.json` 的 `dependencies`）。
 ///
 /// dsh 的插件本质就是 profile 的依赖包，`dsh plugin --profile <name> add` 会把包装进
-/// 这里的 `dependencies`。直接读它即可，无需启动 dsh。
+/// 这里的 `dependencies`。直接读它即可，无需启动 dsh。每项另带 `installedVersion`
+/// （从已安装包读到的真实版本），供 C3 能力快照使用。
 #[tauri::command]
 pub(crate) fn list_profile_plugins(name: String) -> Result<serde_json::Value, String> {
     let home = home_directory().unwrap_or_else(|| PathBuf::from("."));
@@ -2224,12 +2281,14 @@ pub(crate) fn list_profile_plugins(name: String) -> Result<serde_json::Value, St
         .unwrap_or_default();
     let mut items: Vec<serde_json::Value> = Vec::new();
     for (pkg_name, version) in deps {
-        let version = version.as_str().unwrap_or("").to_string();
+        let spec = version.as_str().unwrap_or("").to_string();
+        let installed_version = resolve_installed_version(&profile_dir, &pkg_name, &spec);
         // @deepseek-ai/dsh-base 是 profile 的核心运行时，卸载会破坏整个 profile，禁止删除。
         let protected = pkg_name == "@deepseek-ai/dsh-base";
         items.push(serde_json::json!({
             "name": pkg_name,
-            "version": version,
+            "version": spec,
+            "installedVersion": installed_version,
             "protected": protected,
         }));
     }
@@ -2237,17 +2296,105 @@ pub(crate) fn list_profile_plugins(name: String) -> Result<serde_json::Value, St
     Ok(serde_json::json!({ "profile": name, "plugins": items }))
 }
 
+/// C3 能力快照：列出本机已安装的 dsh 技能。
+///
+/// 目录约定来自 `@deepseek-ai/dsh-skill-filesystem` 的 user-dsh 根：`<dshHome>/skills`。
+/// 一级目录里的 `<name>/SKILL.md` 与平铺的 `<name>.md` 各算一个技能（刻意不递归，
+/// 与 dsh 的发现规则一致）。`SKILL.md` 的 YAML frontmatter 中 `name` 优先作为能力编码，
+/// `version` 作为版本；能力项必须有版本，frontmatter 未声明 version 的技能返回 null，
+/// 前端会跳过它而不是上传一条「无版本」能力。
+/// 目录不存在是正常空状态，返回空数组而不是报错。
+#[tauri::command]
+pub(crate) fn list_installed_skills() -> Result<serde_json::Value, String> {
+    let home = home_directory().unwrap_or_else(|| PathBuf::from("."));
+    let dsh_home = env::var_os("DSH_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".dsh"));
+    let root = dsh_home.join("skills");
+    let mut skills: Vec<serde_json::Value> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let (fallback_name, doc) = if path.is_dir() {
+                let skill_md = path.join("SKILL.md");
+                if !skill_md.is_file() {
+                    continue;
+                }
+                (entry.file_name().to_string_lossy().into_owned(), skill_md)
+            } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if stem.is_empty() || stem.eq_ignore_ascii_case("SKILL") {
+                    continue;
+                }
+                (stem, path.clone())
+            } else {
+                continue;
+            };
+            let content = fs::read_to_string(&doc).unwrap_or_default();
+            let (front_name, front_version) = parse_skill_frontmatter(&content);
+            let name = front_name.unwrap_or(fallback_name);
+            skills.push(serde_json::json!({
+                "name": name,
+                "version": front_version,
+                "path": doc.to_string_lossy().to_string(),
+            }));
+        }
+    }
+    skills.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(serde_json::json!({
+        "root": root.to_string_lossy().to_string(),
+        "skills": skills,
+    }))
+}
+
+/// 解析 SKILL.md 开头的 YAML frontmatter，只取 `name` / `version` 两个标量。
+/// frontmatter 是简单 `key: value` 行，去掉两侧引号即可；不为此引入 YAML 依赖。
+fn parse_skill_frontmatter(content: &str) -> (Option<String>, Option<String>) {
+    let mut lines = content.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (None, None);
+    }
+    let mut name = None;
+    let mut version = None;
+    for line in lines {
+        let line = line.trim();
+        if line == "---" {
+            break;
+        }
+        let (key, raw) = match line.split_once(':') {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let value = raw.trim().trim_matches(|c| c == '\'' || c == '"').trim();
+        if value.is_empty() {
+            continue;
+        }
+        match key.trim() {
+            "name" => name = Some(value.to_string()),
+            "version" => version = Some(value.to_string()),
+            _ => {}
+        }
+    }
+    (name, version)
+}
+
 /// 上报安装/卸载事件到能力分析后端（best-effort：失败仅忽略，不影响主流程）。
 ///
 /// 钩在真实生命周期事件上：[`import_recipe`] 每装成一个 bundle、`uninstall_plugin` 卸载成功时
 /// 分别上报 install / uninstall。invoke 目前桌面侧无对应事件源（调用发生在 dsh 运行时内部，
 /// 桌面不观测），故不在此伪造。
-async fn report_install_event(app: &AppHandle, cap_code: &str, cap_kind: &str, install_action: i32) {
+async fn report_install_event(app: &AppHandle, cap_code: &str, cap_kind: &str, install_action: i32, profile: &str) {
     let body = serde_json::json!({
         "capCode": cap_code,
         "capKind": cap_kind,
         "installAction": install_action,
         "installStatus": 1,
+        // 安装/卸载发生在某个 dsh Profile 内，带上环境名；用户信息由
+        // cloud_capability_upload 统一注入，无需这里重复处理。
+        "profile": profile,
     });
     let _ = crate::cloud::cloud_capability_upload(
         app.clone(),
@@ -2328,7 +2475,7 @@ pub(crate) async fn uninstall_plugin(
                         .trim()
                         .to_string();
                     if status.success() {
-                        report_install_event(&app, &plugin, "PLUGIN", 0).await;
+                        report_install_event(&app, &plugin, "PLUGIN", 0, &name).await;
                         Ok(())
                     } else {
                         let combined = format!("{stdout} {stderr}").trim().to_string();
@@ -2460,7 +2607,7 @@ pub(crate) async fn install_plugin(
 
             if status.success() {
                 // 上报用能力码（不是包名），保持与能力分析口径一致。
-                report_install_event(&app, &cap_code, "PLUGIN", 1).await;
+                report_install_event(&app, &cap_code, "PLUGIN", 1, &name).await;
                 Ok(InstallOutcome::success(spec))
             } else {
                 Ok(InstallOutcome::failure(describe_install_failure(
@@ -2818,7 +2965,7 @@ pub(crate) async fn import_recipe(
                 };
 
                 if ok {
-                    report_install_event(&app, bundle, "PLUGIN", 1).await;
+                    report_install_event(&app, bundle, "PLUGIN", 1, &name).await;
                 }
 
                 plugins.push(PluginInstallStatus {
@@ -2973,6 +3120,113 @@ dsh: git-hosted plugins build on install via their prepare script, which pnpm bl
         let text = "插件安装失败".repeat(200);
         assert!(shorten(&text, 20).ends_with('…'));
         assert_eq!(shorten(&text, 20).chars().count(), 21);
+    }
+}
+
+#[cfg(test)]
+mod skill_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn frontmatter_name_and_version_are_read() {
+        let md = "---\nname: excel-report\ndescription: 生成报表\nversion: '1.2.3'\n---\n\n# Excel\n";
+        let (name, version) = parse_skill_frontmatter(md);
+        assert_eq!(name.as_deref(), Some("excel-report"));
+        assert_eq!(version.as_deref(), Some("1.2.3"));
+    }
+
+    #[test]
+    fn missing_or_empty_frontmatter_is_tolerated() {
+        assert_eq!(parse_skill_frontmatter("# 没有 frontmatter\n"), (None, None));
+        assert_eq!(parse_skill_frontmatter("---\nname: \n---\n"), (None, None));
+    }
+
+    #[test]
+    fn keys_after_frontmatter_are_ignored() {
+        let md = "---\nname: demo\n---\nversion: 9.9.9\n";
+        let (name, version) = parse_skill_frontmatter(md);
+        assert_eq!(name.as_deref(), Some("demo"));
+        assert_eq!(version, None);
+    }
+}
+
+#[cfg(test)]
+mod installed_version_tests {
+    use super::*;
+
+    fn temp_profile(tag: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "dsh-installed-version-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn msys_link_path_becomes_native_windows_path() {
+        assert_eq!(native_spec_path("/c/work/pkg"), PathBuf::from("C:/work/pkg"));
+        assert_eq!(native_spec_path("C:/work/pkg"), PathBuf::from("C:/work/pkg"));
+        assert_eq!(native_spec_path("/usr/local"), PathBuf::from("/usr/local"));
+    }
+
+    #[test]
+    fn node_modules_package_json_wins_over_tarball_spec() {
+        let base = temp_profile("node-modules");
+        let dir = base.join("node_modules").join("lodash");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"lodash","version":"4.17.21"}"#,
+        )
+        .unwrap();
+        let v = resolve_installed_version(
+            &base,
+            "lodash",
+            "file:C:/Users/walls/plugin_cache/lodash-4.17.21.tgz",
+        );
+        assert_eq!(v.as_deref(), Some("4.17.21"));
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn link_target_package_json_is_used() {
+        let base = temp_profile("link");
+        let target = base.join("dsh-wall-mcp-manager");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(
+            target.join("package.json"),
+            r#"{"name":"@sduwall/dsh-wall-mcp-manager","version":"0.2.1"}"#,
+        )
+        .unwrap();
+        let spec = format!("link:{}", target.to_string_lossy());
+        let v = resolve_installed_version(&base, "@sduwall/dsh-wall-mcp-manager", &spec);
+        assert_eq!(v.as_deref(), Some("0.2.1"));
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn non_version_specs_stay_unknown() {
+        let base = temp_profile("unknown");
+        assert_eq!(
+            resolve_installed_version(&base, "@scope/x", "git+https://github.com/sduwall/x.git"),
+            None
+        );
+        assert_eq!(
+            resolve_installed_version(&base, "@scope/x", "workspace:*"),
+            None
+        );
+        // 带范围前缀的规格不是「已安装版本」，读不到包时不能冒充版本。
+        assert_eq!(
+            resolve_installed_version(&base, "@scope/x", "^0.1.21"),
+            None
+        );
+        assert_eq!(
+            resolve_installed_version(&base, "@scope/x", "0.2.0-rc.2").as_deref(),
+            Some("0.2.0-rc.2")
+        );
+        fs::remove_dir_all(&base).ok();
     }
 }
 

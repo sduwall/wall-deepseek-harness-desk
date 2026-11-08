@@ -3,6 +3,10 @@ import { useHarness } from "../store";
 import { LazyErrorBoundary } from "./LazyErrorBoundary";
 import {
   capabilityApi,
+  normalizeCapVersion,
+  ALL_PROFILES,
+  toProfileOptions,
+  profileLabel,
   type CapType,
   type OverviewVO,
   type TopResult,
@@ -13,6 +17,7 @@ import {
   type DetailSortBy,
   type SortDir,
   type TenantResult,
+  type ProfileOption,
   type CapUsageItem,
 } from "../lib/capabilityApi";
 
@@ -91,12 +96,15 @@ function BarList({
 }
 
 export function CapabilityAnalyticsPanel() {
-  const { state, t, closePanels, listProfilePlugins, notifyUser } = useHarness();
+  const { state, t, closePanels, listProfilePlugins, listInstalledSkills, notifyUser } = useHarness();
 
   const [type, setType] = useState<CapType>("PLUGIN");
   const [rangeDays, setRangeDays] = useState<number>(7);
   const [tenantId, setTenantId] = useState<string>("");
   const [tenants, setTenants] = useState<TenantResult["list"]>([]);
+  // 安装环境筛选：默认「全部环境」不下发 profile，统计口径与改造前完全一致。
+  const [profileFilter, setProfileFilter] = useState<string>(ALL_PROFILES);
+  const [profileOptions, setProfileOptions] = useState<ProfileOption[]>(toProfileOptions([]));
 
   const [overview, setOverview] = useState<OverviewVO | null>(null);
   const [top, setTop] = useState<TopResult | null>(null);
@@ -119,7 +127,12 @@ export function CapabilityAnalyticsPanel() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  const filter = { type, rangeDays, tenantId: tenantId || undefined };
+  const filter = {
+    type,
+    rangeDays,
+    tenantId: tenantId || undefined,
+    ...(profileFilter === ALL_PROFILES ? {} : { profile: profileFilter }),
+  };
   const totalPages = Math.max(1, Math.ceil((detail?.total ?? 0) / PAGE_SIZE));
 
   // 打开时拉一次租户下拉，同时预取图表 chunk（recharts 体积大，
@@ -135,6 +148,14 @@ export function CapabilityAnalyticsPanel() {
       })
       .catch(() => {
         /* 租户下拉失败不阻断分析主流程 */
+      });
+    void capabilityApi
+      .getProfiles()
+      .then((values) => {
+        if (!cancelled) setProfileOptions(toProfileOptions(values));
+      })
+      .catch(() => {
+        /* 环境下拉失败时保留「全部环境」选项，不影响默认口径 */
       });
     return () => {
       cancelled = true;
@@ -172,7 +193,7 @@ export function CapabilityAnalyticsPanel() {
     return () => {
       cancelled = true;
     };
-  }, [state.capabilityOpen, type, rangeDays, tenantId]);
+  }, [state.capabilityOpen, type, rangeDays, tenantId, profileFilter]);
 
   // 明细分页/排序：与总览解耦，排序或筛选变化都回到第 1 页重新拉取。
   useEffect(() => {
@@ -197,7 +218,7 @@ export function CapabilityAnalyticsPanel() {
     return () => {
       cancelled = true;
     };
-  }, [state.capabilityOpen, type, rangeDays, tenantId, sortBy, sortDir, page]);
+  }, [state.capabilityOpen, type, rangeDays, tenantId, profileFilter, sortBy, sortDir, page]);
 
   if (!state.capabilityOpen) return null;
 
@@ -207,17 +228,73 @@ export function CapabilityAnalyticsPanel() {
     setSnapshotResult(null);
     const at = new Date().toLocaleTimeString();
     try {
-      const res = await listProfilePlugins(state.activeProfile);
-      const items: CapUsageItem[] = (res.plugins || []).map((p) => ({
-        capCode: p.name,
-        capName: p.name,
-        capKind: "PLUGIN",
-        capVersion: String(p.version || "").replace(/[^0-9.]/g, "") || undefined,
-      }));
-      await capabilityApi.uploadUsed(items);
+      const [pluginRes, skillRes] = await Promise.all([
+        listProfilePlugins(state.activeProfile),
+        listInstalledSkills(),
+      ]);
+      // dsh 自带的核心运行时（@deepseek-ai/dsh-base 等）不是用户安装的能力，
+      // 过滤掉，避免把运行时当成插件写进能力目录与快照。
+      // dependencies 里的值只是安装规格（file:/link:/workspace: 都不是版本），
+      // installedVersion 才是从已安装包 package.json 读到的真实版本。
+      const candidates = [
+        ...(pluginRes.plugins || [])
+          .filter((p) => !p.protected && !p.name.startsWith("@deepseek-ai/"))
+          .map((p) => ({
+            capCode: p.name,
+            capName: p.name,
+            capKind: "PLUGIN" as CapType,
+            rawVersion: p.installedVersion ?? p.version,
+          })),
+        ...(skillRes.skills || []).map((s) => ({
+          capCode: s.name,
+          capName: s.name,
+          capKind: "SKILL" as CapType,
+          rawVersion: s.version,
+        })),
+      ];
+      // 能力项必须有版本：读不到有效 semver 的项直接跳过，不上传「无版本」脏数据。
+      // 同类型同编码只保留一条；插件与技能同名则各留一条（capKind 不同）。
+      const seen = new Set<string>();
+      const items: CapUsageItem[] = [];
+      let skipped = 0;
+      for (const c of candidates) {
+        const key = `${c.capKind}:${c.capCode}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const capVersion = normalizeCapVersion(c.rawVersion);
+        if (!capVersion) {
+          skipped += 1;
+          continue;
+        }
+        items.push({
+          capCode: c.capCode,
+          capName: c.capName,
+          capKind: c.capKind,
+          capVersion,
+        });
+      }
+      // 有能力却全部缺版本时不发请求：空快照会把服务端在用清单整体清零。
+      if (candidates.length > 0 && items.length === 0) {
+        const text = `${t("capability.snapshotAllSkipped", { count: skipped })} · ${at}`;
+        setSnapshotResult({ ok: false, text });
+        notifyUser(t("capability.snapshotFailTitle"), text);
+        return;
+      }
+      // 带上当前激活的 dsh Profile：服务端据此区分 web / test 等环境的快照。
+      const profile = state.activeProfile;
+      await capabilityApi.uploadUsed(items, profile);
+      const pluginCount = items.filter((it) => it.capKind === "PLUGIN").length;
+      const skippedNote = skipped > 0
+        ? ` · ${t("capability.snapshotSkipped", { count: skipped })}`
+        : "";
       const text = items.length > 0
-        ? `${t("capability.snapshotOk", { count: items.length })} · ${at}`
-        : t("capability.snapshotResultEmpty", { time: at });
+        ? `${t("capability.snapshotOk", {
+            count: items.length,
+            plugins: pluginCount,
+            skills: items.length - pluginCount,
+            profile,
+          })}${skippedNote} · ${at}`
+        : t("capability.snapshotResultEmpty", { time: at, profile });
       setSnapshotResult({ ok: true, text });
       notifyUser(t("capability.snapshotOkTitle"), text);
     } catch (e) {
@@ -345,6 +422,18 @@ export function CapabilityAnalyticsPanel() {
             </option>
           ))}
         </select>
+        <select
+          className="cap-select"
+          aria-label={t("capability.filterProfile")}
+          value={profileFilter}
+          onChange={(e) => { setProfileFilter(e.target.value); setPage(1); }}
+        >
+          {profileOptions.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
         <span className="cap-sort-label">{t("capability.sortLabel")}</span>
         <select
           className="cap-select"
@@ -399,7 +488,7 @@ export function CapabilityAnalyticsPanel() {
           </div>
 
           <div className="cap-section">
-            <h3>{t("capability.topTitle")}</h3>
+            <h3>{t("capability.topTitle")} · {profileLabel(profileFilter)}</h3>
             {top && top.items.length > 0 ? (
               <ul className="plugin-list">
                 {top.items.map((it, i) => (
@@ -478,6 +567,7 @@ export function CapabilityAnalyticsPanel() {
                   <tr>
                     {sortHeader("name", t("capability.colName"))}
                     <th>{t("capability.colType")}</th>
+                    <th>{t("capability.colProfile")}</th>
                     {sortHeader("invokeCount", t("capability.colInvoke"))}
                     {sortHeader("userCount", t("capability.colUser"))}
                     {sortHeader("useRatio", t("capability.colUseRatio"))}
@@ -489,6 +579,7 @@ export function CapabilityAnalyticsPanel() {
                     <tr key={row.capCode}>
                       <td className="cap-cell-name">{row.name}</td>
                       <td>{row.type}</td>
+                      <td>{profileLabel(profileFilter)}</td>
                       <td>{row.invokeCount}</td>
                       <td>{row.userCount}</td>
                       <td>{pct(row.useRatio)}</td>

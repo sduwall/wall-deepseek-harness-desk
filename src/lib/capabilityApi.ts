@@ -15,6 +15,34 @@ export interface CapabilityFilter {
   tenantId?: string;
   name?: string;
   capCode?: string;
+  /**
+   * 安装环境 / dsh Profile（可选）。
+   * 不传 = 全部（默认，后端统计口径与改造前完全一致）；
+   * 空串 = 只看「未指定」；具体值（如 web）= 只统计该环境。
+   */
+  profile?: string;
+}
+
+/** 「全部环境」哨兵：不下发 profile 参数。空串在后端表示「未指定」，不能复用。 */
+export const ALL_PROFILES = "__ALL__";
+
+export interface ProfileOption {
+  value: string;
+  label: string;
+}
+
+/** 把 /profiles 返回的原始环境值转成下拉选项（首项固定「全部环境」）。 */
+export function toProfileOptions(values: string[] | null | undefined): ProfileOption[] {
+  return [
+    { value: ALL_PROFILES, label: "全部环境" },
+    ...(values ?? []).map((v) => ({ value: v, label: v.trim() ? v : "未指定" })),
+  ];
+}
+
+/** 清单行 / 标题里的环境文案。 */
+export function profileLabel(value: string | null | undefined): string {
+  if (value == null || value === ALL_PROFILES) return "全部环境";
+  return value.trim() ? value : "未指定";
 }
 
 export interface OverviewVO {
@@ -104,6 +132,29 @@ export interface CapUsageItem {
   capVersion?: string;
 }
 
+/**
+ * 版本号规整：只接受 semver 规格，非版本规格一律返回 undefined（该项不参与上报）。
+ *
+ * profile 的 dependencies 里除了 `^1.2.3`，还会有 `link:/path/to/pkg`、
+ * `file:C:/.../pkg-1.2.3.tgz`、`workspace:*`、`git+https://...` 等规格。
+ * 旧实现 `raw.replace(/[^0-9.]/g, "")` 会把**路径里的数字和点**拼成假版本：
+ *   `file:C:/.../lodash-4.17.21.tgz` → `..4.17.21.`，`link:/...` → 空串；
+ * 同时会把 `1.2.3-rc.2` 削成 `1.2.3.2`（预发布标识被当成杂字符丢掉）。
+ * 这里改为白名单提取：允许 `^ ~ >= <= v` 等范围前缀，保留 prerelease / build metadata，
+ * 其余规格（尤其带 `:` 的路径类）判为无版本；真实版本由 Rust 从已安装包的
+ * package.json 读取后传入，读不到版本的能力项会被跳过，而不是上报空版本。
+ */
+const SEMVER_SPEC =
+  /^[v^~><=\s]*(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/;
+const NON_VERSION_SPEC = /\b(?:file|link|workspace|git|npm|https?):/i;
+
+export function normalizeCapVersion(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const spec = raw.trim();
+  if (!spec || NON_VERSION_SPEC.test(spec)) return undefined;
+  return SEMVER_SPEC.exec(spec)?.[1];
+}
+
 function toQuery(f: CapabilityFilter): [string, string][] {
   const q: [string, string][] = [];
   if (f.type) q.push(["type", f.type]);
@@ -113,6 +164,8 @@ function toQuery(f: CapabilityFilter): [string, string][] {
   if (f.tenantId) q.push(["tenantId", f.tenantId]);
   if (f.name) q.push(["name", f.name]);
   if (f.capCode) q.push(["capCode", f.capCode]);
+  // 空串有语义（「未指定」环境），必须用 !== undefined 而不是 truthy 判断。
+  if (f.profile !== undefined) q.push(["profile", f.profile]);
   return q;
 }
 
@@ -140,8 +193,13 @@ export const capabilityApi = {
     return get<DetailPage>(`${BASE}/detail`, q);
   },
   getTenants: () => get<TenantResult>(`${BASE}/tenants`),
-  uploadUsed: (items: CapUsageItem[]) =>
-    invoke("cloud_capability_upload", { path: `${BASE}/upload/used`, body: { items } }),
-  uploadCalled: (items: CapUsageItem[]) =>
-    invoke("cloud_capability_upload", { path: `${BASE}/upload/called`, body: { items } }),
+  /** 安装环境下拉原始值（含空串「未指定」）；前端自行补首项「全部」。 */
+  getProfiles: () => get<string[]>(`${BASE}/profiles`),
+  // profile 是当前激活的 dsh 环境（如 web）：服务端按 (clientId, profile, capCode)
+  // 存快照，切换环境上报不会互相覆盖。userId/userName/clientId/clientIp 由 Rust
+  // 的 cloud_capability_upload 统一注入，这里只负责业务字段。
+  uploadUsed: (items: CapUsageItem[], profile: string) =>
+    invoke("cloud_capability_upload", { path: `${BASE}/upload/used`, body: { items, profile } }),
+  uploadCalled: (items: CapUsageItem[], profile: string) =>
+    invoke("cloud_capability_upload", { path: `${BASE}/upload/called`, body: { items, profile } }),
 };

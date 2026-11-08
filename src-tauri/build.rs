@@ -56,6 +56,7 @@ fn main() {
             "import_config",
             "backup_dir_path",
             "list_profile_plugins",
+            "list_installed_skills",
             "uninstall_plugin",
             "install_plugin",
             "delete_profile",

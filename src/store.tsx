@@ -33,6 +33,7 @@ import type {
   RecipeImportProgress,
   PluginInstallStatus,
   ProfilePlugins,
+  InstalledSkills,
   InstallOutcome,
 } from "./types";
 
@@ -273,6 +274,8 @@ interface StoreContextValue {
   /** 打开插件中心并定位到「已安装」tab（兼容旧 open-plugins 入口）。 */
   openPlugins: () => void;
   listProfilePlugins: (name: string) => Promise<ProfilePlugins>;
+  /** C3 能力快照：列出本机 dsh 已安装技能（<dshHome>/skills，无该目录时返回空数组）。 */
+  listInstalledSkills: () => Promise<InstalledSkills>;
   uninstallPlugin: (name: string, plugin: string) => Promise<void>;
   deleteProfile: (name: string) => Promise<void>;
 }
@@ -1080,6 +1083,11 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     return (await call("list_profile_plugins", { name })) as ProfilePlugins;
   }
 
+  // C3 能力快照：dsh 技能不依赖 profile，读取 <dshHome>/skills 全局目录。
+  async function listInstalledSkills(): Promise<InstalledSkills> {
+    return (await call("list_installed_skills")) as InstalledSkills;
+  }
+
   // A7 插件管理：从某个 profile 卸载一个插件。
   async function uninstallPlugin(name: string, plugin: string): Promise<void> {
     try {
@@ -1563,6 +1571,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     fetchDeviceId,
     openPlugins,
     listProfilePlugins,
+    listInstalledSkills,
     uninstallPlugin,
     deleteProfile,
   };
