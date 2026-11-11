@@ -12,6 +12,7 @@
     "dev": "vite",
     "build:ui": "vite build",
     "typecheck": "tsc --noEmit",
+    "version:set": "node ./scripts/set-version.mjs",
     "build": "pnpm run clean:packages && tauri build",
     "build:debug": "pnpm run clean:packages && tauri build --debug",
     "test:zoom": "node tests/zoom.test.js",
