@@ -29,6 +29,8 @@ dist-ssr/
 
 # Rust / Tauri
 target/
+# 按版本归档的构建目录，例如 target.0.0.5/
+target.*/
 
 # Xcode / macOS 打包
 DerivedData/
