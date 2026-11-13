@@ -12,6 +12,18 @@ interface CloudConfigView {
   detectedUserName?: string;
 }
 
+/** 统一身份认证（OIDC）登录态；字段与 Rust sso_get_status 保持一致（camelCase）。 */
+interface SsoStatus {
+  issuer: string;
+  clientId: string;
+  loggedIn: boolean;
+  sub: string;
+  userName: string;
+  email: string;
+  /** access_token 过期时间，毫秒 epoch */
+  expiresAt: number;
+}
+
 interface CloudStatus {
   reachable: boolean;
   authed: boolean;
@@ -650,10 +662,6 @@ function ProfilesTab() {
 function CloudTab() {
   const { state, t, call, configSyncUpload, configSyncDownload, fetchDeviceId } = useHarness();
   const [baseUrl, setBaseUrl] = useState("");
-  const [token, setToken] = useState("");
-  const [userId, setUserId] = useState("");
-  const [userName, setUserName] = useState("");
-  const [detectedUserName, setDetectedUserName] = useState("");
   const [status, setStatus] = useState<CloudStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
@@ -661,6 +669,14 @@ function CloudTab() {
   const [deviceId, setDeviceId] = useState<string>("");
   const [lastSyncAt, setLastSyncAt] = useState<string>("");
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  // 统一身份认证（OIDC）：登录态由 SSO 提供，cloud.json 不再保存 token/userId/userName。
+  const [ssoIssuer, setSsoIssuer] = useState("http://127.0.0.1:9000");
+  const [ssoClientId, setSsoClientId] = useState("wall-harness-desk");
+  const [ssoStatus, setSsoStatus] = useState<SsoStatus | null>(null);
+  // SSO 操作单独用 ssoBusy 控制 loading，避免耗时的 sso_login 卡住整个设置页。
+  const [ssoBusy, setSsoBusy] = useState(false);
+  const [ssoMsg, setSsoMsg] = useState<string | null>(null);
+  const [ssoError, setSsoError] = useState<string | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -702,19 +718,30 @@ function CloudTab() {
     }
   }
 
+  // 页面加载时并行读取云端地址配置与 SSO 登录态，互不阻塞、各自容错。
   useEffect(() => {
-    (async () => {
-      try {
-        const cfg = (await call("get_cloud_config")) as CloudConfigView;
-        setBaseUrl(cfg.baseUrl);
-        setToken(cfg.token);
-        setUserId(cfg.userId ?? "");
-        setUserName(cfg.userName ?? "");
-        setDetectedUserName(cfg.detectedUserName ?? "");
-        setTelemetryEnabled(Boolean(cfg.telemetryEnabled));
-      } catch {
-        /* 忽略：使用默认空值，用户手动填写 */
-      }
+    void (async () => {
+      await Promise.all([
+        (async () => {
+          try {
+            const cfg = (await call("get_cloud_config")) as CloudConfigView;
+            setBaseUrl(cfg.baseUrl);
+            setTelemetryEnabled(Boolean(cfg.telemetryEnabled));
+          } catch {
+            /* 忽略：使用默认空值 */
+          }
+        })(),
+        (async () => {
+          try {
+            const s = (await call("sso_get_status")) as SsoStatus;
+            setSsoStatus(s);
+            setSsoIssuer(s.issuer || "http://127.0.0.1:9000");
+            setSsoClientId(s.clientId || "wall-harness-desk");
+          } catch {
+            /* 忽略：SSO 状态不可用时保留默认配置 */
+          }
+        })(),
+      ]);
     })();
   }, [call]);
 
@@ -735,17 +762,63 @@ function CloudTab() {
     setBusy(true);
     setSaveMsg(null);
     try {
-      const cfg = (await call("save_cloud_config", { baseUrl, token, userId, userName })) as CloudConfigView;
+      // 只保存云端地址；令牌与真实用户由 OIDC 登录态提供，Rust 命令不再接收任何凭据字段。
+      const cfg = (await call("save_cloud_config", { baseUrl })) as CloudConfigView;
       setBaseUrl(cfg.baseUrl);
-      setToken(cfg.token);
-      setUserId(cfg.userId ?? userId);
-      setUserName(cfg.userName ?? userName);
-      setDetectedUserName(cfg.detectedUserName ?? detectedUserName);
       setSaveMsg(t("cloud.savedToast"));
     } catch (error) {
       setSaveMsg(String(error));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function ssoSaveConfig(): Promise<void> {
+    setSsoBusy(true);
+    setSsoMsg(null);
+    setSsoError(null);
+    try {
+      await call("sso_save_config", { issuer: ssoIssuer, clientId: ssoClientId });
+      const s = (await call("sso_get_status")) as SsoStatus;
+      setSsoStatus(s);
+      setSsoMsg("配置已保存");
+    } catch (error) {
+      setSsoError(String(error));
+    } finally {
+      setSsoBusy(false);
+    }
+  }
+
+  async function ssoLogin(): Promise<void> {
+    setSsoBusy(true);
+    setSsoMsg(null);
+    setSsoError(null);
+    try {
+      // sso_login 会打开系统浏览器并完成 PKCE 换 token，可能耗时数十秒。
+      await call("sso_login");
+      const s = (await call("sso_get_status")) as SsoStatus;
+      setSsoStatus(s);
+      setSsoMsg("登录成功");
+    } catch (error) {
+      setSsoError(String(error));
+    } finally {
+      setSsoBusy(false);
+    }
+  }
+
+  async function ssoLogout(): Promise<void> {
+    setSsoBusy(true);
+    setSsoMsg(null);
+    setSsoError(null);
+    try {
+      await call("sso_logout");
+      const s = (await call("sso_get_status")) as SsoStatus;
+      setSsoStatus(s);
+      setSsoMsg("已退出登录");
+    } catch (error) {
+      setSsoError(String(error));
+    } finally {
+      setSsoBusy(false);
     }
   }
 
@@ -766,49 +839,6 @@ function CloudTab() {
                 placeholder={t("cloud.baseUrlPlaceholder")}
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
-              />
-            </span>
-          </label>
-          <label className="setting-row">
-            <span>
-              <strong>{t("cloud.token")}</strong>
-            </span>
-            <span className="setting-row-inline">
-              <input
-                type="text"
-                id="cloud-token"
-                placeholder={t("cloud.tokenPlaceholder")}
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-              />
-            </span>
-          </label>
-          <label className="setting-row">
-            <span>
-              <strong>{t("cloud.userName")}</strong>
-              <small>{t("cloud.userDesc", { name: detectedUserName || "—" })}</small>
-            </span>
-            <span className="setting-row-inline">
-              <input
-                type="text"
-                id="cloud-user-name"
-                placeholder={t("cloud.userNamePlaceholder")}
-                value={userName}
-                onChange={(e) => setUserName(e.target.value)}
-              />
-            </span>
-          </label>
-          <label className="setting-row">
-            <span>
-              <strong>{t("cloud.userId")}</strong>
-            </span>
-            <span className="setting-row-inline">
-              <input
-                type="text"
-                id="cloud-user-id"
-                placeholder={t("cloud.userIdPlaceholder")}
-                value={userId}
-                onChange={(e) => setUserId(e.target.value)}
               />
             </span>
           </label>
@@ -869,6 +899,89 @@ function CloudTab() {
               }
             />
           </label>
+        </div>
+
+        <div className="settings-section-heading">统一身份认证</div>
+        <p className="setting-note">使用标准 OIDC 协议，可替换为任意兼容的身份提供方（Keycloak / dex 等）</p>
+        <div className="settings-group">
+          <div className="setting-row stacked">
+            <span>
+              <strong>当前状态</strong>
+              <small>
+                {ssoStatus && ssoStatus.loggedIn
+                  ? `已登录：${ssoStatus.userName || ssoStatus.sub} · ${ssoStatus.email} · 过期时间 ${new Date(ssoStatus.expiresAt).toLocaleString()}`
+                  : "未登录"}
+              </small>
+            </span>
+          </div>
+          <label className="setting-row">
+            <span>
+              <strong>OIDC Issuer</strong>
+            </span>
+            <span className="setting-row-inline">
+              <input
+                type="text"
+                id="sso-issuer"
+                value={ssoIssuer}
+                onChange={(e) => setSsoIssuer(e.target.value)}
+              />
+            </span>
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>Client ID</strong>
+            </span>
+            <span className="setting-row-inline">
+              <input
+                type="text"
+                id="sso-client-id"
+                value={ssoClientId}
+                onChange={(e) => setSsoClientId(e.target.value)}
+              />
+              <button
+                className="toolbar-button"
+                id="sso-save-config-button"
+                disabled={ssoBusy}
+                onClick={() => void ssoSaveConfig()}
+              >
+                保存配置
+              </button>
+            </span>
+          </label>
+          <div className="setting-row stacked">
+            <span>
+              <strong>账号登录</strong>
+              <small>通过系统浏览器完成 OIDC 授权，首次登录可能需要数十秒</small>
+            </span>
+            <div className="setting-actions">
+              <button
+                className="primary-button compact-button"
+                id="sso-login-button"
+                disabled={ssoBusy}
+                onClick={() => void ssoLogin()}
+              >
+                {ssoBusy ? "登录中…" : "统一登录"}
+              </button>
+              <button
+                className="toolbar-button"
+                id="sso-logout-button"
+                disabled={ssoBusy || !ssoStatus?.loggedIn}
+                onClick={() => void ssoLogout()}
+              >
+                退出登录
+              </button>
+            </div>
+          </div>
+          {ssoMsg ? (
+            <div className="setting-row">
+              <small style={{ color: "var(--green)" }}>{ssoMsg}</small>
+            </div>
+          ) : null}
+          {ssoError ? (
+            <div className="setting-row">
+              <small style={{ color: "var(--danger)" }}>{ssoError}</small>
+            </div>
+          ) : null}
         </div>
 
         <div className="settings-section-heading">{t("cloud.sync.title")}</div>

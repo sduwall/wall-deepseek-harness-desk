@@ -1,6 +1,7 @@
 //! 云端客户端：以 HTTP 方式对接 dsh-manager（本地启动的 Spring Boot 服务，
-//! 但流程按标准云端进行）。所有受保护接口使用 `Authorization: Bearer <token>`
-//! 鉴权；统一响应体为 `ApiResult { code, message, data }`，`code == 0` 表示成功。
+//! 但流程按标准云端进行）。所有受保护接口使用 `Authorization: Bearer <access_token>`
+//! 鉴权，令牌来自标准 OIDC 单点登录（`sso.rs`），`cloud.json` 不再保存任何凭据；
+//! 统一响应体为 `ApiResult { code, message, data }`，`code == 0` 表示成功。
 //!
 //! 当前实现：C0 基础 + C2 更新发布说明（ReleaseController）+ C4 遥测
 //! （session 上报 / track 批量埋点 / track 配置拉取）。C1/C3 后续在此模块的
@@ -16,7 +17,6 @@ use std::hash::{Hash, Hasher};
 
 const CLOUD_CONFIG_FILE: &str = "cloud.json";
 const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8080";
-const DEFAULT_TOKEN: &str = "dsh-manager-token-2026";
 const APP_ID: &str = "WallHarnessDesk";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -24,7 +24,9 @@ const APP_ID: &str = "WallHarnessDesk";
 pub(crate) struct CloudConfig {
     #[serde(default = "default_base_url")]
     pub base_url: String,
-    #[serde(default = "default_token")]
+    /// 运行时由 OIDC 单点登录注入的 access_token：绝不序列化到 `cloud.json`，
+    /// 也不随配置云同步上传。旧版本 `cloud.json` 里残留的 token 字段会被忽略。
+    #[serde(skip)]
     pub token: String,
     /// 是否向云端上报匿名使用遥测（启动/心跳/崩溃）。默认开启，可在设置中关闭。
     #[serde(default = "default_true")]
@@ -41,10 +43,6 @@ fn default_base_url() -> String {
     DEFAULT_BASE_URL.to_string()
 }
 
-fn default_token() -> String {
-    DEFAULT_TOKEN.to_string()
-}
-
 fn default_true() -> bool {
     true
 }
@@ -53,7 +51,7 @@ impl Default for CloudConfig {
     fn default() -> Self {
         CloudConfig {
             base_url: DEFAULT_BASE_URL.to_string(),
-            token: DEFAULT_TOKEN.to_string(),
+            token: String::new(),
             telemetry_enabled: true,
             user_id: String::new(),
             user_name: String::new(),
@@ -155,10 +153,21 @@ pub(crate) fn load_cloud_config(app: &AppHandle) -> CloudConfig {
         Ok(p) => p,
         Err(_) => return CloudConfig::default(),
     };
-    match fs::read_to_string(&path) {
+    let mut cfg = match fs::read_to_string(&path) {
         Ok(s) => serde_json::from_str::<CloudConfig>(s.trim()).unwrap_or_default(),
         Err(_) => CloudConfig::default(),
+    };
+    // 一次性切换：不再有共享静态 token。令牌只从 OIDC 登录态取（未登录为空串，
+    // 云端会返回 40101，前端据此引导用户去「统一身份认证」登录）。
+    cfg.token = crate::sso::access_token();
+    // 遥测/能力上报一律使用真实用户；未登录时回退本机自动采集（compose_user 兜底）。
+    if let Some((sub, name)) = crate::sso::current_user() {
+        cfg.user_id = sub;
+        if !name.trim().is_empty() {
+            cfg.user_name = name;
+        }
     }
+    cfg
 }
 
 fn write_cloud_config(app: &AppHandle, cfg: &CloudConfig) -> Result<(), String> {
@@ -174,7 +183,8 @@ fn write_cloud_config(app: &AppHandle, cfg: &CloudConfig) -> Result<(), String> 
 fn cloud_config_view(cfg: &CloudConfig) -> CloudConfigView {
     CloudConfigView {
         base_url: cfg.base_url.clone(),
-        token: cfg.token.clone(),
+        // 令牌由 OIDC 登录态托管，视图里不回传任何凭据（旧前端的 token 输入框已移除）。
+        token: String::new(),
         telemetry_enabled: cfg.telemetry_enabled,
         user_id: cfg.user_id.clone(),
         user_name: cfg.user_name.clone(),
@@ -188,13 +198,7 @@ pub(crate) fn get_cloud_config(app: AppHandle) -> CloudConfigView {
 }
 
 #[tauri::command]
-pub(crate) fn save_cloud_config(
-    app: AppHandle,
-    base_url: String,
-    token: String,
-    user_id: Option<String>,
-    user_name: Option<String>,
-) -> Result<CloudConfigView, String> {
+pub(crate) fn save_cloud_config(app: AppHandle, base_url: String) -> Result<CloudConfigView, String> {
     let base_url = base_url.trim();
     if base_url.is_empty() {
         return Err("云端地址不能为空。".to_string());
@@ -204,18 +208,16 @@ pub(crate) fn save_cloud_config(
     {
         return Err("云端地址须以 http(s):// 开头。".to_string());
     }
-    // 保留既有的遥测开关；用户字段为 None 时不改动（兼容旧前端只传 baseUrl/token）。
+    // 身份信息由 OIDC 托管：忽略前端可能残留的 token/userId/userName 参数，
+    // 只持久化云端地址与遥测开关，杜绝静态凭据重新落盘。
     let mut cfg = load_cloud_config(&app);
     cfg.base_url = base_url.to_string();
-    cfg.token = token.trim().to_string();
-    if let Some(v) = user_id {
-        cfg.user_id = v.trim().to_string();
-    }
-    if let Some(v) = user_name {
-        cfg.user_name = v.trim().to_string();
-    }
+    cfg.token.clear();
+    cfg.user_id.clear();
+    cfg.user_name.clear();
     write_cloud_config(&app, &cfg)?;
-    Ok(cloud_config_view(&cfg))
+    // 返回值仍带上当前登录态视图，供设置页即时展示。
+    Ok(cloud_config_view(&load_cloud_config(&app)))
 }
 
 /// 设置遥测开关并落盘（与 save_cloud_config 共用同一份云端配置）。

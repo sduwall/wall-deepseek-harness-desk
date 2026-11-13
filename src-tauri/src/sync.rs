@@ -27,7 +27,7 @@ fn device_key_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 /// 加载或生成 32 字节设备密钥（AES-256）。密钥永不上云、不离开本机。
-fn load_or_create_device_key(app: &AppHandle) -> Result<Vec<u8>, String> {
+pub(crate) fn load_or_create_device_key(app: &AppHandle) -> Result<Vec<u8>, String> {
     let p = device_key_path(app)?;
     if let Ok(bytes) = fs::read(&p) {
         if bytes.len() == 32 {
@@ -47,7 +47,7 @@ fn load_or_create_device_key(app: &AppHandle) -> Result<Vec<u8>, String> {
 
 /// AES-256-GCM 加密，返回 (nonce_base64, cipher_base64)。
 /// 每次调用生成随机 12 字节 nonce，密文末尾附带 16 字节 GMAC 标签。
-fn aes_encrypt(key: &[u8], plaintext: &[u8]) -> Result<(String, String), String> {
+pub(crate) fn aes_encrypt(key: &[u8], plaintext: &[u8]) -> Result<(String, String), String> {
     let unbound =
         UnboundKey::new(&AES_256_GCM, key).map_err(|_| "设备密钥长度非法（应为 32 字节）".to_string())?;
     let key = LessSafeKey::new(unbound);
@@ -68,7 +68,7 @@ fn aes_encrypt(key: &[u8], plaintext: &[u8]) -> Result<(String, String), String>
 }
 
 /// AES-256-GCM 解密。密钥或密文不匹配（多半来自其他设备）时给出明确提示。
-fn aes_decrypt(key: &[u8], nonce_b64: &str, cipher_b64: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn aes_decrypt(key: &[u8], nonce_b64: &str, cipher_b64: &str) -> Result<Vec<u8>, String> {
     let nonce_bytes = B64.decode(nonce_b64).map_err(|e| format!("nonce 解码失败：{e}"))?;
     let mut ct_tag = B64.decode(cipher_b64).map_err(|e| format!("密文解码失败：{e}"))?;
     if nonce_bytes.len() != 12 {
@@ -169,13 +169,8 @@ pub(crate) async fn config_sync_download(app: AppHandle) -> Result<String, Strin
             .trim()
             .to_string();
         if base_url.starts_with("http://") || base_url.starts_with("https://") {
-            let token = cc
-                .get("token")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            // 用户 ID / 名称属于本机身份，不随云端配置恢复覆盖（None = 保留本机设置）。
-            let _ = crate::cloud::save_cloud_config(app.clone(), base_url, token, None, None);
+            // C1 只还原云端地址；令牌与真实用户由 OIDC 登录态提供，绝不从备份里恢复凭据。
+            let _ = crate::cloud::save_cloud_config(app.clone(), base_url);
         }
     }
 

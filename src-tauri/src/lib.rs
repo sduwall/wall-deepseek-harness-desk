@@ -9,6 +9,7 @@ mod util;
 pub mod dsh;
 mod runtime;
 pub mod cloud;
+pub mod sso;
 pub mod sync;
 pub mod update;
 pub mod window;
@@ -134,6 +135,9 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(state)
         .setup(|app| {
+            // 载入 OIDC 登录态并启动静默刷新：必须在遥测/自动更新等云端请求之前完成，
+            // 否则首帧请求会拿到空的 access_token。
+            sso::init(app.handle());
             setup_app_menu(app)?;
             // 启动应用内同源代理：desk 走 /desk/，dsh 走同源根 /，使内嵌 dsh 的
             // 鉴权 cookie 为第一方、不再被当第三方拦截。
@@ -271,6 +275,10 @@ pub fn run() {
             dsh::notify_user,
             cloud::get_cloud_config,
             cloud::save_cloud_config,
+            sso::sso_get_status,
+            sso::sso_save_config,
+            sso::sso_login,
+            sso::sso_logout,
             cloud::cloud_status,
             cloud::cloud_release_latest,
             cloud::cloud_release_list,

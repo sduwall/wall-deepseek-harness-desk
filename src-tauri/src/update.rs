@@ -11,7 +11,7 @@ use crate::runtime::*;
 use crate::window::*;
 use crate::platform::*;
 use crate::tray::*;
-use crate::cloud::{cloud_post_optional, load_cloud_config, CloudConfig};
+use crate::cloud::{cloud_post_optional, load_cloud_config, new_message_id, CloudConfig};
 
 #[derive(Deserialize, Debug)]
 pub(crate) struct NpmMetadata {
@@ -682,6 +682,8 @@ pub(crate) async fn download_cloud_app_package<R: Runtime>(
         .header("Authorization", format!("Bearer {}", cfg.token))
         .header("Accept", "application/octet-stream")
         .header("Accept-Encoding", "identity")
+        // 服务端按该幂等键写下载记录：断点续传/重试不会产生重复计数。
+        .header("X-Download-Id", new_message_id())
         .send()
         .await
         .map_err(|error| format!("下载 App 更新失败：{error}"))?;
@@ -1302,6 +1304,8 @@ mod tests {
         cloud_package_status, current_platform, valid_cloud_download_path, verify_sha256,
         CloudAppPackage, CLOUD_APP_PACKAGE_DOWNLOAD_PREFIX,
     };
+    use sha2::{Digest, Sha256};
+    use std::{env, fs};
 
     fn cloud_pkg(version: &str) -> CloudAppPackage {
         CloudAppPackage {

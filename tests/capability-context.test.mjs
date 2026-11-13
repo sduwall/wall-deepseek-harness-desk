@@ -146,11 +146,20 @@ expect(cloud.includes('obj.entry("userId")') && cloud.includes('obj.entry("userN
 expect(cloud.includes("pub detected_user_name: String"), "设置页拿不到自动识别的用户名提示");
 expect(dsh.includes('"profile": profile') && dsh.includes('report_install_event(&app, &cap_code, "PLUGIN", 1, &name)'),
   "安装/卸载事件未带当前 Profile");
-expect(settings.includes('id="cloud-user-name"') && settings.includes('id="cloud-user-id"'),
-  "云端设置缺少用户名称 / 用户 ID 输入框");
-expect(settings.includes("{ baseUrl, token, userId, userName }"), "保存云端配置未提交用户字段");
+// OIDC 一次性切换后：用户信息来自统一登录，手填用户 ID / 名称 / 共享令牌的入口全部移除。
+expect(settings.includes('call("sso_get_status")') && settings.includes('call("sso_login")')
+  && settings.includes('call("sso_logout")') && settings.includes('call("sso_save_config"'),
+  "云端设置缺少统一身份认证（OIDC）登录交互");
+expect(settings.includes("统一身份认证") && settings.includes("OIDC Issuer"),
+  "统一身份认证区块缺少 Issuer / Client ID 配置");
+expect(!settings.includes('id="cloud-user-name"') && !settings.includes('id="cloud-user-id"'),
+  "静态 token 切换后不应再提供手填用户 ID / 名称输入框");
+expect(settings.includes('call("save_cloud_config", { baseUrl })'),
+  "保存云端配置不应再提交 token / 用户字段");
 expect(i18n.includes('"cloud.userDesc"') && i18n.includes('"cloud.userIdPlaceholder"'),
   "i18n 缺少用户信息文案");
+expect(!i18n.includes("dsh-manager-token-2026"), "i18n 仍残留共享静态令牌明文");
+expect(!cloud.includes("DEFAULT_TOKEN"), "cloud.rs 仍残留共享静态令牌常量");
 expect(capabilityApi.includes("uploadUsed: (items: CapUsageItem[], profile: string)"),
   "快照上报未接收 Profile");
 expect(panel.includes("capabilityApi.uploadUsed(items, profile)"), "面板未传当前 Profile");

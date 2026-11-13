@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sso-get-status"
+description = "Enables the sso_get_status command without any pre-configured scope."
+commands.allow = ["sso_get_status"]
+
+[[permission]]
+identifier = "deny-sso-get-status"
+description = "Denies the sso_get_status command without any pre-configured scope."
+commands.deny = ["sso_get_status"]
