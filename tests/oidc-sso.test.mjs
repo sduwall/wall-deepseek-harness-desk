@@ -3,7 +3,7 @@
 //
 // 这些都是「换 IdP 不改业务代码」的关键不变量：任何一端偷偷依赖私有接口或
 // 重新引入静态 token，都会在这里失败。
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,9 +36,12 @@ expect(tokenCtl.includes("code_verifier") && oidcSupport.includes("S256"),
   "IdP 未强制 PKCE S256");
 expect(read(`${IDP}src/main/resources/db/schema.sql`).includes("INSERT IGNORE INTO `tbl_oidc_client`"),
   "IdP 客户端种子不是幂等 INSERT IGNORE");
+const idpIgnoreRules = read(`${IDP}.gitignore`).split(/\r?\n/)
+  .map((line) => line.trim())
+  .filter((line) => line && !line.startsWith("#"));
 expect(existsSync(resolve(root, `${IDP}src/main/resources/application-local.yml`))
-  && read(`${IDP}.gitignore`).includes("application-local.yml"),
-  "IdP 本地凭据文件未被 gitignore");
+  && !idpIgnoreRules.some((rule) => rule.includes("application-local.yml")),
+  "IdP 本地配置未入库或仍被 gitignore");
 
 // ── 2. 资源服务：只靠 discovery + JWKS 本地验签，不读 IdP 库 ──
 const verifier = read(`${BE}src/main/java/com/dsh/manager/service/auth/OidcTokenVerifier.java`);
@@ -52,9 +55,16 @@ expect(props.includes("private String issuer") && props.includes("private String
   "资源服务缺少 issuer / audience 可替换配置");
 expect(!read(`${BE}src/main/java/com/dsh/manager/service/auth/TokenAuthProvider.java`).includes("equals("),
   "TokenAuthProvider 仍在比对静态 token");
-for (const profile of ["application-local.yml", "application-dev.yml", "application-prod.yml"]) {
+const beProfileFiles = readdirSync(resolve(root, `${BE}src/main/resources`))
+  .filter((name) => /^application-.*\.ya?ml$/.test(name));
+expect(beProfileFiles.length > 0, "后端缺少环境配置文件");
+for (const profile of beProfileFiles) {
   expect(!read(`${BE}src/main/resources/${profile}`).includes("dsh-slepdfg"),
     `${profile} 仍残留共享静态 token`);
+}
+for (const removed of ["application-dev.yml", "application-prod.yml"]) {
+  expect(!existsSync(resolve(root, `${BE}src/main/resources/${removed}`)),
+    `${removed} 已下线但仍存在`);
 }
 expect(!existsSync(resolve(root, `${BE}src/main/java/com/dsh/manager/controller/auth/AuthController.java`)),
   "旧的私有 /auth/login 控制器未删除");
@@ -115,7 +125,7 @@ expect(v20.includes("CREATE TABLE IF NOT EXISTS `tbl_app_package_download_log`")
   && v20.includes("PREPARE ddl_stmt") && v20.includes("information_schema.COLUMNS"),
   "V20 迁移不满足幂等铁律（条件式 ALTER + IF NOT EXISTS）");
 expect(allTables.includes("tbl_app_package_download_log") && manual.includes("tbl_app_package_download_log"),
-  "下载记录表未同步到全量脚本 / dev-prod 手工脚本");
+  "下载记录表未同步到全量脚本 / 手工建库脚本");
 expect(read(`${BE}src/main/resources/application-verify.yml`).includes("V20__app_package_audit.sql"),
   "verify profile 未纳入 V20 脚本");
 expect(read(`${FE}src/api/appPackage.ts`).includes("download-logs"),

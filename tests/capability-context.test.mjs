@@ -68,8 +68,8 @@ expect(v18.includes("DROP INDEX `uk_client_cap`") && v18.includes("`client_id`,`
   "V18 未把快照唯一键改为 (client_id, profile, cap_code)");
 expect(v18.includes("information_schema.STATISTICS"), "唯一键重建未做幂等判断");
 expect(verify.includes("V18__client_usage_profile.sql"), "verify profile 未注册 V18");
-expect(manual.includes("tbl_skill_invoke_log") && manual.includes("dev / prod 手工执行脚本"),
-  "dev/prod 手工脚本未同步或未标注用途");
+expect(manual.includes("tbl_skill_invoke_log") && manual.includes("手工建库环境"),
+  "手工建库脚本未同步或未标注用途");
 // 迁移脚本层面：4 张事件日志表只补列，不建索引、不改聚合（环境过滤是按需的查询条件，不是分组维度）。
 // （两张快照表的唯一键重建是必要的，故这里按表名逐行判断，避免误伤。）
 for (const t of factTables.slice(2)) {
