@@ -679,11 +679,15 @@ pub(crate) async fn cloud_session_report(
     if !cfg.telemetry_enabled || cfg.base_url.trim().is_empty() {
         return Ok(());
     }
+    // 与能力上报同源：SSO 登录态的 sub / 展示名（未登录时回退本机采集）
+    let (user_id, user_name) = effective_user(app, &cfg);
     let body = serde_json::json!({
         "reportType": report_type,
         "clientId": local_client_id(app),
         "clientVersion": client_version,
         "userIp": local_client_ip(app),
+        "userId": user_id,
+        "userName": user_name,
         "loginTime": fmt_ts(login_time),
         "closeTime": close_time.map(fmt_ts),
         "onlineDuration": online_duration,
@@ -711,6 +715,8 @@ pub(crate) async fn cloud_track(app: &AppHandle, events: &[TrackEventInput]) -> 
     }
     let client_id = local_client_id(app);
     let client_ip = local_client_ip(app);
+    // 每条埋点都带 SSO 用户，服务端会再次用 token 覆盖，保证按用户维度统计口径一致
+    let (user_id, user_name) = effective_user(app, &cfg);
     let now = now_ts();
     for chunk in events.chunks(20) {
         let mut batch = Vec::with_capacity(chunk.len());
@@ -726,6 +732,8 @@ pub(crate) async fn cloud_track(app: &AppHandle, events: &[TrackEventInput]) -> 
                 "appId": APP_ID,
                 "clientId": client_id,
                 "clientIp": client_ip,
+                "userId": user_id,
+                "userName": user_name,
                 "timestamp": now,
                 "entry_detail": detail,
             }));

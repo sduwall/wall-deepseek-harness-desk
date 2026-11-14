@@ -133,7 +133,77 @@ expect(read(`${FE}src/api/appPackage.ts`).includes("download-logs"),
 expect(read("src-tauri/src/update.rs").includes("X-Download-Id"),
   "桌面端下载安装包未携带幂等键");
 
+// ── 6. 统计上报身份：服务端一律用 token 覆盖，客户端同步补字段 ──
+const identityOverride = read(`${BE}src/main/java/com/dsh/manager/service/auth/IdentityOverride.java`);
+expect(identityOverride.includes("principal.stableId()") && identityOverride.includes("principal.operatorName()"),
+  "身份覆盖器未使用 OIDC sub / 展示名");
+expect(identityOverride.includes("AuthContext.current()"), "身份覆盖器未从 AuthFilter 注入的上下文取身份");
+for (const [file, marker] of [
+  ["controller/report/ReportController.java", "IdentityOverride.apply(req"],
+  ["controller/track/TrackController.java", "IdentityOverride.apply("],
+  ["controller/feedback/FeedbackController.java", "IdentityOverride.apply(req"],
+  ["controller/capability/CapabilityUploadController.java", "IdentityOverride.apply(dto"],
+]) {
+  const src = read(`${BE}src/main/java/com/dsh/manager/${file}`);
+  expect(src.includes(marker), `${file} 未用 token 覆盖上报身份`);
+}
+const capCtl = read(`${BE}src/main/java/com/dsh/manager/controller/capability/CapabilityUploadController.java`);
+expect((capCtl.match(/IdentityOverride\.apply\(dto/g) ?? []).length === 4,
+  "能力上报 4 个端点未全部覆盖身份");
+expect(read(`${BE}src/main/java/com/dsh/manager/controller/track/TrackController.java`)
+  .includes("request.getBatch().forEach"), "批量埋点未逐条覆盖身份");
+expect(cloudRs.includes('"userId": user_id') && cloudRs.includes('"userName": user_name'),
+  "桌面端 session/track 上报未补 userId/userName");
+expect((cloudRs.match(/"userId": user_id/g) ?? []).length === 2,
+  "session 与 track 两条上报链路未都补上 userId");
+
+// ── 7. 用户维度统计：4 张缺索引的统计/明细表补齐 idx_user_id ──
+const v21 = read(`${BE}src/main/resources/db/V21__user_identity_index.sql`);
+const verifyYml = read(`${BE}src/main/resources/application-verify.yml`);
+const manualIndex = read(`${BE}external_docs/sql/20261114/user_identity_index.sql`);
+const indexTables = [
+  "tbl_client_session_report_log", "tbl_track_events",
+  "tbl_plugin_client_usage", "tbl_skill_client_usage",
+];
+expect(verifyYml.includes("V21__user_identity_index.sql"), "verify profile 未纳入 V21");
+expect(manualIndex.includes("ADD INDEX `idx_user_id`"), "手工建库脚本未同步 V21 索引迁移");
+expect((v21.match(/PREPARE ddl_stmt FROM @ddl/g) ?? []).length === 4,
+  "V21 应有 4 段条件式 ADD INDEX");
+expect(v21.includes("information_schema.STATISTICS") && v21.includes("information_schema.TABLES"),
+  "V21 补索引未做幂等 / 表存在判断");
+for (const t of indexTables) {
+  expect(v21.includes(`TABLE_NAME = '${t}'`), `V21 缺少 ${t} 的索引判断`);
+}
+// 换环境全新建库也必须自带索引，不能只依赖增量迁移。
+const createBlock = (src, t) => {
+  const markers = [
+    "CREATE TABLE IF NOT EXISTS `" + t + "`",
+    "CREATE TABLE IF NOT EXISTS " + t + " (",
+    "CREATE TABLE `" + t + "`",
+    "CREATE TABLE " + t + " (",
+  ];
+  let start = -1;
+  for (const m of markers) {
+    const i = src.indexOf(m);
+    if (i >= 0) { start = i; break; }
+  }
+  if (start < 0) return "";
+  const end = src.indexOf(") ENGINE", start);
+  return end < 0 ? "" : src.slice(start, end);
+};
+for (const [rel, tables] of [
+  ["external_docs/sql/all_tables.sql", indexTables],
+  ["src/main/resources/db/V2__create_client_session_report_log.sql", ["tbl_client_session_report_log"]],
+  ["src/main/resources/db/V9__create_capability.sql", ["tbl_plugin_client_usage", "tbl_skill_client_usage"]],
+  ["src/main/resources/db/V11__create_missing_tables.sql", ["tbl_track_events"]],
+]) {
+  const src = read(`${BE}${rel}`);
+  for (const t of tables) {
+    expect(createBlock(src, t).includes("idx_user_id"), `${rel} 中 ${t} 建表缺 idx_user_id`);
+  }
+}
+
 console.log(problems.length
   ? `PROBLEMS:\n  ${problems.join("\n  ")}`
-  : `✓ OIDC 全链路契约一致（IdP 6 端点 / 资源服务验签 / 两端 PKCE / 真实用户审计 / 静态凭据已清除）`);
+  : `✓ OIDC 全链路契约一致（IdP 6 端点 / 资源服务验签 / 两端 PKCE / 真实用户审计 / 上报身份统一 / 用户维度索引 / 静态凭据已清除）`);
 process.exit(problems.length ? 1 : 0);
