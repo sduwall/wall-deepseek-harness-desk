@@ -192,15 +192,15 @@ expect(cloud.includes('obj.entry("clientMac")') && cloud.includes('obj.entry("de
   "能力上报未附带 clientMac / deviceId（展示与历史迁移用）");
 expect(service.includes("deviceId.startsWith(\"dev-\")"),
   "后端未支持把历史 dev- 行合并回当前 MAC");
-expect(mapperXml.includes("client_mac"), "快照 SQL 未读写 client_mac");
+// client_mac 只在后端保留用于旧 dev- 行迁移；clientId 已是 MAC，前端不再展示「设备」。
+expect(mapperXml.includes("client_mac"), "快照 SQL 未保留 client_mac（旧 dev- 行迁移需要）");
 expect(allTables.includes("`client_mac` varchar(64)"),
   "all_tables.sql 缺少 client_mac 列定义");
 expect(!/UNIQUE KEY `uk_client_cap` \([^)]*client_mac/.test(allTables),
   "client_mac 不应进入快照唯一键");
-expect(mgrPanel.includes('label="设备"') && mgrPanel.includes("clientMac"),
-  "客户端列表缺少设备(MAC)列");
-expect(mgrApi.includes("clientMac: string | null"),
-  "管控端 ClientSummary 类型缺少 clientMac");
+expect(!mgrPanel.includes('label="设备"') && !mgrPanel.includes("clientMac"),
+  "客户端列表仍在展示冗余的设备列（clientId 已是 MAC）");
+expect(!mgrApi.includes("clientMac"), "管控端前端类型仍声明 clientMac");
 
 // 4) 管控端：按「客户端 + 环境」分行，能看到用户。
 expect(mgrApi.includes("profile: string | null") && mgrApi.includes("userName: string | null"),
@@ -211,10 +211,18 @@ expect(mgrPanel.includes(":row-key=\"clientRowKey\"") && mgrPanel.includes("`${r
   "客户端列表未使用复合主键");
 expect(mgrPanel.includes('label="环境"') && mgrPanel.includes('label="用户"'),
   "客户端列表缺少环境/用户列");
+// 用户列只显示用户名，完整 OIDC sub 放到悬浮提示；详情信息条仍显示完整 ID。
+expect(mgrPanel.includes("function userDisplayName") && mgrPanel.includes("function userTooltip"),
+  "用户列未实现「表格显示用户名、悬浮显示完整 ID」");
+expect(mgrPanel.includes("userDisplayName(row)") && mgrPanel.includes("userTooltip(row)"),
+  "客户端列表用户列未改为用户名+悬浮提示");
+expect(mgrPanel.includes("userDisplayName(usageContext(row))")
+  && mgrPanel.includes("userTooltip(usageContext(row))"),
+  "能力清单用户列未改为用户名+悬浮提示");
 expect(mgrPanel.includes("selectedClient.value.profile ?? ''"), "详情查询未限定环境");
 expect(mgrPanel.includes("userLabel(selectedClient)") && mgrPanel.includes("profileLabel(selectedClient)"),
   "详情信息条未展示用户/环境");
-expect(mgrPanel.includes("搜索客户端 ID / 设备 / IP / 环境 / 用户"), "搜索框未提示可按设备/环境/用户搜索");
+expect(mgrPanel.includes("搜索客户端 ID / IP / 环境 / 用户"), "搜索框未移除冗余的设备提示");
 // 能力清单表格（而非只有上方信息条）也要逐行显示环境与用户。
 const usageTable = mgrPanel.split('<el-table v-loading="itemsLoading"')[1] ?? "";
 expect(usageTable.includes('label="环境"') && usageTable.includes("usageContext(row)"),
