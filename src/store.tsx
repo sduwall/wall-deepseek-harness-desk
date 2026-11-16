@@ -1,5 +1,6 @@
 import React, {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useRef,
@@ -321,10 +322,19 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function call(command: string, args?: Record<string, unknown>): Promise<unknown> {
-    if (!invoke) throw new Error(t("error.notTauri"));
-    return invoke(command, args);
-  }
+  // `call` 必须是稳定引用：多处 useEffect 以 [call] 作为依赖（如启动登录门
+  // 判定、设置页拉取云端版本）。若每次渲染都重建函数，这些副作用会随状态轮询
+  // （每 2.5s 一次）反复重跑，导致登录门在「检查中 / 已登录」之间来回闪烁。
+  // 这里用 ref 读取最新翻译函数，使 call 的身份在整个生命周期内保持不变。
+  const translatorRef = useRef(t);
+  translatorRef.current = t;
+  const call = useCallback(
+    async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
+      if (!invoke) throw new Error(translatorRef.current("error.notTauri"));
+      return invoke(command, args);
+    },
+    [],
+  );
 
   function setToast(message: string, isError = false): void {
     if (!message) return;

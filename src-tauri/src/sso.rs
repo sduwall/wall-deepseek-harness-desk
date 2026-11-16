@@ -29,6 +29,9 @@ const SSO_TOKENS_FILE: &str = "sso_tokens.bin";
 const DEFAULT_ISSUER: &str = "http://127.0.0.1:9000";
 const DEFAULT_CLIENT_ID: &str = "wall-harness-desk";
 const CALLBACK_PATH: &str = "/oauth/callback";
+/// 口令直登通道的固定回环端口：IdP 按 RFC 8252 用 {port} 占位符放行任意数字端口，
+/// 这里只需满足「已注册且形如 http://127.0.0.1:<数字>/oauth/callback」，不会真的监听。
+const DIRECT_LOGIN_PORT: u16 = 47821;
 const LOGIN_TIMEOUT_SECS: u64 = 180;
 /// 到期前 2 分钟开始刷新，留足网络抖动余量。
 const REFRESH_AHEAD_MS: u64 = 120_000;
@@ -97,6 +100,13 @@ struct RuntimeState {
 
 static STATE: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// refresh_token 严格一次性轮换：后台巡检与登录门的启动刷新不能并发消费同一枚 token，
+/// 否则一枚成功、另一枚必然 invalid_grant 把登录态弄丢。所有 refresh 都走这把锁串行化。
+static REFRESH_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn refresh_lock() -> &'static tokio::sync::Mutex<()> {
+    REFRESH_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 fn state() -> &'static Mutex<RuntimeState> {
     STATE.get_or_init(|| {
@@ -436,6 +446,9 @@ async fn build_token_set(
 
 /// 到期前静默刷新；失败只记录，不强行清空登录态（网络恢复后下一轮会重试）。
 async fn refresh_if_needed(app: &AppHandle) -> Result<(), String> {
+    // 串行化刷新：后台巡检与 sso_bootstrap 可能同时命中到期窗口，
+    // 而 refresh_token 是一次性的，并发会互相作废。
+    let _refresh_guard = refresh_lock().lock().await;
     let (config, previous, refresh_token) = {
         let Ok(guard) = state().lock() else {
             return Ok(());
@@ -479,6 +492,17 @@ pub(crate) fn sso_get_status(app: AppHandle) -> SsoStatus {
     status()
 }
 
+/// 启动登录门的权威判定：先确保 init 已载入磁盘登录态，再同步尝试一次静默刷新，
+/// 最后才返回状态。这样「access_token 已过期但 refresh_token 仍有效」会被判为已登录，
+/// 用户无需重新走浏览器授权。刷新失败（IdP 不可达 / refresh 过期）才落到登录页。
+/// 与后台巡检共用 refresh_lock，避免并发消费一次性 refresh_token。
+#[tauri::command]
+pub(crate) async fn sso_bootstrap(app: AppHandle) -> SsoStatus {
+    init(&app);
+    let _ = refresh_if_needed(&app).await;
+    status()
+}
+
 #[tauri::command]
 pub(crate) fn sso_save_config(app: AppHandle, issuer: String, client_id: String) -> Result<SsoStatus, String> {
     init(&app);
@@ -505,6 +529,140 @@ pub(crate) fn sso_save_config(app: AppHandle, issuer: String, client_id: String)
     if changed {
         set_tokens(&app, None)?;
     }
+    Ok(status())
+}
+
+/// 客户端内口令直登：本地输入用户名/口令换授权码，再走标准 /token 换令牌。
+///
+/// 与 `sso_login`（系统浏览器 + 回环回调）并列的另一条入口，服务于无浏览器的场景
+/// （无头环境、远程桌面、浏览器未登录）。安全模型与浏览器流程完全一致：
+/// 依然强制 PKCE S256、一次性授权码、refresh_token 轮换，IdP 侧的准入策略照常执行；
+/// 构造「口令直登」的请求表单与 redirect_uri。
+///
+/// 抽成纯函数是为了能对 IdP 侧的契约做单测：字段名、PKCE 参数、scope 与
+/// redirect_uri 的形态必须与 `PasswordLoginController` 保持一致，任何一方
+/// 改动都会在这里先失败，而不是等到运行时才发现直登不通。
+///
+/// 直登通道不走浏览器回调，因此不需要真实监听端口；但 redirect_uri 仍必须是
+/// 已注册的回环地址（IdP 按 RFC 8252 用 `{port}` 占位符校验），这里用固定端口。
+fn build_password_login_form(
+    client_id: &str,
+    username: &str,
+    password: &str,
+    verifier: &str,
+    state_value: &str,
+    nonce: &str,
+) -> (String, Vec<(&'static str, String)>) {
+    let challenge = B64URL.encode(Sha256::digest(verifier.as_bytes()));
+    let redirect_uri = format!("http://127.0.0.1:{DIRECT_LOGIN_PORT}{CALLBACK_PATH}");
+    let form = vec![
+        ("username", username.to_string()),
+        ("password", password.to_string()),
+        ("client_id", client_id.to_string()),
+        ("redirect_uri", redirect_uri.clone()),
+        ("scope", "openid profile email".to_string()),
+        ("state", state_value.to_string()),
+        ("nonce", nonce.to_string()),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256".to_string()),
+    ];
+    (redirect_uri, form)
+}
+
+/// 口令只用于本次校验，不落盘、不写入任何令牌。
+#[tauri::command]
+pub(crate) async fn sso_login_with_password(
+    app: AppHandle,
+    username: String,
+    password: String,
+) -> Result<SsoStatus, String> {
+    init(&app);
+    let config = {
+        let Ok(guard) = state().lock() else {
+            return Err("OIDC 状态不可用".to_string());
+        };
+        guard.config.clone()
+    };
+    if username.trim().is_empty() || password.is_empty() {
+        return Err("请输入用户名和密码。".to_string());
+    }
+    let endpoints = discover(&config.issuer).await?;
+
+    let verifier = random_b64url(32)?;
+    let state_value = random_b64url(24)?;
+    let nonce = random_b64url(24)?;
+
+    let (redirect_uri, form) = build_password_login_form(
+        &config.client_id,
+        &username,
+        &password,
+        &verifier,
+        &state_value,
+        &nonce,
+    );
+    let resp = http_client()?
+        .post(&format!("{}/password_login", config.issuer.trim_end_matches('/')))
+        .form(&form)
+        .send()
+        .await
+        .map_err(|e| format!("登录请求失败：{e}"))?;
+
+    let http_status = resp.status();
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析登录响应失败：{e}"))?;
+
+    if !http_status.is_success() {
+        // IdP 用标准 error / error_description 返回；原样带出，便于前端区分
+        // 「口令错误」与「账号无该客户端登录权限」。
+        let code = body["error"].as_str().unwrap_or("invalid_grant");
+        let description = body["error_description"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("登录失败");
+        return Err(format!("{code}：{description}"));
+    }
+
+    let code = body["code"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "登录响应缺少 authorization code。".to_string())?;
+    if body["state"].as_str().unwrap_or("") != state_value {
+        return Err("登录响应 state 校验失败，已拒绝该响应。".to_string());
+    }
+
+    let token_form = [
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", redirect_uri.as_str()),
+        ("client_id", config.client_id.as_str()),
+        ("code_verifier", verifier.as_str()),
+    ];
+    let resp = http_client()?
+        .post(&endpoints.token)
+        .form(&token_form)
+        .send()
+        .await
+        .map_err(|e| format!("换取 OIDC 令牌失败：{e}"))?;
+    if !resp.status().is_success() {
+        let body: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
+        let description = body["error_description"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("换取 OIDC 令牌失败");
+        return Err(description.to_string());
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 OIDC 令牌响应失败：{e}"))?;
+    let tokens = build_token_set(&endpoints.userinfo, &body, None).await?;
+    if tokens.sub.is_empty() {
+        return Err("OIDC userinfo 未返回 sub，无法确定真实用户。".to_string());
+    }
+    set_tokens(&app, Some(tokens))?;
+    let _ = app.emit("sso-state-changed", ());
     Ok(status())
 }
 
@@ -637,6 +795,8 @@ pub(crate) async fn sso_login(app: AppHandle) -> Result<SsoStatus, String> {
         return Err("OIDC userinfo 未返回 sub，无法确定真实用户。".to_string());
     }
     set_tokens(&app, Some(tokens))?;
+    // 设置页登录成功后同样通知启动门，主界面无需重启即可放行。
+    let _ = app.emit("sso-state-changed", ());
     Ok(status())
 }
 
@@ -668,6 +828,8 @@ pub(crate) async fn sso_logout(app: AppHandle) -> Result<SsoStatus, String> {
             }
         }
     }
+    // 通知前端启动门重新判定：退出后应立即回到登录页，而不是停留在主界面。
+    let _ = app.emit("sso-state-changed", ());
     Ok(status())
 }
 
@@ -705,5 +867,61 @@ mod tests {
         let (code, _, error) = parse_callback("GET /oauth/callback?error=access_denied HTTP/1.1\r\n\r\n");
         assert!(code.is_empty());
         assert_eq!(error, "access_denied");
+    }
+
+    // ── 客户端内直登：与 IdP /password_login 的契约 ──
+
+    #[test]
+    fn password_login_form_carries_expected_fields() {
+        let (redirect_uri, form) = build_password_login_form(
+            "wall-harness-desk",
+            "deskuser",
+            "secret",
+            "verifier-1",
+            "state-1",
+            "nonce-1",
+        );
+        let get = |k: &str| {
+            form.iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("")
+        };
+
+        assert_eq!(get("username"), "deskuser");
+        assert_eq!(get("password"), "secret");
+        assert_eq!(get("client_id"), "wall-harness-desk");
+        assert_eq!(get("redirect_uri"), redirect_uri);
+        assert_eq!(get("state"), "state-1");
+        assert_eq!(get("nonce"), "nonce-1");
+        // scope 必须包含 openid，否则 IdP 直接拒绝。
+        assert!(get("scope").split(' ').any(|s| s == "openid"));
+        // IdP 强制 PKCE S256。
+        assert_eq!(get("code_challenge_method"), "S256");
+        // code_challenge 必须是 verifier 的 SHA-256 base64url。
+        assert_eq!(
+            get("code_challenge"),
+            B64URL.encode(Sha256::digest(b"verifier-1"))
+        );
+    }
+
+    #[test]
+    fn password_login_redirect_uri_is_registered_loopback() {
+        let (redirect_uri, _) = build_password_login_form(
+            "wall-harness-desk",
+            "u",
+            "p",
+            "v",
+            "s",
+            "n",
+        );
+        // IdP 侧注册的是 http://127.0.0.1:{port}/oauth/callback，
+        // 这里必须是同形态的回环地址，否则 redirect_uri 未注册会被拒。
+        assert!(
+            redirect_uri.starts_with("http://127.0.0.1:"),
+            "redirect_uri 必须是回环地址：{redirect_uri}"
+        );
+        assert!(redirect_uri.ends_with(CALLBACK_PATH));
+        assert!(redirect_uri.contains(&DIRECT_LOGIN_PORT.to_string()));
     }
 }

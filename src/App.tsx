@@ -8,9 +8,11 @@ import { CapabilityAnalyticsPanel } from "./components/CapabilityAnalyticsPanel"
 import { PluginCenterPanel } from "./components/PluginCenterPanel";
 import { Onboarding } from "./components/Onboarding";
 import { Toast } from "./components/Toast";
+import { SsoGate } from "./components/SsoGate";
 
 export function App() {
   return (
+    <SsoGate>
     <main className="app-shell">
       <section className="harness-surface" aria-label="Wall Harness">
         <HarnessFrame />
@@ -27,5 +29,6 @@ export function App() {
       <Onboarding />
       <Toast />
     </main>
+    </SsoGate>
   );
 }

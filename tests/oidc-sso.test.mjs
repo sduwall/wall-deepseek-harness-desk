@@ -83,7 +83,10 @@ expect(authStore.includes("ensureAccessToken") && authStore.includes("refreshOnc
   "auth store 缺少自动刷新 / 401 刷新去重");
 expect(requestTs.includes("Authorization") && requestTs.includes("40101"),
   "请求封装未处理 Bearer 与业务码 40101");
-expect(!read(`${FE}src/views/Login.vue`).includes("password"), "登录页仍有本地密码表单");
+// 登录页不得调用私有登录接口；注册弹窗的 password 字段是允许的（只写库，不做本地登录）。
+const consoleLogin = read(`${FE}src/views/Login.vue`);
+expect(!consoleLogin.includes("auth/login") && !consoleLogin.includes("/login\"")
+  && consoleLogin.includes("startLogin"), "登录页仍有本地密码登录表单（应只走 OIDC startLogin）");
 expect(!existsSync(resolve(root, `${FE}src/api/auth.ts`)), "旧的私有登录 API 文件未删除");
 
 // ── 4. 桌面端：系统浏览器 + 独立回环端口 + 加密落盘 ──
@@ -102,11 +105,31 @@ expect(!cloudRs.includes("DEFAULT_TOKEN") && cloudRs.includes("#[serde(skip)]"),
 expect(cloudRs.includes("crate::sso::access_token()") && cloudRs.includes("crate::sso::current_user()"),
   "云端请求/遥测未使用 OIDC 登录态与真实用户");
 expect(ssoRs.includes("refresh_if_needed"), "桌面端缺少静默刷新，令牌过期需反复登录");
-for (const cmd of ["sso_get_status", "sso_save_config", "sso_login", "sso_logout"]) {
+for (const cmd of ["sso_get_status", "sso_save_config", "sso_login", "sso_login_with_password", "sso_logout"]) {
   expect(ssoRs.includes(`fn ${cmd}`), `sso.rs 缺少命令 ${cmd}`);
 }
-expect(settings.includes('call("sso_login")') && settings.includes('call("sso_logout")'),
+expect(settings.includes('call("sso_login_with_password"') && settings.includes('call("sso_logout")'),
   "设置页缺少统一登录 / 退出登录入口");
+// 需求（2026-11-16）：客户端不跳浏览器，账号口令直接在客户端输入。
+// Rust 侧保留 sso_login（系统浏览器流程）作为回退能力，但前端不得再触发它。
+expect(!settings.includes('call("sso_login")'),
+  "设置页仍调用 sso_login（会打开系统浏览器），应改用 sso_login_with_password 直登");
+
+// ── 4b. IdP 侧「口令直登」端点：仍走 Authorization Code + PKCE，不新增 grant_type ──
+const idpPasswordLogin = read(`${IDP}src/main/java/com/dsh/oidc/web/PasswordLoginController.java`);
+expect(existsSync(resolve(root, `${IDP}src/main/java/com/dsh/oidc/web/PasswordLoginController.java`)),
+  "IdP 缺少客户端直登控制器");
+expect(idpPasswordLogin.includes('@PostMapping(value = "/password_login"')
+  && idpPasswordLogin.includes("APPLICATION_FORM_URLENCODED_VALUE"),
+  "IdP 直登端点未提供 form-urlencoded 的 /password_login");
+expect(idpPasswordLogin.includes("Passwords.matches") && idpPasswordLogin.includes("assertClientLoginAllowed"),
+  "IdP 直登端点未复用口令校验与客户端准入策略");
+expect(idpPasswordLogin.includes("S256") && idpPasswordLogin.includes("insertCode"),
+  "IdP 直登端点未强制 PKCE S256 或未签发一次性授权码");
+const bodyPuts = idpPasswordLogin.match(/body\.put\([^)]*\)/g) ?? [];
+expect(!idpPasswordLogin.includes("password_grant")
+  && !bodyPuts.some((p) => /password/i.test(p)),
+  "IdP 直登端点不应新增 password grant 或把口令写入响应体");
 
 // ── 5. 上传 / 下载记录：真实用户 + 幂等键 ──
 const appCtl = read(`${BE}src/main/java/com/dsh/manager/controller/release/AppPackageController.java`);

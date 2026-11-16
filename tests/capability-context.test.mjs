@@ -39,6 +39,7 @@ const dsh = read("src-tauri/src/dsh.rs");
 const capabilityApi = read("src/lib/capabilityApi.ts");
 const panel = read("src/components/CapabilityAnalyticsPanel.tsx");
 const settings = read("src/components/SettingsPanel.tsx");
+const gate = read("src/components/SsoGate.tsx");
 const i18n = read("src/i18n.js");
 const mgrApi = read(`${MGR_FE}src/api/capability.ts`);
 const mgrPanel = read(`${MGR_FE}src/components/ClientUsagePanel.vue`);
@@ -147,9 +148,20 @@ expect(cloud.includes("pub detected_user_name: String"), "设置页拿不到自�
 expect(dsh.includes('"profile": profile') && dsh.includes('report_install_event(&app, &cap_code, "PLUGIN", 1, &name)'),
   "安装/卸载事件未带当前 Profile");
 // OIDC 一次性切换后：用户信息来自统一登录，手填用户 ID / 名称 / 共享令牌的入口全部移除。
-expect(settings.includes('call("sso_get_status")') && settings.includes('call("sso_login")')
+// 登录交互改为「客户端内直登」：设置页与启动登录门都提交账号口令换令牌，不再打开系统浏览器。
+expect(settings.includes('call("sso_get_status")')
+  && (settings.includes('call("sso_login_with_password"') || settings.includes('call("sso_login")'))
   && settings.includes('call("sso_logout")') && settings.includes('call("sso_save_config"'),
   "云端设置缺少统一身份认证（OIDC）登录交互");
+// 需求：不要跳到网页地址认证，账号口令直接在客户端输入。
+// 因此前端不得再调用会拉起系统浏览器的 sso_login。
+expect(!settings.includes('call("sso_login")') && !gate.includes('call("sso_login")'),
+  "前端仍在调用 sso_login（会打开系统浏览器），应改为 sso_login_with_password 直登");
+expect(settings.includes('id="sso-username"') && settings.includes('id="sso-password"'),
+  "云端设置缺少账号 / 口令输入框");
+expect(gate.includes('call("sso_login_with_password"') && gate.includes('id="sso-gate-username"')
+  && gate.includes('id="sso-gate-password"'),
+  "启动登录门缺少账号 / 口令输入框");
 expect(settings.includes("统一身份认证") && settings.includes("OIDC Issuer"),
   "统一身份认证区块缺少 Issuer / Client ID 配置");
 expect(!settings.includes('id="cloud-user-name"') && !settings.includes('id="cloud-user-id"'),
@@ -164,6 +176,32 @@ expect(capabilityApi.includes("uploadUsed: (items: CapUsageItem[], profile: stri
   "快照上报未接收 Profile");
 expect(panel.includes("capabilityApi.uploadUsed(items, profile)"), "面板未传当前 Profile");
 
+// 客户端标识（2026-11-16 最终口径）：clientId 仍是 MAC，但物理网卡优先，
+// 过滤 WSL/Hyper-V、VPN、蓝牙等虚拟网卡；只有完全没有可用 MAC 才回退 dev- 设备 ID。
+// 曾短暂改用 dev- 主标识，用户确认后已回退，deviceId 现在只用于历史行迁移。
+expect(cloud.includes("fn pick_client_mac(ifaces: &[NetworkInterface])")
+  && cloud.includes("fn is_virtual_interface_name(name: &str)")
+  && cloud.includes("fn is_virtual_mac_oui(mac: &str)"),
+  "桌面端缺少物理网卡优先的 MAC 选取逻辑");
+expect(/pub\(crate\) fn local_client_id\(app: &AppHandle\) -> String \{\s*let mac = local_client_mac\(\);/.test(cloud),
+  "clientId 没有回退为 MAC 优先");
+expect(cloud.includes("fn device_id(app: &AppHandle) -> String")
+  && cloud.includes("fn local_client_mac()"),
+  "MAC 兜底设备 ID 与展示字段未拆开");
+expect(cloud.includes('obj.entry("clientMac")') && cloud.includes('obj.entry("deviceId")'),
+  "能力上报未附带 clientMac / deviceId（展示与历史迁移用）");
+expect(service.includes("deviceId.startsWith(\"dev-\")"),
+  "后端未支持把历史 dev- 行合并回当前 MAC");
+expect(mapperXml.includes("client_mac"), "快照 SQL 未读写 client_mac");
+expect(allTables.includes("`client_mac` varchar(64)"),
+  "all_tables.sql 缺少 client_mac 列定义");
+expect(!/UNIQUE KEY `uk_client_cap` \([^)]*client_mac/.test(allTables),
+  "client_mac 不应进入快照唯一键");
+expect(mgrPanel.includes('label="设备"') && mgrPanel.includes("clientMac"),
+  "客户端列表缺少设备(MAC)列");
+expect(mgrApi.includes("clientMac: string | null"),
+  "管控端 ClientSummary 类型缺少 clientMac");
+
 // 4) 管控端：按「客户端 + 环境」分行，能看到用户。
 expect(mgrApi.includes("profile: string | null") && mgrApi.includes("userName: string | null"),
   "ClientSummary 类型缺少环境/用户");
@@ -176,7 +214,7 @@ expect(mgrPanel.includes('label="环境"') && mgrPanel.includes('label="用户"'
 expect(mgrPanel.includes("selectedClient.value.profile ?? ''"), "详情查询未限定环境");
 expect(mgrPanel.includes("userLabel(selectedClient)") && mgrPanel.includes("profileLabel(selectedClient)"),
   "详情信息条未展示用户/环境");
-expect(mgrPanel.includes("搜索客户端 ID / IP / 环境 / 用户"), "搜索框未提示可按环境/用户搜索");
+expect(mgrPanel.includes("搜索客户端 ID / 设备 / IP / 环境 / 用户"), "搜索框未提示可按设备/环境/用户搜索");
 // 能力清单表格（而非只有上方信息条）也要逐行显示环境与用户。
 const usageTable = mgrPanel.split('<el-table v-loading="itemsLoading"')[1] ?? "";
 expect(usageTable.includes('label="环境"') && usageTable.includes("usageContext(row)"),

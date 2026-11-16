@@ -10,6 +10,7 @@
 use crate::prelude::*;
 use chrono;
 use network_interface::{NetworkInterface, NetworkInterfaceConfig};
+use ring::rand::SecureRandom;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -249,7 +250,7 @@ pub(crate) async fn cloud_capability_get(
 }
 
 /// 通用能力上报 POST（仅允许 `/api/v1/capability/upload` 前缀）。
-/// 自动注入 `clientId`/`clientIp`（后端必填），其余字段由调用方给出。
+/// 自动注入 `clientId`/`clientIp`（后端必填）及 `clientMac`/`deviceId`（展示与迁移用），其余字段由调用方给出。
 #[tauri::command]
 pub(crate) async fn cloud_capability_upload(
     app: AppHandle,
@@ -270,6 +271,13 @@ pub(crate) async fn cloud_capability_upload(
     if let Some(obj) = body.as_object_mut() {
         obj.entry("clientId")
             .or_insert_with(|| serde_json::Value::String(local_client_id(&app)));
+        // clientMac 与 clientId 同源；单独上报是为了管控端「设备」列与历史迁移。
+        obj.entry("clientMac")
+            .or_insert_with(|| serde_json::Value::String(local_client_mac()));
+        // deviceId 是持久化设备 ID：clientId 回退 MAC 后，用它把此前 dev- 开头的
+        // 历史快照合并回 MAC，避免同一台机器在管控端留下两行。
+        obj.entry("deviceId")
+            .or_insert_with(|| serde_json::Value::String(device_id(&app)));
         obj.entry("clientIp")
             .or_insert_with(|| serde_json::Value::String(local_client_ip(&app)));
         obj.entry("userId")
@@ -558,23 +566,90 @@ pub(crate) fn new_message_id() -> String {
     format!("evt-{nanos}")
 }
 
-/// 本机 MAC 地址（后端 clientId 期望硬件 MAC；取第一个非回环、非零地址）。
-/// 极端情况下回退到持久化的随机设备标识。
+/// 客户端主标识：优先使用物理网卡 MAC，取不到才回退持久化设备 ID。
+///
+/// 这里保留「clientId 就是 MAC」的历史口径，但不再盲取第一个非回环网卡：
+/// WSL/Hyper-V、VPN、蓝牙等虚拟网卡的 MAC 也在枚举结果里，且顺序不保证。
+/// 例如本机曾把 `00:15:5D:C1:7E:03`（WSL 虚拟网卡）当成 clientId，而真正的
+/// 物理 WLAN 是 `8C:17:59:4C:D7:1D`。`pick_client_mac` 先按网卡名/OUI 排除虚拟
+/// 网卡，只在完全没有物理候选时才退回旧行为，避免把标识漂移成虚拟网卡。
 pub(crate) fn local_client_id(app: &AppHandle) -> String {
-    if let Ok(ifaces) = NetworkInterface::show() {
+    let mac = local_client_mac();
+    if mac.is_empty() {
+        device_id(app)
+    } else {
+        mac
+    }
+}
+
+/// 本机 MAC 地址：物理网卡优先，返回规范化后的冒号大写形式；取不到返回空串。
+pub(crate) fn local_client_mac() -> String {
+    NetworkInterface::show()
+        .ok()
+        .and_then(|ifaces| pick_client_mac(&ifaces))
+        .unwrap_or_default()
+}
+
+/// 从网卡列表中选择 MAC：第一轮只要物理网卡，第二轮才放宽到全部网卡。
+/// 抽成纯函数便于用本机网卡清单做回归测试，不依赖真实枚举顺序。
+fn pick_client_mac(ifaces: &[NetworkInterface]) -> Option<String> {
+    for allow_virtual in [false, true] {
         for iface in ifaces {
-            if iface.name == "lo" || iface.name.starts_with("lo") {
+            if iface.internal || iface.name.trim().eq_ignore_ascii_case("lo") {
                 continue;
             }
-            if let Some(mac) = iface.mac_addr {
-                let m = mac.to_string();
-                if !m.starts_with("00:00:00") {
-                    return m;
-                }
+            let Some(raw) = iface.mac_addr.as_deref() else { continue };
+            let Some(mac) = normalize_mac(raw) else { continue };
+            if !allow_virtual
+                && (is_virtual_interface_name(&iface.name) || is_virtual_mac_oui(&mac))
+            {
+                continue;
             }
+            return Some(mac);
         }
     }
-    fallback_device_id(app)
+    None
+}
+
+/// 把 `8C-17-59-4C-D7-1D` / `8c:17:...` 统一成 `8C:17:59:4C:D7:1D`，并排除全零。
+fn normalize_mac(raw: &str) -> Option<String> {
+    let s = raw.trim().replace('-', ":").replace(' ', ":");
+    let parts: Vec<&str> = s.split(':').collect();
+    if parts.len() != 6
+        || parts.iter().any(|p| p.len() != 2 || !p.chars().all(|c| c.is_ascii_hexdigit()))
+        || parts.iter().all(|p| *p == "00")
+    {
+        return None;
+    }
+    Some(parts.into_iter()
+        .map(|p| p.to_ascii_uppercase())
+        .collect::<Vec<_>>()
+        .join(":"))
+}
+
+/// 虚拟网卡名称特征（Windows 友好名 / Linux 常见名）。命中即不在第一轮选。
+fn is_virtual_interface_name(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    const MARKERS: &[&str] = &[
+        "vethernet", "hyper-v", "wsl", "vpn", "vnic", "virtual", "虚拟",
+        "bluetooth", "蓝牙", "vmware", "virtualbox", "vbox", "docker",
+        "tap", "tun", "wan miniport", "sangfor", "dacs", "rsat",
+    ];
+    MARKERS.iter().any(|m| n.contains(m))
+}
+
+/// 常见虚拟网卡 OUI / 本地管理位。只是「降权」，第二轮仍可作为兜底使用。
+fn is_virtual_mac_oui(mac: &str) -> bool {
+    let parts: Vec<&str> = mac.split(':').collect();
+    if parts.len() != 6 {
+        return false;
+    }
+    let first = u8::from_str_radix(parts[0], 16).unwrap_or(0);
+    if first & 0x02 != 0 {
+        return true; // 本地管理位：Windows 随机 MAC / 虚拟适配器常见
+    }
+    let prefix = format!("{}:{}", parts[0], parts[1]);
+    matches!(prefix.as_str(), "00:15" | "00:50" | "00:0C" | "00:1C" | "08:00" | "00:FF")
 }
 
 /// 本机首个非回环、非链路本地 IPv4（服务端在缺失时从请求头兜底，故可空）。
@@ -642,8 +717,8 @@ fn effective_user(app: &AppHandle, cfg: &CloudConfig) -> (String, String) {
     compose_user(&cfg.user_id, &cfg.user_name, &local_user_name(), &local_client_id(app))
 }
 
-/// 持久化随机设备标识，作为 MAC 不可用时的兜底 clientId。
-fn fallback_device_id(app: &AppHandle) -> String {
+/// 持久化设备标识：客户端主标识，首次生成后落盘，之后恒定不变。
+fn device_id(app: &AppHandle) -> String {
     if let Ok(dir) = app.path().app_data_dir() {
         let p = dir.join("device_id");
         if let Ok(s) = fs::read_to_string(&p) {
@@ -652,17 +727,29 @@ fn fallback_device_id(app: &AppHandle) -> String {
                 return s;
             }
         }
-        let dur = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let mut hasher = DefaultHasher::new();
-        dur.hash(&mut hasher);
-        std::process::id().hash(&mut hasher);
-        let id = format!("dev-{:016x}", hasher.finish());
+        let id = new_device_id();
+        // 写盘失败不阻断流程：本次进程仍返回同一个值，下个进程会生成新的。
         let _ = fs::write(&p, &id);
         return id;
     }
-    "dev-unknown".to_string()
+    new_device_id()
+}
+
+/// 生成新的设备标识：优先用系统安全随机源，退化时用「时间 + 进程 ID」哈希，
+/// 保证不同机器不会撞号（它是客户端主标识，撞号会导致两台机器的能力混在一起）。
+fn new_device_id() -> String {
+    let mut buf = [0u8; 16];
+    if ring::rand::SystemRandom::new().fill(&mut buf).is_ok() {
+        let hex: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+        return format!("dev-{hex}");
+    }
+    let dur = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let mut hasher = DefaultHasher::new();
+    dur.hash(&mut hasher);
+    std::process::id().hash(&mut hasher);
+    format!("dev-{:016x}", hasher.finish())
 }
 
 /// 会话状态上报（LOGIN / HEARTBEAT / CLOSE）。失败仅记录，不影响主流程。
@@ -857,6 +944,59 @@ mod tests {
         let api: ApiResult<serde_json::Value> =
             serde_json::from_str(r#"{"code":50001,"data":null}"#).unwrap();
         assert_eq!(unwrap_api_result(api).unwrap_err(), "云端返回错误码 50001");
+    }
+
+    /// deviceId 只是 clientId 取不到 MAC 时的兜底，以及历史 dev- 行迁移用的稳定标识。
+    /// 它仍必须每次生成都不同、带 dev- 前缀，且本身不能是 MAC。
+    #[test]
+    fn new_device_id_is_unique_and_prefixed() {
+        let a = new_device_id();
+        let b = new_device_id();
+        assert_ne!(a, b, "设备标识必须每次生成都不同");
+        assert!(a.starts_with("dev-"), "设备标识应带 dev- 前缀：{a}");
+        assert!(a.len() > "dev-".len(), "设备标识不应为空：{a}");
+    }
+
+    #[test]
+    fn device_id_is_not_a_mac_address() {
+        let id = new_device_id();
+        assert!(
+            !id.contains(':'),
+            "设备标识不应是 MAC 形式（冒号分隔）：{id}"
+        );
+    }
+
+    fn iface(name: &str, mac: &str, internal: bool) -> NetworkInterface {
+        NetworkInterface {
+            name: name.to_string(),
+            addr: Vec::new(),
+            mac_addr: Some(mac.to_string()),
+            index: 0,
+            internal,
+        }
+    }
+
+    /// clientId 口径：物理网卡 MAC 优先，即使虚拟网卡排在前面也不能选中它。
+    /// 用本机真实网卡清单做回归：WLAN=8C:17...，WSL=00:15...，VPN/DACS=00:FF...。
+    #[test]
+    fn pick_client_mac_prefers_physical_adapter() {
+        let ifaces = vec![
+            iface("vEthernet (WSL (Hyper-V firewall))", "00:15:5D:C1:7E:03", false),
+            iface("以太网", "00:FF:0F:C1:D7:B8", false),
+            iface("WLAN", "8C-17-59-4C-D7-1D", false),
+        ];
+        assert_eq!(pick_client_mac(&ifaces).as_deref(), Some("8C:17:59:4C:D7:1D"));
+    }
+
+    /// 只有虚拟网卡时仍要有兜底，否则 clientId 会退化成 dev- 随机值，
+    /// 与历史 MAC 口径彻底断链。
+    #[test]
+    fn pick_client_mac_falls_back_to_virtual_adapter() {
+        let ifaces = vec![
+            iface("vEthernet (WSL)", "00:15:5D:C1:7E:03", false),
+            iface("lo", "00:00:00:00:00:00", true),
+        ];
+        assert_eq!(pick_client_mac(&ifaces).as_deref(), Some("00:15:5D:C1:7E:03"));
     }
 
     #[test]

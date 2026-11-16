@@ -708,7 +708,8 @@ button:disabled {
   font-size: 12px;
 }
 
-.setting-row input[type="text"] {
+.setting-row input[type="text"],
+.setting-row input[type="password"] {
   flex: 1 1 auto;
   min-width: 0;
   height: 30px;
@@ -720,9 +721,20 @@ button:disabled {
   font-size: 12px;
 }
 
-.setting-row input[type="text"]:focus {
+.setting-row input[type="text"]:focus,
+.setting-row input[type="password"]:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+/* 客户端内直登：账号与口令并排放在操作区，输入框定宽避免被 flex 拉得过宽。 */
+.setting-actions.sso-login-form {
+  align-items: center;
+}
+
+.setting-actions.sso-login-form input {
+  flex: 0 1 160px;
+  min-width: 110px;
 }
 
 
@@ -1951,4 +1963,137 @@ button:disabled {
 .market-card .recipe-actions .compact-button {
   flex: 0 0 auto;
   white-space: nowrap;
+}
+
+/* ── 启动登录门：未通过统一身份认证时不放行主界面 ── */
+.sso-gate {
+  position: fixed;
+  z-index: 40;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 20px;
+  background: var(--window);
+  -webkit-app-region: no-drag;
+}
+.sso-gate-card {
+  width: min(440px, 100%);
+  padding: 34px 32px 28px;
+  border: 1px solid var(--separator);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+.sso-gate-card h1 {
+  margin: 0 0 10px;
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.sso-gate-intro {
+  margin: 0 0 18px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.sso-gate-meta {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 11px;
+  word-break: break-all;
+}
+.sso-gate-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 34px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.sso-gate-spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--separator);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: sso-gate-spin 0.8s linear infinite;
+}
+@keyframes sso-gate-spin {
+  to { transform: rotate(360deg); }
+}
+.sso-gate-login {
+  width: 100%;
+  min-height: 36px;
+  font-size: 13px;
+}
+.sso-gate-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  text-align: left;
+}
+.sso-gate-field {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.sso-gate-field > span {
+  display: block;
+  margin-bottom: 5px;
+}
+.sso-gate-field input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--window);
+  color: var(--ink);
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+}
+.sso-gate-field input:focus {
+  border-color: var(--accent);
+}
+.sso-gate-field input:disabled {
+  opacity: 0.6;
+}
+.sso-gate-form .sso-gate-login {
+  margin-top: 4px;
+}
+.sso-gate-retry {
+  display: block;
+  margin: 12px auto 0;
+  padding: 4px 8px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+.sso-gate-retry:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.sso-gate-error {
+  margin: 14px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+.sso-gate-hint {
+  margin: 16px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--separator-light);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
 }

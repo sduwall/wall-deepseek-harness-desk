@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useHarness } from "../store";
+import { formatLoginError } from "../lib/ssoErrors";
 
 interface CloudConfigView {
   baseUrl: string;
@@ -677,6 +678,9 @@ function CloudTab() {
   const [ssoBusy, setSsoBusy] = useState(false);
   const [ssoMsg, setSsoMsg] = useState<string | null>(null);
   const [ssoError, setSsoError] = useState<string | null>(null);
+  // 客户端内直登：账号口令只在内存中参与本次校验，用完立即清空，不落盘。
+  const [ssoUsername, setSsoUsername] = useState("");
+  const [ssoPassword, setSsoPassword] = useState("");
 
   useEffect(() => {
     void (async () => {
@@ -794,14 +798,20 @@ function CloudTab() {
     setSsoMsg(null);
     setSsoError(null);
     try {
-      // sso_login 会打开系统浏览器并完成 PKCE 换 token，可能耗时数十秒。
-      await call("sso_login");
+      // 客户端内直登：本地提交账号口令 → IdP /password_login 换一次性授权码
+      // → 标准 /token 换令牌，全程不打开系统浏览器。
+      await call("sso_login_with_password", {
+        username: ssoUsername,
+        password: ssoPassword,
+      });
       const s = (await call("sso_get_status")) as SsoStatus;
       setSsoStatus(s);
       setSsoMsg("登录成功");
     } catch (error) {
-      setSsoError(String(error));
+      setSsoError(formatLoginError(String(error)));
     } finally {
+      // 口令用完立即清空，不留在组件状态里。
+      setSsoPassword("");
       setSsoBusy(false);
     }
   }
@@ -951,16 +961,34 @@ function CloudTab() {
           <div className="setting-row stacked">
             <span>
               <strong>账号登录</strong>
-              <small>通过系统浏览器完成 OIDC 授权，首次登录可能需要数十秒</small>
+              <small>直接在客户端输入平台账号口令登录，不跳转浏览器</small>
             </span>
-            <div className="setting-actions">
+            <div className="setting-actions sso-login-form">
+              <input
+                type="text"
+                id="sso-username"
+                placeholder="用户名"
+                autoComplete="username"
+                value={ssoUsername}
+                disabled={ssoBusy}
+                onChange={(e) => setSsoUsername(e.target.value)}
+              />
+              <input
+                type="password"
+                id="sso-password"
+                placeholder="密码"
+                autoComplete="current-password"
+                value={ssoPassword}
+                disabled={ssoBusy}
+                onChange={(e) => setSsoPassword(e.target.value)}
+              />
               <button
                 className="primary-button compact-button"
                 id="sso-login-button"
-                disabled={ssoBusy}
+                disabled={ssoBusy || !ssoUsername.trim() || !ssoPassword}
                 onClick={() => void ssoLogin()}
               >
-                {ssoBusy ? "登录中…" : "统一登录"}
+                {ssoBusy ? "登录中…" : "登录"}
               </button>
               <button
                 className="toolbar-button"
