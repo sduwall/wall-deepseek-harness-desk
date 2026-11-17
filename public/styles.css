@@ -1191,6 +1191,27 @@ button:disabled {
   font-size: 11px;
 }
 
+.recipe-load-error {
+  margin: 8px 22px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(214, 84, 84, 0.1);
+  border: 1px solid rgba(214, 84, 84, 0.35);
+  color: var(--danger, #d65454);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.recipe-load-error-detail {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  opacity: 0.8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .recipe-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -1198,6 +1219,132 @@ button:disabled {
   padding: 14px 22px 28px;
   overflow-y: auto;
   flex: 1;
+}
+
+/* 配方广场：紧凑列表 + 点击行展开详情。与市场的 .recipe-card 网格分开，
+   避免包名 chips 全部平铺造成视觉杂乱。列表行一眼看全配方，详情按需展开。 */
+.recipe-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 22px 28px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.recipe-list-item {
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+
+.recipe-list-item:hover {
+  border-color: var(--accent);
+}
+
+.recipe-list-item.expanded {
+  border-color: var(--accent);
+}
+
+.recipe-list-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 13px 15px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.recipe-list-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.recipe-list-chevron {
+  flex: 0 0 auto;
+  width: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.recipe-list-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.recipe-list-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.recipe-list-title {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.recipe-list-count {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--control);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.recipe-list-desc {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recipe-row-badge {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.recipe-row-badge-active {
+  color: var(--accent);
+  background: var(--control);
+}
+
+.recipe-row-badge-ok {
+  color: var(--green, #3a9d5d);
+  background: rgba(58, 157, 93, 0.12);
+}
+
+.recipe-row-badge-fail {
+  color: var(--danger, #d65454);
+  background: rgba(214, 84, 84, 0.12);
+}
+
+.recipe-list-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 16px 16px 41px;
+  border-top: 1px solid var(--separator-light);
 }
 
 .recipe-card {

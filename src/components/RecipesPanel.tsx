@@ -1,75 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useHarness } from "../store";
+import { getRecipes, type CloudRecipe } from "../lib/marketApi";
 import type { PluginInstallStatus, RecipeImportResult } from "../types";
-
-interface Recipe {
-  id: string;
-  title: { zh: string; en: string };
-  description: { zh: string; en: string };
-  suggestedProfile: string;
-  bundles: string[];
-}
-
-// 精选的 dsh 工作配方：每个配方 = 一个预配置的 profile（插件栈）。
-// bundles 全部取自 dsh 0.2 真实可用的包（内置模板 + 实验性 bundle），
-// 保证导入时可被 `dsh plugin --profile <name> add <pkg>` 实际安装。
-//
-// 注意：每个包都显式钉到 `0.2.0-rc.2`（各包的 npm `next` dist-tag）。
-// 不钉版本时 `dsh plugin add` 会解析到 `latest` 标签，而 dsh 0.2 当前
-// 多数包的 `latest` 仍是 0.0.1-rc.1，与 dsh 0.2 的 peerDependencies 不兼容，
-// 会被 dsh 0.2 的版本安全检查拒绝安装。钉版本可确保导入成功。
-const RECIPES: Recipe[] = [
-  {
-    id: "web-workbench",
-    title: { zh: "默认 Web 工作台", en: "Default Web Workbench" },
-    description: {
-      zh: "标准网页版工作台：基础运行时 + Web 应用，开箱即用。",
-      en: "The standard web workbench: base runtime plus the web app, ready to use.",
-    },
-    suggestedProfile: "wall-web",
-    bundles: ["@deepseek-ai/dsh-base@0.2.0-rc.2", "@deepseek-ai/dsh-web-app@0.2.0-rc.2"],
-  },
-  {
-    id: "agent-team",
-    title: { zh: "智能体团队", en: "Agent Team" },
-    description: {
-      zh: "在 Web 工作台基础上加入智能体团队编排与定时任务能力。",
-      en: "Adds agent-team orchestration and scheduled tasks on top of the web workbench.",
-    },
-    suggestedProfile: "wall-agent-team",
-    bundles: [
-      "@deepseek-ai/dsh-base@0.2.0-rc.2",
-      "@deepseek-ai/dsh-web-app@0.2.0-rc.2",
-      "@deepseek-ai/dsh-experimental-agent-team-profile@0.2.0-rc.2",
-      "@deepseek-ai/dsh-experimental-schedule-bundle@0.2.0-rc.2",
-    ],
-  },
-  {
-    id: "voice-review",
-    title: { zh: "语音输入 + 自动审阅", en: "Voice Input + Auto Review" },
-    description: {
-      zh: "加入语音输入与对话自动审阅实验能力。",
-      en: "Adds experimental voice input and automatic conversation review.",
-    },
-    suggestedProfile: "wall-voice-review",
-    bundles: [
-      "@deepseek-ai/dsh-base@0.2.0-rc.2",
-      "@deepseek-ai/dsh-web-app@0.2.0-rc.2",
-      "@deepseek-ai/dsh-experimental-voice-input-bundle@0.2.0-rc.2",
-      "@deepseek-ai/dsh-experimental-auto-review@0.2.0-rc.2",
-    ],
-  },
-  {
-    id: "acp",
-    title: { zh: "ACP 协议工作台", en: "ACP Protocol Workbench" },
-    description: {
-      zh: "面向 Agent Client Protocol 的轻量工作台。",
-      en: "A lightweight workbench for the Agent Client Protocol.",
-    },
-    suggestedProfile: "wall-acp",
-    bundles: ["@deepseek-ai/dsh-base@0.2.0-rc.2", "@deepseek-ai/dsh-acp-app@0.2.0-rc.2"],
-  },
-];
 
 type PluginState = "pending" | "installing" | "ok" | "fail";
 
@@ -104,7 +36,36 @@ function PluginRow({
   );
 }
 
-function RecipeCard({
+/** 列表行内的小型导入状态摘要：让用户不展开也能看到进度/结果。 */
+function ImportSummary({
+  importing,
+  liveProgress,
+  result,
+}: {
+  importing: boolean;
+  liveProgress: PluginInstallStatus[] | undefined;
+  result: RecipeImportResult | undefined;
+}) {
+  const { t } = useHarness();
+  if (importing) {
+    const done = liveProgress?.filter(Boolean).length ?? 0;
+    const total = liveProgress?.length ?? 0;
+    return <span className="recipe-row-badge recipe-row-badge-active">{t("recipes.importing")}{total > 0 ? ` ${done}/${total}` : ""}</span>;
+  }
+  if (!result) return null;
+  if (result.error && result.plugins.length === 0) {
+    return <span className="recipe-row-badge recipe-row-badge-fail" title={result.error}>{t("recipes.pluginFail")}</span>;
+  }
+  const ok = result.plugins.filter((p) => p.ok).length;
+  const allOk = ok === result.plugins.length;
+  return (
+    <span className={`recipe-row-badge ${allOk ? "recipe-row-badge-ok" : "recipe-row-badge-fail"}`}>
+      {allOk ? t("recipes.pluginOk") : t("recipes.pluginFail")} {ok}/{result.plugins.length}
+    </span>
+  );
+}
+
+function RecipeDetail({
   recipe,
   lang,
   name,
@@ -114,32 +75,26 @@ function RecipeCard({
   result,
   onImport,
 }: {
-  recipe: Recipe;
+  recipe: CloudRecipe;
   lang: "zh" | "en";
   name: string;
   onNameChange: (value: string) => void;
   importing: boolean;
-  // 后端在导入过程中逐条广播的安装状态（按 profile 名称索引），导入进行中时实时渲染。
   liveProgress: PluginInstallStatus[] | undefined;
   result: RecipeImportResult | undefined;
   onImport: () => void;
 }) {
   const { t } = useHarness();
-  // 导入进行中：优先用实时进度；否则展示最终结果。
   const showLive = importing;
   return (
-    <article className="recipe-card" data-recipe-id={recipe.id}>
-      <div className="recipe-card-heading">
-        <h3>{recipe.title[lang]}</h3>
-      </div>
-      <p className="recipe-desc">{recipe.description[lang]}</p>
+    <div className="recipe-list-detail" onClick={(event) => event.stopPropagation()}>
       <div className="recipe-field">
-        <label className="recipe-field-label" htmlFor={`recipe-name-${recipe.id}`}>
+        <label className="recipe-field-label" htmlFor={`recipe-name-${recipe.recipeCode}`}>
           {t("recipes.profileName")}
           <small>{t("recipes.profileNameDesc")}</small>
         </label>
         <input
-          id={`recipe-name-${recipe.id}`}
+          id={`recipe-name-${recipe.recipeCode}`}
           className="recipe-name-input"
           type="text"
           value={name}
@@ -161,8 +116,8 @@ function RecipeCard({
       <div className="recipe-actions">
         <button
           className="primary-button compact-button"
-          id={`import-recipe-${recipe.id}`}
-          disabled={importing || name.length === 0}
+          id={`import-recipe-${recipe.recipeCode}`}
+          disabled={importing || name.length === 0 || recipe.bundles.length === 0}
           onClick={onImport}
         >
           {importing ? t("recipes.importing") : t("recipes.import")}
@@ -184,7 +139,6 @@ function RecipeCard({
                   />
                 );
               }
-              // 尚未广播：第一个空位表示「正在安装」，其余为「排队中」。
               const isCurrent = !liveProgress || liveProgress.slice(0, index).every((p) => p);
               return (
                 <PluginRow
@@ -216,28 +170,61 @@ function RecipeCard({
           )}
         </div>
       ) : null}
-    </article>
+    </div>
   );
 }
 
 export function RecipesPanel() {
   const { state, t, closePanels, importRecipe } = useHarness();
   const lang = state.lang;
-  const [names, setNames] = useState<Record<string, string>>(() =>
-    Object.fromEntries(RECIPES.map((recipe) => [recipe.id, recipe.suggestedProfile])),
-  );
+
+  // 配方目录完全来自管控端：拉不到时显示失败提示，列表为空（不保留内置兜底）。
+  const [recipes, setRecipes] = useState<CloudRecipe[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [names, setNames] = useState<Record<string, string>>({});
   const [importing, setImporting] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, RecipeImportResult>>({});
+  const [expanded, setExpanded] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!state.recipesOpen) return;
+    let cancelled = false;
+    setLoading(true);
+    setLoadError(null);
+    void (async () => {
+      try {
+        const list = await getRecipes();
+        if (cancelled) return;
+        setRecipes(list);
+        setNames(
+          Object.fromEntries(list.map((r) => [r.recipeCode, r.suggestedProfile])),
+        );
+      } catch (e) {
+        if (!cancelled) {
+          setRecipes([]);
+          setLoadError(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [state.recipesOpen]);
 
   if (!state.recipesOpen) return null;
 
-  async function handleImport(recipe: Recipe): Promise<void> {
-    const name = names[recipe.id];
+  async function handleImport(recipe: CloudRecipe): Promise<void> {
+    const name = names[recipe.recipeCode];
     if (!name || importing) return;
-    setImporting(recipe.id);
+    setImporting(recipe.recipeCode);
+    // 导入中的配方自动展开，方便实时看进度。
+    setExpanded(recipe.recipeCode);
     try {
       const result = await importRecipe(name, recipe.bundles);
-      setResults((prev) => ({ ...prev, [recipe.id]: result }));
+      setResults((prev) => ({ ...prev, [recipe.recipeCode]: result }));
     } finally {
       setImporting(null);
     }
@@ -260,25 +247,72 @@ export function RecipesPanel() {
         <p>{t("recipes.intro")}</p>
         <p className="recipe-note">{t("recipes.note")}</p>
       </div>
-      <div className="recipe-grid">
-        {RECIPES.map((recipe) => {
-          const name = names[recipe.id];
-          // 实时进度以后端广播的 profile 名称为键（与 recipe.id 不同）。
-          const liveProgress = importing === recipe.id ? state.recipeProgress[name] : undefined;
-          return (
-            <RecipeCard
-              key={recipe.id}
-              recipe={recipe}
-              lang={lang}
-              name={name}
-              onNameChange={(value) => setNames((prev) => ({ ...prev, [recipe.id]: value }))}
-              importing={importing === recipe.id}
-              liveProgress={liveProgress}
-              result={results[recipe.id]}
-              onImport={() => void handleImport(recipe)}
-            />
-          );
-        })}
+      {loadError ? (
+        <p className="recipe-load-error" role="alert">
+          {t("recipes.loadFailed")}
+          <span className="recipe-load-error-detail" title={loadError}>{loadError}</span>
+        </p>
+      ) : null}
+      {loading ? <p className="setting-note">{t("recipes.loading")}</p> : null}
+      {!loading && !loadError && recipes.length === 0 ? (
+        <p className="setting-note">{t("recipes.empty")}</p>
+      ) : null}
+      <div className="recipe-list">
+        {!loading &&
+          !loadError &&
+          recipes.map((recipe) => {
+            const name = names[recipe.recipeCode];
+            // 实时进度以后端广播的 profile 名称为键（与 recipeCode 不同）。
+            const liveProgress = importing === recipe.recipeCode ? state.recipeProgress[name] : undefined;
+            const isExpanded = expanded === recipe.recipeCode;
+            const title = lang === "zh" ? recipe.titleZh : recipe.titleEn;
+            const description = lang === "zh" ? recipe.descZh : recipe.descEn;
+            return (
+              <article
+                className={`recipe-list-item${isExpanded ? " expanded" : ""}`}
+                data-recipe-id={recipe.recipeCode}
+                key={recipe.recipeCode}
+              >
+                <button
+                  type="button"
+                  className="recipe-list-row"
+                  aria-expanded={isExpanded}
+                  aria-controls={`recipe-detail-${recipe.recipeCode}`}
+                  onClick={() => setExpanded(isExpanded ? null : recipe.recipeCode)}
+                >
+                  <span className="recipe-list-chevron" aria-hidden="true">{isExpanded ? "▾" : "▸"}</span>
+                  <span className="recipe-list-main">
+                    <span className="recipe-list-title-row">
+                      <span className="recipe-list-title">{title}</span>
+                      <span className="recipe-list-count">
+                        {t("recipes.bundleCount", { count: recipe.bundles.length })}
+                      </span>
+                    </span>
+                    <span className="recipe-list-desc">{description}</span>
+                  </span>
+                  <ImportSummary
+                    importing={importing === recipe.recipeCode}
+                    liveProgress={liveProgress}
+                    result={results[recipe.recipeCode]}
+                  />
+                </button>
+                {isExpanded ? (
+                  <div id={`recipe-detail-${recipe.recipeCode}`}>
+                    <RecipeDetail
+                      recipe={recipe}
+                      lang={lang}
+                      name={name}
+                      onNameChange={(value) => setNames((prev) => ({ ...prev, [recipe.recipeCode]: value }))}
+                      importing={importing === recipe.recipeCode}
+                      liveProgress={liveProgress}
+                      result={results[recipe.recipeCode]}
+                      onImport={() => void handleImport(recipe)}
+                    />
+                  </div>
+                ) : null}
+              </article>
+            );
+          })}
       </div>
     </section>
   );

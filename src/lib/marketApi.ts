@@ -41,3 +41,29 @@ export async function getMarketList(type?: MarketType): Promise<CatalogItem[]> {
     query: toQuery(type),
   })) as CatalogItem[];
 }
+
+/**
+ * 云端配方广场条目（与后端 RecipeVO 对齐）。
+ * 一个配方 = 建议 profile 名 + N 个包规格 + 中英双语文案，由管控端维护。
+ */
+export interface CloudRecipe {
+  id: number;
+  recipeCode: string;
+  titleZh: string;
+  titleEn: string;
+  descZh: string;
+  descEn: string;
+  suggestedProfile: string;
+  bundles: string[];
+  sortOrder: number;
+  status: number;
+  updateTime?: string;
+}
+
+/** 拉取上架配方广场目录（仅 status=1，按 sort_order 升序）。 */
+export async function getRecipes(): Promise<CloudRecipe[]> {
+  return (await invoke("cloud_capability_get", {
+    path: `${BASE}/recipe/list`,
+    query: [],
+  })) as CloudRecipe[];
+}

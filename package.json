@@ -24,6 +24,7 @@
     "test:window-reopen-loading": "node tests/window-reopen-loading.test.mjs",
     "test:command-permissions": "node tests/command-permissions.test.mjs",
     "test:account-chip": "node tests/account-chip.test.mjs",
+    "test:recipe-cloud": "node tests/recipe-cloud.test.mjs",
     "pretauri": "node ./scripts/clean_test_packages.mjs",
     "tauri": "tauri"
   },
