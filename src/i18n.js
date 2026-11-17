@@ -459,6 +459,12 @@ const messages = {
     "market.typeSkill": "技能",
     "market.typeRecipe": "配方",
     "market.author": "作者",
+    // 主界面账号入口
+    "account.sessionValidUntil": "会话有效期至",
+    "account.switchAccount": "切换账号",
+    "account.logout": "退出登录",
+    "account.lastLogin": "上次登录：{name}",
+    "account.switchHint": "输入新账号即可切换（上次登录：{name}）",
   },
   en: {
     "startup.title.starting": "Starting Wall Harness…",
@@ -890,6 +896,12 @@ const messages = {
     "market.typeSkill": "Skill",
     "market.typeRecipe": "Recipe",
     "market.author": "Author",
+    // Account chip on the main surface
+    "account.sessionValidUntil": "Session valid until",
+    "account.switchAccount": "Switch account",
+    "account.logout": "Log out",
+    "account.lastLogin": "Last login: {name}",
+    "account.switchHint": "Enter a new account to switch (last login: {name})",
   },
 };
 

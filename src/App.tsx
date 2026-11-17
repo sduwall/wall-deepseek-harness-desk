@@ -9,11 +9,13 @@ import { PluginCenterPanel } from "./components/PluginCenterPanel";
 import { Onboarding } from "./components/Onboarding";
 import { Toast } from "./components/Toast";
 import { SsoGate } from "./components/SsoGate";
+import { AccountChip } from "./components/AccountChip";
 
 export function App() {
   return (
     <SsoGate>
     <main className="app-shell">
+      <AccountChip />
       <section className="harness-surface" aria-label="Wall Harness">
         <HarnessFrame />
         <StartupView />

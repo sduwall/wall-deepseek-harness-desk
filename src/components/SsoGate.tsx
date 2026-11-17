@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { listen } from "@tauri-apps/api/event";
 import { useHarness } from "../store";
 import { formatLoginError } from "../lib/ssoErrors";
+import { takeSwitchAccount, type SsoSwitchHint } from "../lib/ssoSwitch";
 
 interface SsoStatus {
   issuer: string;
@@ -27,13 +28,15 @@ type Phase = "checking" | "gate" | "ready";
  * 换一次性 authorization code → 标准 /token 换令牌，全程不打开系统浏览器。
  */
 export function SsoGate({ children }: { children: ReactNode }) {
-  const { call } = useHarness();
+  const { call, t } = useHarness();
   const [phase, setPhase] = useState<Phase>("checking");
   const [status, setStatus] = useState<SsoStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  // 切换账号时由账号胶囊留下的「上次登录」提示；登录门据此预填用户名并提示换账号。
+  const [switchHint, setSwitchHint] = useState<SsoSwitchHint | null>(null);
   // 判定请求的序号：只有最后一次请求的结果才允许改写 phase，
   // 避免并发判定（手动重试 + 状态变更事件）交叉导致界面来回跳。
   const requestSeq = useRef(0);
@@ -48,12 +51,28 @@ export function SsoGate({ children }: { children: ReactNode }) {
       const s = (await call("sso_bootstrap")) as SsoStatus;
       if (seq !== requestSeq.current) return;
       setStatus(s);
-      setPhase(s.loggedIn ? "ready" : "gate");
+      if (s.loggedIn) {
+        setPhase("ready");
+      } else {
+        // 落到登录门：消费「切换账号」提示（读后即删，仅预填一次）。
+        const hint = takeSwitchAccount();
+        if (hint) {
+          setSwitchHint(hint);
+          if (hint.userName) setUsername(hint.userName);
+        }
+        setPhase("gate");
+      }
     } catch (e) {
       if (seq !== requestSeq.current) return;
       // 判定命令自身失败（极少见）：保守落到登录页，并把原因显示出来。
       setStatus(null);
       setError(String(e));
+      // 同样消费一次切换账号提示，避免用户看不到该换哪个账号。
+      const hint = takeSwitchAccount();
+      if (hint) {
+        setSwitchHint(hint);
+        if (hint.userName) setUsername(hint.userName);
+      }
       setPhase("gate");
     }
   }, [call]);
@@ -87,6 +106,9 @@ export function SsoGate({ children }: { children: ReactNode }) {
       const s = (await call("sso_get_status")) as SsoStatus;
       setStatus(s);
       if (s.loggedIn) {
+        // 登录成功：清掉切换账号提示与用户名，避免下次正常退出后残留旧账号预填。
+        setSwitchHint(null);
+        setUsername("");
         setPhase("ready");
       } else {
         setError("授权已返回，但本地登录态无效，请重试");
@@ -118,6 +140,11 @@ export function SsoGate({ children }: { children: ReactNode }) {
           </div>
         ) : (
           <>
+            {switchHint && switchHint.userName ? (
+              <p className="sso-gate-switch-hint" id="sso-gate-switch-hint">
+                {t("account.switchHint", { name: switchHint.userName })}
+              </p>
+            ) : null}
             {status ? (
               <p className="sso-gate-meta">
                 {status.issuer} · {status.clientId}
