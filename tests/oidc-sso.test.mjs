@@ -156,6 +156,34 @@ expect(read(`${FE}src/api/appPackage.ts`).includes("download-logs"),
 expect(read("src-tauri/src/update.rs").includes("X-Download-Id"),
   "桌面端下载安装包未携带幂等键");
 
+// ── 5b. 切换账号：IdP 支持 prompt=login，管控端提供入口 ──
+// IdP 默认会静默复用浏览器里的会话 Cookie，普通登录永远回到旧账号；
+// 换账号必须走 OIDC Core 3.1.2.1 的 prompt=login 强制重新认证。
+const idpAuthorize = read(`${IDP}src/main/java/com/dsh/oidc/web/AuthorizeController.java`);
+expect(idpAuthorize.includes('"login".equals(value)') && idpAuthorize.includes('"select_account".equals(value)'),
+  "IdP 未按 OIDC 规范支持 prompt=login / select_account 强制重新认证");
+expect(idpAuthorize.includes("requiresReauthentication"),
+  "IdP 未在 /authorize 中处理强制重新认证");
+expect(idpAuthorize.includes('params.remove("prompt")') && idpAuthorize.includes('params.remove("max_age")'),
+  "IdP 登录成功后未剥离 prompt/max_age，会导致「登录页 → 登录页」死循环");
+expect(idpAuthorize.includes("login_required"),
+  "IdP 未实现 prompt=none 时的 login_required 错误回跳");
+expect(oidcTs.includes("startLogin(prompt?: string)")
+  && oidcTs.includes("url.searchParams.set('prompt', prompt)"),
+  "管控端未在授权请求中带上 prompt");
+expect(authStore.includes("switchAccount") && authStore.includes("oidcStartLogin('login')"),
+  "auth store 缺少切换账号能力");
+expect(consoleLogin.includes("切换账号") && consoleLogin.includes("authStore.switchAccount()"),
+  "登录页缺少切换账号入口");
+expect(read(`${FE}src/layouts/MainLayout.vue`).includes("切换账号"),
+  "顶栏缺少切换账号入口");
+// 桌面端走 /password_login 直登（每次都要输入账号口令），天然不存在会话复用问题，
+// 但也绝不能退化成静默复用 IdP 会话。
+expect(ssoRs.includes("sso_login_with_password"),
+  "桌面端缺少应用内口令直登");
+expect(!ssoRs.includes("prompt=login"),
+  "桌面端直登不应引入 prompt=login（它本来就不复用会话）");
+
 // ── 6. 统计上报身份：服务端一律用 token 覆盖，客户端同步补字段 ──
 const identityOverride = read(`${BE}src/main/java/com/dsh/manager/service/auth/IdentityOverride.java`);
 expect(identityOverride.includes("principal.stableId()") && identityOverride.includes("principal.operatorName()"),
