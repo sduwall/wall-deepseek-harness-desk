@@ -10,12 +10,14 @@ import { Onboarding } from "./components/Onboarding";
 import { Toast } from "./components/Toast";
 import { SsoGate } from "./components/SsoGate";
 import { AccountChip } from "./components/AccountChip";
+import { WorkspaceSwitchChip } from "./components/WorkspaceSwitchChip";
 
 export function App() {
   return (
     <SsoGate>
     <main className="app-shell">
       <AccountChip />
+      <WorkspaceSwitchChip />
       <section className="harness-surface" aria-label="Wall Harness">
         <HarnessFrame />
         <StartupView />

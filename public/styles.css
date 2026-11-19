@@ -2103,6 +2103,289 @@ button:disabled {
   flex-shrink: 0;
 }
 
+/* ===== 工作台（workspace）：共享 profile 依赖，按工作台隔离 ===== */
+.workspace-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.workspace-message {
+  color: var(--accent);
+}
+.workspace-error {
+  color: var(--danger);
+}
+.workspace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.workspace-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.workspace-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.workspace-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.workspace-code {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--mono, ui-monospace, monospace);
+  overflow-wrap: anywhere;
+}
+.workspace-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.workspace-tag {
+  font-size: 10px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.workspace-desc {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.workspace-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* 工作台切换确认：提示会连带切 Profile，需用户确认后再执行 */
+.workspace-row[data-confirming="true"] {
+  background: color-mix(in srgb, var(--control) 45%, transparent);
+}
+
+.workspace-confirm-text {
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 320px;
+  line-height: 1.5;
+}
+
+/* ===== 主界面工作台切换胶囊 =====
+   胶囊贴在 dsh 新建任务页的「标准模式」下拉右侧。运行时由 WorkspaceSwitchChip
+   读取同源 iframe 里的锚点，把计算出的坐标写成元素内联的这两个变量；这里是
+   锚点尚未出现（iframe 加载中 / dsh 改版）时的兜底值。 */
+:root {
+  --workspace-chip-top: 58px;
+  --workspace-chip-left: 300px;
+}
+
+.workspace-chip {
+  position: fixed;
+  z-index: 15;
+  top: var(--workspace-chip-top);
+  left: var(--workspace-chip-left);
+  -webkit-app-region: no-drag;
+}
+
+/* 菜单展开时盖住 iframe 与页面其余部分：跨 iframe 的点击到不了父文档，
+   只能靠透明遮罩接收外部点击并收起菜单。层级低于胶囊本身（15）。 */
+.workspace-chip-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 14;
+  background: transparent;
+  -webkit-app-region: no-drag;
+}
+
+.workspace-chip-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 200px;
+  padding: 4px 9px 4px 7px;
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.workspace-chip-trigger:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.workspace-chip-trigger:hover:not(:disabled) {
+  border-color: var(--accent, var(--brand, #4c8bf5));
+}
+
+.workspace-chip-glyph {
+  font-size: 13px;
+  line-height: 1;
+  color: var(--muted);
+}
+
+.workspace-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-chip-caret {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.workspace-chip-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 260px;
+  /* 工作台变多时菜单内部滚动；上限同时受视口与胶囊当前位置约束，避免底部被裁。 */
+  max-height: min(70vh, calc(100vh - var(--workspace-chip-top) - 72px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.2);
+}
+
+.workspace-chip-heading {
+  padding: 5px 9px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  border-bottom: 1px solid var(--separator);
+  margin-bottom: 5px;
+}
+
+.workspace-chip-empty {
+  padding: 8px 9px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.workspace-chip-row {
+  border-radius: 8px;
+}
+
+.workspace-chip-row[data-confirming="true"] {
+  background: color-mix(in srgb, var(--control) 45%, transparent);
+}
+
+.workspace-chip-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.workspace-chip-item:hover:not(:disabled) {
+  background: var(--control);
+}
+
+.workspace-chip-item:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.workspace-chip-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-chip-current {
+  color: var(--accent, var(--brand, #4c8bf5));
+  font-size: 11px;
+}
+
+.workspace-chip-item-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.workspace-chip-confirm {
+  padding: 4px 9px 9px;
+}
+
+.workspace-chip-confirm-text {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.workspace-chip-confirm-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.workspace-chip-plain {
+  width: 100%;
+  margin-top: 5px;
+  padding: 7px 9px;
+  border: 0;
+  border-top: 1px solid var(--separator);
+  border-radius: 0 0 8px 8px;
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.workspace-chip-plain:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.workspace-chip-plain:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.workspace-chip-message {
+  margin: 6px 9px 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
 /* ===== 云端发布说明卡片 ===== */
 .cloud-release-card {
   display: flex;

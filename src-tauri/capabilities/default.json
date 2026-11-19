@@ -72,6 +72,11 @@
     "allow-config-sync-upload",
     "allow-config-sync-download",
     "allow-get-device-id",
-    "allow-download-plugin"
+    "allow-download-plugin",
+    "allow-materialize-workspace",
+    "allow-workspace-patch-path",
+    "allow-log-workspace-failure",
+    "allow-set-active-workspace",
+    "allow-get-active-workspace"
   ]
 }

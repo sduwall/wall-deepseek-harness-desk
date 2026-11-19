@@ -79,6 +79,11 @@ fn main() {
             "config_sync_download",
             "get_device_id",
             "download_plugin",
+            "materialize_workspace",
+            "workspace_patch_path",
+            "log_workspace_failure",
+            "set_active_workspace",
+            "get_active_workspace",
         ]),
     ))
     .expect("failed to run tauri-build");

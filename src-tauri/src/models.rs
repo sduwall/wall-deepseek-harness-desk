@@ -66,6 +66,11 @@ pub(crate) struct HarnessState {
     // 用户主动停止 Harness（stop 命令 / 退出）时置 true；崩溃自愈守护据此跳过
     // 自愈，避免把"故意停掉"误判成崩溃去反复拉起。内部临时停止（更新/探活超时）不置。
     pub(crate) stop_requested: Arc<AtomicBool>,
+    // 最近一次受控停止的 dsh 子进程 PID（0 = 无）。stop_harness_inner 在杀进程前写入。
+    // 崩溃自愈守护用「本次等待到的 PID == 该标记」判断是不是受控重启/停止：
+    // stop_requested 在 restart 的 stop→start 间隙会被立刻清掉，守护轮询可能读到 false，
+    // 把 profile 切换误判成异常退出。PID 是代际唯一标识，不受标志清零时序影响。
+    pub(crate) intentional_stop_pid: Arc<AtomicU64>,
     // 连续崩溃计数；达到上限后停止自愈，等待用户手动干预。用户主动 start/restart
     // 或登录自启成功时清零。
     pub(crate) consecutive_crashes: Arc<AtomicU16>,
@@ -90,6 +95,10 @@ pub(crate) struct HarnessState {
     // 当前选中的 dsh profile（默认 "web"）；非安全模式下以此 profile 启动 Harness。
     // 安全模式（手动或崩溃自动）会强制回退到干净的 web 基线，忽略此值。
     pub(crate) active_profile: Arc<Mutex<String>>,
+    /// 当前选中的工作台码（空 = 未选工作台，按普通 profile 启动）。
+    /// 工作台共享归属 profile 的依赖，但启用插件 / 技能 / 会话相互隔离；
+    /// 隔离由启动时附加的工作台 patch 层（--patch）兑现。
+    pub(crate) active_workspace: Arc<Mutex<String>>,
 }
 
 

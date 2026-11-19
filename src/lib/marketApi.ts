@@ -67,3 +67,36 @@ export async function getRecipes(): Promise<CloudRecipe[]> {
     query: [],
   })) as CloudRecipe[];
 }
+
+/**
+ * 云端工作台条目（与后端 WorkspaceVO 对齐）。
+ *
+ * 一个工作台 = 归属的 dsh profile + 启用的插件 id 白名单 + 可见技能集。
+ * 工作台共享归属 profile 的 node_modules（依赖不重复安装，比 profile 更轻量），
+ * 但启用插件、技能与会话存储相互隔离——隔离由客户端物化时写入的 cordis patch 层兑现。
+ */
+export interface CloudWorkspace {
+  id: number;
+  workspaceCode: string;
+  /** 归属的 dsh profile 名。 */
+  profileCode: string;
+  titleZh: string;
+  titleEn: string;
+  descZh: string;
+  descEn: string;
+  /** 启用的 cordis 插件 id 白名单；空数组表示不裁剪（全量启用父 profile 插件）。 */
+  pluginIds: string[];
+  /** 该工作台可见的技能目录名；空数组表示沿用默认技能根。 */
+  skills: string[];
+  sortOrder: number;
+  status: number;
+  updateTime?: string;
+}
+
+/** 拉取上架工作台目录（仅 status=1，按 sort_order 升序）。 */
+export async function getWorkspaces(): Promise<CloudWorkspace[]> {
+  return (await invoke("cloud_capability_get", {
+    path: `${BASE}/workspace/list`,
+    query: [],
+  })) as CloudWorkspace[];
+}

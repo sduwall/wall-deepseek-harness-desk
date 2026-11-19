@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useHarness } from "../store";
 import { formatLoginError } from "../lib/ssoErrors";
+import WorkspacePanel from "./WorkspacePanel";
 
 interface CloudConfigView {
   baseUrl: string;
@@ -49,6 +50,7 @@ const TABS = [
   { id: "updates", labelKey: "tabs.updates", glyph: "M15.9 7.2A6.4 6.4 0 0 0 4.4 5.1L3 6.5M3 3.6v2.9h2.9M4.1 12.8a6.4 6.4 0 0 0 11.5 2.1l1.4-1.4M17 16.4v-2.9h-2.9" },
   { id: "harness", labelKey: "tabs.harness", glyph: "M3.2 3.2h13.6v13.6H3.2zM8 7.4l4.7 2.6L8 12.6z" },
   { id: "profiles", labelKey: "tabs.profiles", glyph: "M12 2l-8 4 8 4 8-4-8-4zM4 10l8 4 8-4M4 14l8 4 8-4" },
+  { id: "workspaces", labelKey: "tabs.workspaces", glyph: "M3 4h7v6H3zM11 4h6v3h-6zM11 9h6v7h-6zM3 12h7v4H3z" },
   { id: "cloud", labelKey: "tabs.cloud", glyph: "M7 16a4 4 0 0 1-.8-7.9A5 5 0 0 1 16 7.5 3.5 3.5 0 0 1 15.5 16H7z" },
   { id: "advanced", labelKey: "tabs.advanced", glyph: "M3.2 5.2h13.6M3.2 10h13.6M3.2 14.8h13.6" },
   { id: "about", labelKey: "tabs.about", glyph: "M10 10m-7 0a7 7 0M10 9.1v4.2M10 6.5h.01" },
@@ -1200,6 +1202,7 @@ export function SettingsPanel() {
           {tab === "updates" && <UpdatesTab />}
           {tab === "harness" && <HarnessTab />}
           {tab === "profiles" && <ProfilesTab />}
+          {tab === "workspaces" && <WorkspacePanel />}
           {tab === "cloud" && <CloudTab />}
           {tab === "advanced" && <AdvancedTab />}
           {tab === "about" && <AboutTab />}

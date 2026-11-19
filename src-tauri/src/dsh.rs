@@ -565,12 +565,32 @@ pub fn dsh_web_arguments(
     no_open_supported: bool,
     port_patch: Option<&Path>,
 ) -> Vec<String> {
+    dsh_web_arguments_with_patches(profile, port, no_open_supported, port_patch, &[])
+}
+
+/// 启动参数构造，可携带多个 patch 覆盖层。
+///
+/// `--patch` 是 dsh 顶层选项（用于覆盖 webserver 端口、工作台隔离规则等），必须出现在
+/// --profile 之前，属于顶层参数；--profile <name> 指定要启动的 profile；其后的 --port /
+/// --no-open 则透传给 web app 作为应用参数。三种组合都经实测可正常启动：
+///   dsh --patch <p> --profile <name> --port <port> --no-open
+///
+/// dsh 的 patch 层按「bundles → profile → home → 命令行 overlays」顺序叠加，
+/// 多个 `--patch` 会依次应用，后者覆盖前者，因此端口 patch 与工作台 patch
+/// 可以各传一份互不干扰。
+pub fn dsh_web_arguments_with_patches(
+    profile: &str,
+    port: u16,
+    no_open_supported: bool,
+    port_patch: Option<&Path>,
+    extra_patches: &[PathBuf],
+) -> Vec<String> {
     let mut arguments = Vec::new();
-    // --patch 是 dsh 顶层选项（用于覆盖 webserver 端口等），必须出现在 --profile
-    // 之前，属于顶层参数；--profile <name> 指定要启动的 profile；其后的 --port /
-    // --no-open 则透传给 web app 作为应用参数。三种组合都经实测可正常启动：
-    //   dsh --patch <p> --profile <name> --port <port> --no-open
     if let Some(patch) = port_patch {
+        arguments.push("--patch".to_string());
+        arguments.push(patch.to_string_lossy().into_owned());
+    }
+    for patch in extra_patches {
         arguments.push("--patch".to_string());
         arguments.push(patch.to_string_lossy().into_owned());
     }
@@ -589,11 +609,17 @@ pub fn dsh_web_arguments(
 }
 
 
-pub(crate) fn spawn_dsh(
+/// 启动 dsh 子进程，可附加额外的 patch 覆盖层（如工作台隔离层）。
+///
+/// dsh 的 patch 层按「bundles → profile → home → 命令行 overlays」顺序叠加，
+/// 多个 `--patch` 依次应用，后者覆盖前者；因此端口 patch 与工作台 patch
+/// 各传一份互不干扰。
+pub(crate) fn spawn_dsh_with_patches(
     command: &DshCommand,
     profile: &str,
     port: u16,
     port_patch: Option<&Path>,
+    extra_patches: &[PathBuf],
     app: &AppHandle,
 ) -> std::io::Result<Child> {
     let is_windows_script = cfg!(windows)
@@ -625,7 +651,13 @@ pub(crate) fn spawn_dsh(
         .unwrap_or_else(|_| "--max-old-space-size=1024".to_string());
 
     let no_open_supported = dsh_supports_no_open_for_command(command, app);
-    let arguments = dsh_web_arguments(profile, port, no_open_supported, port_patch);
+    let arguments = dsh_web_arguments_with_patches(
+        profile,
+        port,
+        no_open_supported,
+        port_patch,
+        extra_patches,
+    );
     process
         .args(&arguments)
         .current_dir(home_directory().unwrap_or_else(|| PathBuf::from(".")))
@@ -956,7 +988,11 @@ pub(crate) fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
     let mut stopped_pid = None;
     if let Ok(mut guard) = state.child.lock() {
         if let Some(mut child) = guard.take() {
-            stopped_pid = Some(child.id());
+            let pid = child.id();
+            stopped_pid = Some(pid);
+            // 必须在杀进程之前标记：崩溃守护可能在 stop→start 的间隙轮询到退出，
+            // 靠 PID 而不是易被清掉的 stop_requested 标志来识别受控停止。
+            state.intentional_stop_pid.store(u64::from(pid), Ordering::Release);
             #[cfg(windows)]
             {
                 let mut kill = Command::new("taskkill");
@@ -1187,7 +1223,48 @@ pub(crate) async fn start_harness_inner(
     }
     let stderr_capture = state.last_stderr.clone();
 
-    let mut child = spawn_dsh(&command, &profile, port, port_patch.as_deref(), app).map_err(|error| {
+    // 工作台隔离层：工作台共享归属 profile 的依赖，但启用插件 / 技能 / 会话相互隔离，
+    // 隔离由物化时生成的 cordis patch 层（--patch）兑现。安全模式下不套用工作台，
+    // 始终以干净的 web 基线恢复。
+    let mut workspace_patches: Vec<PathBuf> = Vec::new();
+    if !safe {
+        let workspace_code = state
+            .active_workspace
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        if !workspace_code.trim().is_empty() {
+            match crate::workspace::workspace_patch_path(workspace_code.clone()) {
+                Some(patch) => {
+                    workspace_patches.push(PathBuf::from(patch));
+                    emit_log(
+                        app,
+                        &state.logs,
+                        "desk",
+                        format!("以工作台「{workspace_code}」启动（隔离层已附加）。"),
+                    );
+                }
+                None => {
+                    emit_log(
+                        app,
+                        &state.logs,
+                        "desk",
+                        format!("工作台「{workspace_code}」尚未物化，按普通 profile 启动。"),
+                    );
+                }
+            }
+        }
+    }
+
+    let mut child = spawn_dsh_with_patches(
+        &command,
+        &profile,
+        port,
+        port_patch.as_deref(),
+        &workspace_patches,
+        app,
+    )
+    .map_err(|error| {
         state.port.store(0, Ordering::Relaxed);
         let message = format!("启动 dsh 失败：{error}");
         set_last_error(state, Some(message.clone()));
@@ -1436,20 +1513,44 @@ pub(crate) fn spawn_task_watcher(app: AppHandle, state: HarnessState) {
 /// 与业界桌面客户端一致，不依赖任何外部通知插件）。守护本身只负责"拉起"，
 /// 真正的启动逻辑复用 `start_harness_inner`，因此端口探测、健康检查、日志
 /// 全部沿用既有路径，不会重复实现一套启动流程。
+/// 判断一次子进程退出是否属于受控操作（用户停止 / profile 或工作台切换 / 更新）。
+/// PID 是主判据：受控重启会在 stop→start 间隙清掉 `stop_requested`，守护轮询不能
+/// 只看那个标志，否则会把切换误判成异常退出并触发自愈与安全模式。
+fn is_controlled_exit(watched_pid: u32, intentional_pid: u64, stop_requested: bool) -> bool {
+    stop_requested || (watched_pid != 0 && u64::from(watched_pid) == intentional_pid)
+}
+
 pub(crate) fn spawn_crash_supervisor(app: AppHandle, state: HarnessState) {
     tauri::async_runtime::spawn(async move {
         loop {
-            // 没有活跃子进程时轻量轮询，避免空转占用。
-            if !snapshot(&state).running {
+            // 没有活跃子进程时轻量轮询，避免空转占用。同时记下本次要守护的 PID：
+            // 受控停止会在杀进程前把同一个 PID 写进 intentional_stop_pid。
+            let current = snapshot(&state);
+            if !current.running {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             }
+            let watched_pid = current.pid.unwrap_or(0);
             // 子进程存活中：轮询等待其退出（不持锁，避免阻塞启动 / 停止路径）。
             while snapshot(&state).running {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
-            // 用户主动停止或受控维护（更新 / 探活超时）期间的退出：不自愈。
-            if state.stop_requested.load(Ordering::Acquire) {
+            // 受控退出（用户停止 / profile 或工作台切换 / 更新 / 探活超时）不自愈。
+            // PID 比对是主判据：restart_harness 在 stop→start 间隙会清掉 stop_requested，
+            // 只看那个标志会把受控切换误判为异常退出，弹出"崩溃后已恢复"。PID 不会受
+            // 标志清零时序影响；新进程若真的崩溃，其 PID 与旧标记不同，仍会计入自愈。
+            let intentional_pid = state.intentional_stop_pid.load(Ordering::Acquire);
+            if is_controlled_exit(
+                watched_pid,
+                intentional_pid,
+                state.stop_requested.load(Ordering::Acquire),
+            ) {
+                emit_log(
+                    &app,
+                    &state.logs,
+                    "desk",
+                    format!("Harness（pid {watched_pid}）为受控停止/重启，跳过崩溃自愈。"),
+                );
                 continue;
             }
             // 非 web 型 profile（CLI 型）启动后即被本应用优雅停止，不算崩溃，
@@ -3227,6 +3328,29 @@ mod installed_version_tests {
             Some("0.2.0-rc.2")
         );
         fs::remove_dir_all(&base).ok();
+    }
+}
+
+#[cfg(test)]
+mod supervisor_tests {
+    use super::is_controlled_exit;
+
+    #[test]
+    fn profile_switch_with_cleared_stop_flag_is_controlled() {
+        // restart_harness 在 stop→start 间隙就把 stop_requested 清成 false，
+        // 但旧进程是被 stop_harness_inner 按 PID 标记杀掉的，不能算异常退出。
+        assert!(is_controlled_exit(4242, 4242, false));
+    }
+
+    #[test]
+    fn genuine_crash_after_restart_is_still_counted() {
+        assert!(!is_controlled_exit(4343, 4242, false));
+    }
+
+    #[test]
+    fn stop_flag_or_unknown_pid() {
+        assert!(is_controlled_exit(4343, 4242, true));
+        assert!(!is_controlled_exit(0, 0, false));
     }
 }
 

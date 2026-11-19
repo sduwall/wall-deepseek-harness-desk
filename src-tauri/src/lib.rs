@@ -7,12 +7,14 @@ pub mod net;
 pub mod version;
 mod util;
 pub mod dsh;
+pub mod dsh_profile_dump;
 mod runtime;
 pub mod cloud;
 pub mod sso;
 pub mod sync;
 pub mod update;
 pub mod window;
+pub mod workspace;
 pub mod platform;
 mod tray;
 mod proxy;
@@ -112,10 +114,12 @@ pub fn run() {
         language: Arc::new(Mutex::new("zh".to_string())),
         auto_started_dsh: Arc::new(AtomicBool::new(false)),
         stop_requested: Arc::new(AtomicBool::new(false)),
+        intentional_stop_pid: Arc::new(AtomicU64::new(0)),
         consecutive_crashes: Arc::new(AtomicU16::new(0)),
         safe_mode: Arc::new(AtomicBool::new(false)),
         safe_mode_auto: Arc::new(AtomicBool::new(false)),
         active_profile: Arc::new(Mutex::new("web".to_string())),
+        active_workspace: Arc::new(Mutex::new(String::new())),
         last_profile_is_web: Arc::new(AtomicBool::new(true)),
         last_stderr: Arc::new(Mutex::new(String::new())),
         app_start_time: Arc::new(std::sync::atomic::AtomicI64::new(
@@ -272,6 +276,11 @@ pub fn run() {
             dsh::uninstall_plugin,
             dsh::install_plugin,
             dsh::delete_profile,
+            workspace::materialize_workspace,
+            workspace::workspace_patch_path,
+            workspace::log_workspace_failure,
+            workspace::set_active_workspace,
+            workspace::get_active_workspace,
             dsh::notify_user,
             cloud::get_cloud_config,
             cloud::save_cloud_config,
