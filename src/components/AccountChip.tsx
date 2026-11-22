@@ -85,7 +85,11 @@ export function AccountChip() {
   const shortSub = status.sub ? `${status.sub.slice(0, 8)}…` : "";
 
   return (
-    <div className="account-chip" data-account-chip>
+    <>
+      {/* 菜单展开时铺一层透明遮罩：主界面是 iframe，document 点击监听收不到
+          iframe 内的点击，靠这层盖在 iframe 之上接收「点击别处」关闭菜单。 */}
+      {open ? <div className="account-chip-backdrop" onClick={() => setOpen(false)} /> : null}
+      <div className="account-chip" data-account-chip>
       <button
         type="button"
         className="account-chip-trigger"
@@ -133,6 +137,7 @@ export function AccountChip() {
           {error ? <p className="account-chip-error" role="alert">{error}</p> : null}
         </div>
       ) : null}
-    </div>
+      </div>
+    </>
   );
 }

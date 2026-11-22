@@ -24,6 +24,8 @@ import type {
   HarnessLog,
   HarnessStatus,
   Lang,
+  AppNotification,
+  NotificationCategory,
   NotificationPrefs,
   Phase,
   ProgressView,
@@ -43,6 +45,8 @@ const ZOOM_STORAGE_KEY = "uiZoom";
 const DOCK_ICON_VARIANT_STORAGE_KEY = "dockIconVariant";
 const THEME_STORAGE_KEY = "windowTheme";
 const ONBOARDING_STORAGE_KEY = "onboardingSeen";
+const NOTIFICATIONS_STORAGE_KEY = "notificationCenter";
+const NOTIFICATIONS_MAX = 200; // 历史通知最多保留条数，避免 localStorage 无限增长
 
 // A6 跨设备继续：导出/导入时迁移的应用偏好键（均为 localStorage 键名）。
 const EXPORT_PREFS_KEYS = [
@@ -137,6 +141,9 @@ interface StoreState {
   profiles: string[];
   activeProfile: string;
   toast: ToastView | null;
+  /** 通知中心：历史通知（新→旧）与面板开关。 */
+  notifications: AppNotification[];
+  notificationCenterOpen: boolean;
 }
 
 function boolPref(key: string, fallback: boolean): boolean {
@@ -148,6 +155,28 @@ function boolPref(key: string, fallback: boolean): boolean {
 function storedZoom(): number {
   const value = Number.parseFloat(localStorage.getItem(ZOOM_STORAGE_KEY) || "");
   return Number.isFinite(value) ? clampZoom(value) : DEFAULT_ZOOM;
+}
+
+/** 从 localStorage 恢复历史通知；校验结构，坏数据直接丢弃不影响启动。 */
+function storedNotifications(): AppNotification[] {
+  try {
+    const raw = localStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is AppNotification =>
+          !!item &&
+          typeof item === "object" &&
+          typeof (item as AppNotification).id === "string" &&
+          typeof (item as AppNotification).body === "string" &&
+          typeof (item as AppNotification).timestamp === "number",
+      )
+      .slice(0, NOTIFICATIONS_MAX);
+  } catch {
+    return [];
+  }
 }
 
 function createInitialState(): StoreState {
@@ -200,6 +229,8 @@ function createInitialState(): StoreState {
     profiles: ["web"],
     activeProfile: localStorage.getItem("activeProfile") || "web",
     toast: null,
+    notifications: storedNotifications(),
+    notificationCenterOpen: false,
   };
 }
 
@@ -228,6 +259,18 @@ interface StoreContextValue {
   toggleRestoreLastWindow: (enabled: boolean) => void;
   syncNotificationPrefs: () => Promise<void>;
   notifyUser: (title: string, body: string) => Promise<void>;
+  /** 通知中心：记录一条通知（Toast/系统通知统一入口自动调用）。 */
+  pushNotification: (input: {
+    title: string;
+    body: string;
+    category?: NotificationCategory;
+    detail?: Record<string, string>;
+  }) => void;
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+  clearNotifications: () => void;
+  openNotificationCenter: () => void;
+  closeNotificationCenter: () => void;
   openRuntimeDirectory: () => Promise<void>;
   openLogsDirectory: () => Promise<void>;
   selectSettingsTab: (tab: string) => void;
@@ -338,8 +381,86 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  // 通知历史用独立 ref 同步更新：patch 是异步 setState，同一 tick 内连续
+  // push（如 notifyUser + setToast 成对出现）必须读到最新值才能正确去重。
+  const notificationsRef = useRef(state.notifications);
+  notificationsRef.current = state.notifications;
+
+  function updateNotifications(next: AppNotification[]): void {
+    const trimmed = next.slice(0, NOTIFICATIONS_MAX);
+    notificationsRef.current = trimmed;
+    patch({ notifications: trimmed });
+    try {
+      localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(trimmed));
+    } catch {
+      /* localStorage 不可用时仅在内存保留，不影响本次会话 */
+    }
+  }
+
+  /**
+   * 记录一条通知到历史。带去重：3 秒内正文相同视为同一事件，
+   * 避免 notifyUser + setToast 成对调用产生重复条目。
+   */
+  function pushNotification(input: {
+    title: string;
+    body: string;
+    category?: NotificationCategory;
+    detail?: Record<string, string>;
+  }): void {
+    const { title, body } = input;
+    if (!body) return;
+    const now = Date.now();
+    const current = notificationsRef.current;
+    const latest = current[0];
+    if (latest && latest.body === body && now - latest.timestamp < 3000) return;
+    const item: AppNotification = {
+      id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+      title,
+      body,
+      category: input.category ?? "info",
+      timestamp: now,
+      read: false,
+      ...(input.detail ? { detail: input.detail } : {}),
+    };
+    updateNotifications([item, ...current]);
+  }
+
+  function markNotificationRead(id: string): void {
+    updateNotifications(
+      notificationsRef.current.map((n) => (n.id === id ? { ...n, read: true } : n)),
+    );
+  }
+
+  function markAllNotificationsRead(): void {
+    updateNotifications(notificationsRef.current.map((n) => (n.read ? n : { ...n, read: true })));
+  }
+
+  function clearNotifications(): void {
+    updateNotifications([]);
+  }
+
+  function openNotificationCenter(): void {
+    patch({
+      notificationCenterOpen: true,
+      logsOpen: false,
+      settingsOpen: false,
+      recipesOpen: false,
+      pluginCenterOpen: false,
+      capabilityOpen: false,
+    });
+  }
+
+  function closeNotificationCenter(): void {
+    patch({ notificationCenterOpen: false });
+  }
+
   function setToast(message: string, isError = false): void {
     if (!message) return;
+    pushNotification({
+      title: t(isError ? "notification.titleError" : "notification.titleInfo"),
+      body: message,
+      category: isError ? "error" : "info",
+    });
     patch({ toast: { message, error: isError } });
     if (timers.current.toastTimer) window.clearTimeout(timers.current.toastTimer);
     timers.current.toastTimer = window.setTimeout(() => {
@@ -1008,6 +1129,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   // 前端触发的系统通知：原生通知由 Rust 侧统一门控（总开关 + 窗口未聚焦），
   // 失败静默不影响主流程。用于生命周期事件在网页 toast 之外的系统级提示。
   async function notifyUser(title: string, body: string): Promise<void> {
+    // 系统级通知同样进历史（有具体标题，不重复兜底为通用标题）。
+    pushNotification({ title, body, category: "system" });
     try {
       await call("notify_user", { title, body });
     } catch {
@@ -1431,8 +1554,20 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
           const message = (event as CustomEvent<CatalogChangeMessage>).detail;
           if (!message) return;
           const name = message.capCode || t("catalogPush.unknownCapability");
+          const title = t("catalogPush.offlineTitle");
           const body = t("catalogPush.offlineBody", { name });
-          void notifyUser(t("catalogPush.offlineTitle"), body);
+          // 先记一条带结构化详情的 catalog 通知；随后 notifyUser/setToast 的
+          // 相同正文会在 3 秒去重窗口内被吞掉，历史里只留这条最完整的。
+          const detail: Record<string, string> = {
+            [t("notification.field.capCode")]: name,
+          };
+          if (message.capType) detail[t("notification.field.capType")] = String(message.capType);
+          if (message.version) detail[t("notification.field.version")] = message.version;
+          if (message.eventTime) {
+            detail[t("notification.field.eventTime")] = new Date(message.eventTime).toLocaleString();
+          }
+          pushNotification({ title, body, category: "catalog", detail });
+          void notifyUser(title, body);
           setToast(body);
         };
         window.addEventListener(CATALOG_OFFLINE_EVENT, onCatalogOffline);
@@ -1552,6 +1687,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     toggleRestoreLastWindow,
     syncNotificationPrefs,
     notifyUser,
+    pushNotification,
+    markNotificationRead,
+    markAllNotificationsRead,
+    clearNotifications,
+    openNotificationCenter,
+    closeNotificationCenter,
     openRuntimeDirectory,
     openLogsDirectory,
     selectSettingsTab,

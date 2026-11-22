@@ -88,6 +88,28 @@ export interface ToastView {
   error: boolean;
 }
 
+/** 通知分类，用于通知中心的图标/配色与筛选。 */
+export type NotificationCategory =
+  | "catalog"    // 管控端目录变更（上架/下架）
+  | "harness"    // Harness 启动/停止/崩溃自愈
+  | "update"     // 应用/引擎更新
+  | "plugin"     // 插件/配方安装卸载
+  | "system"     // 系统级通知（窗口/云同步等）
+  | "info"       // 普通操作反馈
+  | "error";     // 错误提示
+
+/** 一条可持久化的通知（Toast 与系统通知的历史留存）。 */
+export interface AppNotification {
+  id: string;
+  title: string;
+  body: string;
+  category: NotificationCategory;
+  timestamp: number;
+  read: boolean;
+  /** 可选的结构化详情，点击通知展开查看。 */
+  detail?: Record<string, string>;
+}
+
 // Recipe plaza: a curated dsh profile + plugin stack imported with one click.
 export interface PluginInstallStatus {
   name: string;

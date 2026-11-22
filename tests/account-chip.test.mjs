@@ -69,7 +69,12 @@ expect(
 // ── 6. 与登录门 / 设置页 SSO 操作保持状态同步 ──
 expect(chip.includes('listen("sso-state-changed"'), "账号胶囊未监听 sso-state-changed，退出/登录后不会刷新");
 
-// ── 7. 样式存在且层级正确（高于 iframe/panel，低于登录门） ──
+// ── 7. 点击别处关闭菜单：铺透明遮罩接收 iframe 区域的点击（document 监听收不到 iframe 内点击） ──
+expect(chip.includes("account-chip-backdrop"), "账号菜单未铺点击遮罩，点 iframe 等区域无法折叠");
+expect(/account-chip-backdrop[\s\S]*?setOpen\(false\)/.test(chip), "点击遮罩未关闭账号菜单");
+expect(css.includes(".account-chip-backdrop"), "缺少账号菜单遮罩样式");
+
+// ── 8. 样式存在且层级正确（高于 iframe/panel，低于登录门） ──
 expect(css.includes(".account-chip {") && css.includes(".account-chip-menu"), "缺少账号胶囊样式");
 expect(css.includes(".sso-gate-switch-hint"), "缺少登录门切换提示样式");
 

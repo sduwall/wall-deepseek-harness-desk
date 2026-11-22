@@ -370,14 +370,33 @@ button:disabled {
   -webkit-app-region: no-drag;
 }
 
-/* ── 主界面账号入口（右上角胶囊 + 下拉菜单） ──
+/* ── 主界面右上角常驻栏：通知铃铛 + 账号胶囊 ──
    位置在更新横幅（top:39px right:17px）之上，避免重叠；
    z-index 16 高于 iframe(1)/panel(12)/update-banner(15)，低于登录门(40)。 */
-.account-chip {
+.top-right-bar {
   position: fixed;
   z-index: 16;
   top: 8px;
   right: 17px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  -webkit-app-region: no-drag;
+}
+
+/* ── 主界面账号入口（右上角胶囊 + 下拉菜单） ── */
+/* 点别处关闭菜单的透明遮罩：铺满全屏，位于胶囊/菜单之下（z-index 1 < 2），
+   但整个 top-right-bar 在 z-index 16，故能盖住 iframe(1) 接收其区域点击。 */
+.account-chip-backdrop {
+  position: fixed;
+  z-index: 1;
+  inset: 0;
+  background: transparent;
+}
+
+.account-chip {
+  position: relative;
+  z-index: 2;
   -webkit-app-region: no-drag;
 }
 
@@ -493,6 +512,363 @@ button:disabled {
   color: var(--danger);
   font-size: 11px;
   word-break: break-all;
+}
+
+/* ── 通知中心：右上角铃铛 + 未读徽标 + 下拉面板 ── */
+.notification-center {
+  position: relative;
+  -webkit-app-region: no-drag;
+}
+
+/* 透明遮罩：点面板外部关闭；层级高于 iframe/panel，低于弹层本身。 */
+.notification-backdrop {
+  position: fixed;
+  z-index: 17;
+  inset: 0;
+  background: transparent;
+}
+
+.notification-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.notification-trigger:hover {
+  border-color: var(--accent, var(--brand, #4c8bf5));
+}
+
+.notification-bell {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+
+.notification-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border: 2px solid var(--surface);
+  border-radius: 999px;
+  color: #fff;
+  background: var(--danger, #e5484d);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+}
+
+.notification-popover {
+  position: absolute;
+  z-index: 18;
+  top: calc(100% + 8px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  width: 380px;
+  max-width: calc(100vw - 24px);
+  max-height: min(560px, calc(100vh - 60px));
+  border: 1px solid var(--separator);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.24);
+  overflow: hidden;
+  -webkit-app-region: no-drag;
+}
+
+.notification-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 12px 10px 14px;
+  border-bottom: 1px solid var(--separator);
+}
+
+.notification-head-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.notification-head-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--accent, var(--brand, #4c8bf5));
+  background: color-mix(in srgb, var(--accent, #4c8bf5) 12%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.notification-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notification-text-button {
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--accent, var(--brand, #4c8bf5));
+  background: transparent;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.notification-text-button:hover {
+  background: var(--hover, rgba(127, 127, 127, 0.12));
+}
+
+.notification-text-button.danger {
+  color: var(--danger);
+}
+
+.notification-close {
+  width: 26px;
+  height: 26px;
+  font-size: 18px;
+}
+
+.notification-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 12px 0;
+  border-bottom: 1px solid var(--separator);
+}
+
+.notification-tabs > button {
+  position: relative;
+  padding: 6px 12px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.notification-tabs > button.active {
+  color: var(--text);
+  border-bottom-color: var(--accent, var(--brand, #4c8bf5));
+  font-weight: 600;
+}
+
+.notification-tab-count {
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  color: #fff;
+  background: var(--danger, #e5484d);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.notification-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  min-height: 120px;
+}
+
+.notification-list ul {
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+}
+
+.notification-empty {
+  padding: 40px 16px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.notification-item {
+  position: relative;
+  border-radius: 8px;
+}
+
+.notification-item:hover {
+  background: var(--hover, rgba(127, 127, 127, 0.08));
+}
+
+.notification-item.unread {
+  background: color-mix(in srgb, var(--accent, #4c8bf5) 6%, transparent);
+}
+
+.notification-item-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 24px 9px 9px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.notification-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  border-radius: 50%;
+  color: #fff;
+  background: var(--accent, var(--brand, #4c8bf5));
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.notification-item-icon.cat-error { background: var(--danger, #e5484d); }
+.notification-item-icon.cat-catalog { background: #b26b00; }
+.notification-item-icon.cat-update { background: #7b61ff; }
+.notification-item-icon.cat-plugin { background: #248a3d; }
+.notification-item-icon.cat-harness { background: #007aff; }
+.notification-item-icon.cat-system { background: #6e6e73; }
+.notification-item-icon.cat-info { background: #8e8e93; }
+
+.notification-item-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.notification-item-topline {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.notification-item-title {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notification-item-time {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.notification-item-body {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.notification-item-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+  font-size: 10px;
+}
+
+.notification-item-cat {
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--muted);
+  background: var(--control, rgba(127, 127, 127, 0.12));
+}
+
+.notification-item-more {
+  color: var(--accent, var(--brand, #4c8bf5));
+}
+
+.notification-dot {
+  position: absolute;
+  top: 14px;
+  right: 9px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger, #e5484d);
+}
+
+.notification-item-detail {
+  margin: 0 9px 9px 42px;
+  padding: 9px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 7px;
+  background: var(--window, rgba(127, 127, 127, 0.06));
+}
+
+.notification-detail-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+}
+
+.notification-detail-row {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.notification-detail-row dt {
+  color: var(--muted);
+}
+
+.notification-detail-row dd {
+  margin: 0;
+  word-break: break-all;
+}
+
+.notification-detail-exact {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid var(--separator);
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.notification-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--separator);
+}
+
+.notification-clear-hint {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.notification-foot > .notification-text-button:first-child:not(:only-child) {
+  margin-left: auto;
 }
 
 .panel-heading {
