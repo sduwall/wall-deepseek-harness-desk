@@ -1,8 +1,42 @@
 // 插件市场 API：复用 dsh-manager 的 /api/v1/capability/catalog/* 端点。
 // 底层 Tauri 命令（cloud_capability_get）由 cloud.rs 提供，仅允许 /api/v1/capability 前缀。
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "./tauri";
 
 const BASE = "/api/v1/capability";
+
+/** 客户端标识：写入 Centrifugo token 的 info claim，供管控端在线连接列表识别来源。 */
+const CLIENT_NAME = "wall-harness-desk";
+let cachedVersion = "";
+async function clientVersion(): Promise<string> {
+  if (!cachedVersion) {
+    try {
+      cachedVersion = await getVersion();
+    } catch {
+      cachedVersion = "unknown";
+    }
+  }
+  return cachedVersion;
+}
+
+/**
+ * 客户端运行上下文（Rust get_client_context 命令返回，字段为 camelCase）。
+ * profile/workspace 运行时可变（切换后须上报最新值），因此不缓存，每次实时读取。
+ */
+interface ClientContext {
+  ip: string;
+  mac: string;
+  profile: string;
+  workspace: string;
+}
+async function clientContext(): Promise<ClientContext> {
+  try {
+    return await invoke<ClientContext>("get_client_context");
+  } catch {
+    // 网卡枚举/状态读取失败不应阻断凭证领取；后端会忽略空值字段。
+    return { ip: "", mac: "", profile: "", workspace: "" };
+  }
+}
 
 export type MarketType = "PLUGIN" | "SKILL" | "RECIPE";
 
@@ -40,6 +74,36 @@ export async function getMarketList(type?: MarketType): Promise<CatalogItem[]> {
     path: `${BASE}/catalog/list`,
     query: toQuery(type),
   })) as CatalogItem[];
+}
+
+/**
+ * 领取 Centrifugo 订阅凭证（同样落在 cloud_capability_get 白名单内）。
+ * enabled=false 表示服务端未配置中间通道，客户端只走启动 + 定时兜底。
+ */
+export interface CapabilityPushToken {
+  enabled: boolean;
+  url: string;
+  token: string;
+  channel: string;
+  /** epoch 毫秒。 */
+  expiresAt: number;
+}
+
+export async function getCapabilityPushToken(): Promise<CapabilityPushToken> {
+  // 上报客户端名/版本/IP/MAC/profile/工作台：后端写入 JWT 的 info claim，Centrifugo 透传到 presence，
+  // 管控端在线连接表即可显示「谁 + 哪台机器 + 哪个 profile/工作台」，便于精确管理。
+  const [version, ctx] = await Promise.all([clientVersion(), clientContext()]);
+  return (await invoke("cloud_capability_get", {
+    path: `${BASE}/push/token`,
+    query: [
+      ["clientName", CLIENT_NAME],
+      ["clientVersion", version],
+      ["clientIp", ctx.ip],
+      ["clientMac", ctx.mac],
+      ["clientProfile", ctx.profile],
+      ["clientWorkspace", ctx.workspace],
+    ],
+  })) as CapabilityPushToken;
 }
 
 /**

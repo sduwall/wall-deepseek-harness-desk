@@ -119,6 +119,14 @@ pub(crate) fn shell_literal(path: &Path) -> String {
 }
 
 
+/// 前端可调用的日志桥：把 WebView 里的诊断信息追加到 wall_harness_debug.log。
+/// catalogSync 等前端逻辑此前用 console.debug，不会进这个文件；统一走这里便于排查
+/// 实时订阅为什么没建立（拿凭证 / 连 WS / 订阅生效 / 收到事件 / 重连）。
+#[tauri::command]
+pub(crate) fn log_debug_message(message: String) {
+    let _ = log_debug(message);
+}
+
 pub(crate) fn log_debug(message: String) -> std::io::Result<()> {
     use std::fs::OpenOptions;
     use std::io::Write;

@@ -566,6 +566,44 @@ pub(crate) fn new_message_id() -> String {
     format!("evt-{nanos}")
 }
 
+/// 客户端运行上下文：随推送凭证上报，写入 Centrifugo token 的 info claim，
+/// 供管控端「在线连接」列表精确识别「谁 + 哪台机器 + 哪个 profile/工作台」。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClientContextView {
+    pub ip: String,
+    pub mac: String,
+    /// 当前 profile 名（空串表示未识别）。
+    pub profile: String,
+    /// 当前工作台码；空串表示普通 profile 模式（未套用工作台隔离层）。
+    pub workspace: String,
+}
+
+/// 读取本机网络身份与当前运行上下文的 Tauri 命令。
+/// 复用遥测已有的网卡采集逻辑与 HarnessState 状态，不重复实现。
+#[tauri::command]
+pub(crate) fn get_client_context(
+    app: AppHandle,
+    state: tauri::State<'_, crate::models::HarnessState>,
+) -> ClientContextView {
+    let profile = state
+        .active_profile
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    let workspace = state
+        .active_workspace
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    ClientContextView {
+        ip: local_client_ip(&app),
+        mac: local_client_mac(),
+        profile,
+        workspace,
+    }
+}
+
 /// 客户端主标识：优先使用物理网卡 MAC，取不到才回退持久化设备 ID。
 ///
 /// 这里保留「clientId 就是 MAC」的历史口径，但不再盲取第一个非回环网卡：

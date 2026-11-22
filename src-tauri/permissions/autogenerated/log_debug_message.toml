@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-log-debug-message"
+description = "Enables the log_debug_message command without any pre-configured scope."
+commands.allow = ["log_debug_message"]
+
+[[permission]]
+identifier = "deny-log-debug-message"
+description = "Denies the log_debug_message command without any pre-configured scope."
+commands.deny = ["log_debug_message"]

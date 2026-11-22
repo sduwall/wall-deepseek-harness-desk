@@ -20,6 +20,12 @@ import { useHarness } from "../store";
 export function WorkspaceSwitchChip() {
   const { t, state } = useHarness();
   const { activate, deactivate, busyCode } = useWorkspaceSwitch();
+  // 该胶囊绝对定位贴在 dsh 对话页 iframe 内的 preset 座位旁。打开任意覆盖面板
+  // （插件中心 / 设置 / 日志 / 配方 / 能力分析 / 引导）时面板会盖住 iframe，
+  // 此时胶囊应隐藏，避免悬浮在其它页面上方——只有回到对话页面才显示。
+  const overlayOpen =
+    state.logsOpen || state.settingsOpen || state.recipesOpen ||
+    state.pluginCenterOpen || state.capabilityOpen || state.onboardingOpen;
   const [workspaces, setWorkspaces] = useState<CloudWorkspace[]>([]);
   const [activeCode, setActiveCode] = useState<string>("");
   const [open, setOpen] = useState(false);
@@ -116,6 +122,11 @@ export function WorkspaceSwitchChip() {
     void refreshActive();
   }, [refreshActive]);
 
+  // 覆盖面板打开（离开对话页）时收起菜单，避免隐藏后菜单状态残留。
+  useEffect(() => {
+    if (overlayOpen) setOpen(false);
+  }, [overlayOpen]);
+
   // 胶囊展开时才拉列表，避免每次渲染都访问云端；面板改数据后下次展开即为最新。
   useEffect(() => {
     if (!open) return;
@@ -179,6 +190,9 @@ export function WorkspaceSwitchChip() {
       setMessage(`${t("workspaces.activateFailed")}（${detail}）`);
     }
   }
+
+  // 只在对话页展示：任一覆盖面板打开时整块隐藏（含绝对定位与遮罩）。
+  if (overlayOpen) return null;
 
   return (
     <>

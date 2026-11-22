@@ -16,6 +16,7 @@ import { DEFAULT_ZOOM, ZOOM_STEP, clampZoom, zoomFromShortcut } from "./zoom.js"
 import { notificationPrefsPayload } from "./notification-prefs.js";
 import { shouldShowAppUpdateBanner } from "./update-banner.js";
 import { configSyncUpload as apiConfigSyncUpload, configSyncDownload as apiConfigSyncDownload, getDeviceId as apiGetDeviceId } from "./lib/configSyncApi";
+import { CATALOG_OFFLINE_EVENT, startCatalogSync, type CatalogChangeMessage } from "./lib/catalogSync";
 import type {
   AppUpdateStatus,
   BusyOperation,
@@ -301,6 +302,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     toastTimer: null as number | null,
     updateProgressTimer: null as number | null,
     automaticUpdateTimer: null as number | null,
+    catalogSyncStop: null as (() => void) | null,
     lastInteractionAt: Date.now(),
     lastRecycleAt: 0,
   });
@@ -1425,6 +1427,15 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
             setToast(body, false);
           },
         );
+        const onCatalogOffline = (event: Event) => {
+          const message = (event as CustomEvent<CatalogChangeMessage>).detail;
+          if (!message) return;
+          const name = message.capCode || t("catalogPush.unknownCapability");
+          const body = t("catalogPush.offlineBody", { name });
+          void notifyUser(t("catalogPush.offlineTitle"), body);
+          setToast(body);
+        };
+        window.addEventListener(CATALOG_OFFLINE_EVENT, onCatalogOffline);
         unlisteners = [
           unsub,
           unsubRuntime,
@@ -1448,6 +1459,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
           unsubUnfocused,
           unsubFocused,
           unsubRecovered,
+          () => window.removeEventListener(CATALOG_OFFLINE_EVENT, onCatalogOffline),
         ];
       };
       void register();
@@ -1479,6 +1491,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       await syncNotificationPrefs();
       await call("set_language", { language: stateRef.current.lang }).catch(() => {});
       await refreshProfiles();
+      if (mounted) timers.current.catalogSyncStop = startCatalogSync();
 
       const s = stateRef.current;
       if (s.status?.running) {
@@ -1503,6 +1516,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     void initialize();
     return () => {
       mounted = false;
+      timers.current.catalogSyncStop?.();
+      timers.current.catalogSyncStop = null;
       if (timers.current.statusInterval) window.clearInterval(timers.current.statusInterval);
       if (timers.current.recycleTimer) window.clearInterval(timers.current.recycleTimer);
       if (timers.current.automaticUpdateTimer) {

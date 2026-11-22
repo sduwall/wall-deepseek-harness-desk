@@ -25,6 +25,7 @@
     "test:command-permissions": "node tests/command-permissions.test.mjs",
     "test:account-chip": "node tests/account-chip.test.mjs",
     "test:recipe-cloud": "node tests/recipe-cloud.test.mjs",
+    "test:catalog-push": "node tests/catalog-push.test.mjs",
     "test:workspace": "node tests/workspace-contract.test.mjs",
     "pretauri": "node ./scripts/clean_test_packages.mjs",
     "tauri": "tauri"

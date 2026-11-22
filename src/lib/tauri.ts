@@ -9,5 +9,10 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 export const invoke = tauriInvoke;
 export const listen = tauriListen;
 export const currentWebview = getCurrentWebviewWindow();
+
+/** 写一条诊断日志到 Rust 的 wall_harness_debug.log（前端 console.debug 不会进该文件）。 */
+export function logDebug(message: string): void {
+  void tauriInvoke("log_debug_message", { message }).catch(() => {});
+}
 // `setZoom` lives on the `Webview` handle in Tauri v2 (not `WebviewWindow`).
 export const webview = getCurrentWebview();

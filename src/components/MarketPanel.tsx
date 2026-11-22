@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useHarness } from "../store";
 import { getMarketList, type CatalogItem, type MarketType } from "../lib/marketApi";
+import { CATALOG_UPDATED_EVENT } from "../lib/catalogSync";
 
 const FILTERS: Array<{ key: MarketType | "ALL"; labelKey: string }> = [
   { key: "ALL", labelKey: "market.filterAll" },
@@ -40,8 +41,16 @@ export function MarketTab({ installedNames, onInstalled }: MarketTabProps) {
   const [items, setItems] = useState<CatalogItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 后台启动/定时/推送刷新都会发这个事件；面板打开时据此重新拉目录。
+  const [refreshKey, setRefreshKey] = useState(0);
   // 每条目录项一个状态机；键为 capCode。
   const [states, setStates] = useState<Record<string, InstallState>>({});
+
+  useEffect(() => {
+    const onCatalogUpdated = () => setRefreshKey((key) => key + 1);
+    window.addEventListener(CATALOG_UPDATED_EVENT, onCatalogUpdated);
+    return () => window.removeEventListener(CATALOG_UPDATED_EVENT, onCatalogUpdated);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -60,7 +69,7 @@ export function MarketTab({ installedNames, onInstalled }: MarketTabProps) {
     return () => {
       cancelled = true;
     };
-  }, [filter]);
+  }, [filter, refreshKey]);
 
   async function handleInstall(item: CatalogItem): Promise<void> {
     const profile = state.activeProfile;

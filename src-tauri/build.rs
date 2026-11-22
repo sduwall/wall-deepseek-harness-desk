@@ -75,6 +75,7 @@ fn main() {
             "set_telemetry_enabled",
             "cloud_capability_get",
             "cloud_capability_upload",
+            "get_client_context",
             "config_sync_upload",
             "config_sync_download",
             "get_device_id",
@@ -84,6 +85,7 @@ fn main() {
             "log_workspace_failure",
             "set_active_workspace",
             "get_active_workspace",
+            "log_debug_message",
         ]),
     ))
     .expect("failed to run tauri-build");

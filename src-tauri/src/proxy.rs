@@ -61,6 +61,11 @@ pub(crate) fn spawn_proxy(app: &AppHandle) -> Result<u16, String> {
         // nest_service 会自动剥离 /desk 前缀再把剩余路径传给 ServeDir，
         // 这样 /desk/assets/xxx.js 到 ServeDir 里就是 /assets/xxx.js，正确命中 dist。
         .nest_service("/desk", desk_service)
+        // Centrifugo 实时推送桥接：前端连同源的 /__centrifugo，由这里转发到
+        // Centrifugo 且不透传 Origin。因为桌面端主界面由本代理以随机端口提供，
+        // 直连 Centrifugo 时 Origin=127.0.0.1:<随机端口> 会被其 allowed_origins 拒绝。
+        // Centrifugo 对「无 Origin 头」的连接不做检查（非浏览器环境），故桥接时剥离。
+        .route("/__centrifugo", axum::routing::any(centrifugo_ws_proxy))
         .fallback(move |req: Request| {
             let dsh_port = dsh_port.clone();
             let dist = dist_for_fallback.clone();
@@ -307,6 +312,155 @@ async fn proxy_to_dsh(req: Request, dsh_port: Arc<AtomicU16>) -> Response {
             format!("构造代理响应失败：{error}"),
         )
             .into_response(),
+    }
+}
+
+/// 把前端的 Centrifugo WebSocket 升级请求桥接到真实 Centrifugo 地址。
+///
+/// 真实地址由前端经 query 参数 `upstream` 传入（即后端 /push/token 下发的 url）。
+/// 关键：转发时不带 Origin 头 —— Centrifugo 只对「带 Origin 的请求」做白名单校验，
+/// 无 Origin（非浏览器环境）直接放行。桌面端主界面由本代理以随机端口提供，
+/// Origin 是 127.0.0.1:<随机端口>，无法被 Centrifugo 精确白名单覆盖，故在此剥离。
+async fn centrifugo_ws_proxy(req: Request) -> Response {
+    let query = req.uri().query().unwrap_or("").to_string();
+    let upstream = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("upstream="))
+        .map(|v| percent_decode_utf8(v))
+        .unwrap_or_default();
+    if !upstream.starts_with("ws://") && !upstream.starts_with("wss://") {
+        let _ = log_debug(format!("[proxy] centrifugo 桥接拒绝非法 upstream={upstream}"));
+        return (StatusCode::BAD_REQUEST, "invalid upstream").into_response();
+    }
+
+    let client_headers = req.headers().clone();
+    let (mut parts, _body) = req.into_parts();
+    let ws_upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+        Ok(ws) => ws,
+        Err(_) => return (StatusCode::BAD_REQUEST, "invalid websocket upgrade").into_response(),
+    };
+    let _ = log_debug(format!("[proxy] centrifugo ws upgrade -> {upstream}"));
+    ws_upgrade
+        .on_upgrade(move |socket| bridge_centrifugo_ws(socket, upstream, client_headers))
+        .into_response()
+}
+
+/// 在 axum WebSocket（前端）与 tokio-tungstenite WebSocket（Centrifugo）之间双向转发。
+/// 与 bridge_websocket 的区别：握手请求不注入 Origin 头，仅带必要的 WS 头。
+async fn bridge_centrifugo_ws(
+    client_ws: WebSocket,
+    upstream: String,
+    client_headers: HeaderMap,
+) {
+    let ws_key = tokio_tungstenite::tungstenite::handshake::client::generate_key();
+    // 只构造最小握手头，刻意不带 Origin —— 这是绕过 Origin 白名单的关键。
+    // Centrifugo 的鉴权靠第一条 connect 消息里的 JWT，不依赖 cookie/authorization。
+    // 但 Host 头必须有：tungstenite 0.26 对 absolute-form uri 会校验 Host，
+    // 缺失时报 "Missing, duplicated or incorrect header host"（对照 bridge_websocket）。
+    let upstream_host = upstream
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&upstream)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let mut req_builder = axum::http::Request::builder()
+        .uri(&upstream)
+        .method("GET")
+        .header("Host", upstream_host)
+        .header("Connection", "Upgrade")
+        .header("Upgrade", "websocket")
+        .header("Sec-WebSocket-Version", "13")
+        .header("Sec-WebSocket-Key", ws_key);
+    // 若前端带了 sec-websocket-protocol，按需透传（Centrifugo 一般不需要，但保留兼容性）。
+    if let Some(proto) = client_headers.get("sec-websocket-protocol") {
+        req_builder = req_builder.header("Sec-WebSocket-Protocol", proto.clone());
+    }
+    let ws_req = match req_builder.body(()) {
+        Ok(req) => req,
+        Err(error) => {
+            let _ = log_debug(format!("[proxy] centrifugo ws request build failed: {error}"));
+            return;
+        }
+    };
+    let (centrifugo_ws, _) = match tokio_tungstenite::connect_async(ws_req).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            let _ = log_debug(format!("[proxy] centrifugo ws connect failed: {error}"));
+            return;
+        }
+    };
+    let _ = log_debug("[proxy] centrifugo ws connected".into());
+
+    let (mut client_sink, mut client_stream) = client_ws.split();
+    let (mut upstream_sink, mut upstream_stream) = centrifugo_ws.split();
+
+    let client_to_upstream = async {
+        while let Some(result) = client_stream.next().await {
+            match result {
+                Ok(msg) => {
+                    if upstream_sink.send(axum_msg_to_tungstenite(msg)).await.is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    let _ = log_debug(format!("[proxy] centrifugo client recv error: {error}"));
+                    break;
+                }
+            }
+        }
+    };
+    let upstream_to_client = async {
+        while let Some(result) = upstream_stream.next().await {
+            match result {
+                Ok(msg) => {
+                    if let Some(amsg) = tungstenite_msg_to_axum(msg) {
+                        if client_sink.send(amsg).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(error) => {
+                    let _ = log_debug(format!("[proxy] centrifugo upstream recv error: {error}"));
+                    break;
+                }
+            }
+        }
+    };
+    tokio::select! {
+        _ = client_to_upstream => {},
+        _ = upstream_to_client => {},
+    }
+    let _ = log_debug("[proxy] centrifugo ws bridge closed".into());
+}
+
+/// 极简 percent-decode：把 %XX 还原为字节再按 UTF-8 解释。
+/// 只用于解析 query 里的 upstream url，避免为此引入额外依赖。
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(hi * 16 + lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 

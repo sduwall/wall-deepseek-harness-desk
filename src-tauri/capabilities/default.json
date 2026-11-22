@@ -69,6 +69,7 @@
     "allow-set-telemetry-enabled",
     "allow-cloud-capability-get",
     "allow-cloud-capability-upload",
+    "allow-get-client-context",
     "allow-config-sync-upload",
     "allow-config-sync-download",
     "allow-get-device-id",
@@ -77,6 +78,7 @@
     "allow-workspace-patch-path",
     "allow-log-workspace-failure",
     "allow-set-active-workspace",
-    "allow-get-active-workspace"
+    "allow-get-active-workspace",
+    "allow-log-debug-message"
   ]
 }
