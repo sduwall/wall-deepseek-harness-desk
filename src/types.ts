@@ -142,6 +142,9 @@ export interface PluginInfo {
   installedVersion?: string | null;
   // @deepseek-ai/dsh-base 等核心运行时标记为保护项，前端禁用其卸载按钮。
   protected: boolean;
+  // 类型由后端扫描包目录内是否含 SKILL.md 判定，用于「已安装」tab 分区展示。
+  // 旧版后端未返回时按插件处理。
+  capType?: "PLUGIN" | "SKILL";
 }
 
 // A7 插件管理：`list_profile_plugins` 的整体返回结构。

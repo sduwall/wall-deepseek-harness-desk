@@ -296,19 +296,31 @@ pub(crate) async fn cloud_capability_upload(
 /// 前端随后以 `file:<path>` 规格交给 `dsh plugin add` 安装（复用已验证的 pnpm 链路）。
 ///
 /// 端点与后端 `PluginController.download` 对齐：
-/// `GET /api/v1/plugin/{capCode}/download?version=`
+/// `GET /api/v1/plugin/{capCode}/download?version=&capType=`
+/// V23 起目录/包按类型分表，capType 决定查插件表还是技能表（同名 capCode 可共存）。
 /// 成功返回 `application/octet-stream` 二进制；缺包/错误返回 HTTP 非 2xx
-/// （404 时带 JSON `ApiResult.fail` 信封）。这就是用户要的「客户端直接下载
-/// 管控端存储的插件」。
+/// （404 时带 JSON `ApiResult.fail` 信封）。
 #[tauri::command]
 pub(crate) async fn download_plugin(
     app: AppHandle,
     cap_code: String,
     version: String,
+    cap_type: Option<String>,
+    client_mac: Option<String>,
+    client_ip: Option<String>,
+    client_user: Option<String>,
+    client_tenant: Option<String>,
+    client_workspace: Option<String>,
 ) -> Result<String, String> {
     if cap_code.trim().is_empty() {
         return Err("插件标识不能为空".to_string());
     }
+    let cap_type = cap_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("PLUGIN")
+        .to_uppercase();
     let cfg = load_cloud_config(&app);
     if cfg.base_url.trim().is_empty() {
         return Err("云端地址未配置".to_string());
@@ -325,6 +337,20 @@ pub(crate) async fn download_plugin(
         .header("Accept", "application/octet-stream");
     if !version.trim().is_empty() {
         req = req.query(&[("version", version.trim())]);
+    }
+    req = req.query(&[("capType", cap_type.as_str())]);
+    // V24 访问条件：把客户端上报的 5 个维度随下载请求带上，服务端二次校验准入。
+    // 空值不发送，避免把「未识别」当成一个具体值去匹配白名单。
+    for (key, value) in [
+        ("clientMac", client_mac.as_deref()),
+        ("clientIp", client_ip.as_deref()),
+        ("clientUser", client_user.as_deref()),
+        ("clientTenant", client_tenant.as_deref()),
+        ("clientWorkspace", client_workspace.as_deref()),
+    ] {
+        if let Some(v) = value.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.query(&[(key, v)]);
+        }
     }
     let resp = req
         .send()
@@ -367,14 +393,16 @@ pub(crate) async fn download_plugin(
             }
         })
         .collect::<String>();
+    // 文件名带 capType 前缀：插件与技能同名同版本时缓存互不覆盖。
+    let safe_type = cap_type.to_lowercase();
     let file_name = if version.trim().is_empty() {
-        format!("{safe_code}-latest.tgz")
+        format!("{safe_type}-{safe_code}-latest.tgz")
     } else {
         let safe_ver = version
             .chars()
             .map(|c| if c.is_alphanumeric() || c == '-' || c == '.' { c } else { '_' })
             .collect::<String>();
-        format!("{safe_code}-{safe_ver}.tgz")
+        format!("{safe_type}-{safe_code}-{safe_ver}.tgz")
     };
     let path = dir.join(&file_name);
     fs::write(&path, &bytes).map_err(|e| format!("写入插件包失败：{e}"))?;
@@ -577,6 +605,8 @@ pub(crate) struct ClientContextView {
     pub profile: String,
     /// 当前工作台码；空串表示普通 profile 模式（未套用工作台隔离层）。
     pub workspace: String,
+    /// 当前 SSO 登录用户名（未登录为空）；用于能力访问条件中的 USER 维度。
+    pub user: String,
 }
 
 /// 读取本机网络身份与当前运行上下文的 Tauri 命令。
@@ -596,11 +626,16 @@ pub(crate) fn get_client_context(
         .lock()
         .map(|guard| guard.clone())
         .unwrap_or_default();
+    // 当前登录用户（SSO 展示名取不到时回退 sub），供访问条件 USER 维度上报。
+    let user = crate::sso::current_user()
+        .map(|(_sub, name)| if name.trim().is_empty() { _sub } else { name })
+        .unwrap_or_default();
     ClientContextView {
         ip: local_client_ip(&app),
         mac: local_client_mac(),
         profile,
         workspace,
+        user,
     }
 }
 

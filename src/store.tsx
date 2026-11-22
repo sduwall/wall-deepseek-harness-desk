@@ -17,6 +17,7 @@ import { notificationPrefsPayload } from "./notification-prefs.js";
 import { shouldShowAppUpdateBanner } from "./update-banner.js";
 import { configSyncUpload as apiConfigSyncUpload, configSyncDownload as apiConfigSyncDownload, getDeviceId as apiGetDeviceId } from "./lib/configSyncApi";
 import { CATALOG_OFFLINE_EVENT, startCatalogSync, type CatalogChangeMessage } from "./lib/catalogSync";
+import { clientAccessQuery } from "./lib/marketApi";
 import type {
   AppUpdateStatus,
   BusyOperation,
@@ -283,7 +284,7 @@ interface StoreContextValue {
   selectPluginCenterTab: (tab: "installed" | "market") => void;
   installPlugin: (profile: string, spec: string, capCode: string) => Promise<InstallOutcome>;
   /** 从云端分发中枢下载插件 .tgz 到本机缓存目录，返回本地绝对路径（供 file: 安装）。 */
-  downloadPlugin: (capCode: string, version: string) => Promise<string>;
+  downloadPlugin: (capCode: string, version: string, capType?: string) => Promise<string>;
   importRecipe: (name: string, bundles: string[]) => Promise<RecipeImportResult>;
   closePanels: () => void;
   clearLogs: () => Promise<void>;
@@ -595,8 +596,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
 
   // 自研市场：从管控端分发中枢下载插件包到本机缓存，返回本地绝对路径。
   // 仅当目录项 installMethod === "server" 时调用，随后以 file:<path> 交给 installPlugin。
-  async function downloadPlugin(capCode: string, version: string): Promise<string> {
-    return (await call("download_plugin", { capCode, version })) as string;
+  async function downloadPlugin(capCode: string, version: string, capType = "PLUGIN"): Promise<string> {
+    // V24：下载时上报与目录查询同一份客户端上下文，供服务端二次校验访问条件。
+    const access = Object.fromEntries(await clientAccessQuery());
+    return (await call("download_plugin", { capCode, version, capType, ...access })) as string;
   }
 
   async function importRecipe(name: string, bundles: string[]): Promise<RecipeImportResult> {

@@ -28,14 +28,39 @@ interface ClientContext {
   mac: string;
   profile: string;
   workspace: string;
+  /** SSO 登录用户名（未登录为空）；访问条件 USER 维度上报。 */
+  user: string;
+  /** 用户租户；客户端暂无稳定来源，保留字段以便后续接入。 */
+  tenant: string;
 }
 async function clientContext(): Promise<ClientContext> {
   try {
-    return await invoke<ClientContext>("get_client_context");
+    const ctx = await invoke<ClientContext>("get_client_context");
+    // 兼容旧版 Rust 命令（尚无 user/tenant 字段）：用 ?? 兜底，避免展开覆盖重复键。
+    return {
+      ...ctx,
+      user: ctx.user ?? "",
+      tenant: ctx.tenant ?? "",
+    };
   } catch {
     // 网卡枚举/状态读取失败不应阻断凭证领取；后端会忽略空值字段。
-    return { ip: "", mac: "", profile: "", workspace: "" };
+    return { ip: "", mac: "", profile: "", workspace: "", user: "", tenant: "" };
   }
+}
+
+/**
+ * 访问条件的客户端上报参数（V24）。市场目录查询与下载共用，确保「查询可见」与
+ * 「下载可用」使用同一份上下文。空值一并传入，后端忽略空维度。
+ */
+export async function clientAccessQuery(): Promise<[string, string][]> {
+  const ctx = await clientContext();
+  return [
+    ["clientMac", ctx.mac],
+    ["clientIp", ctx.ip],
+    ["clientUser", ctx.user],
+    ["clientTenant", ctx.tenant],
+    ["clientWorkspace", ctx.workspace],
+  ];
 }
 
 export type MarketType = "PLUGIN" | "SKILL" | "RECIPE";
@@ -68,11 +93,12 @@ function toQuery(type?: MarketType): [string, string][] {
   return q;
 }
 
-/** 拉取上架市场目录（CatalogController.list 直接返回 CatalogVO[]）。 */
+/** 拉取上架市场目录（CatalogController.list 直接返回 CatalogVO[]）。带客户端上下文以按访问条件过滤。 */
 export async function getMarketList(type?: MarketType): Promise<CatalogItem[]> {
+  const access = await clientAccessQuery();
   return (await invoke("cloud_capability_get", {
     path: `${BASE}/catalog/list`,
-    query: toQuery(type),
+    query: [...toQuery(type), ...access],
   })) as CatalogItem[];
 }
 

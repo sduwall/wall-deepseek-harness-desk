@@ -2358,11 +2358,46 @@ fn resolve_installed_version(
     None
 }
 
+/// 判断一个已安装包是否是「技能包」：其目录内（有限深度）存在 `SKILL.md`。
+///
+/// 市场安装的技能走 cordis bundle，会像普通插件一样进 profile 的 `dependencies`，
+/// 仅凭依赖名无法区分；但技能包一定带 `SKILL.md`（样例包在 `<pkg>/<skill>/SKILL.md`）。
+/// 由此把已安装项在 UI 上分到「插件 / 技能」两区，不依赖安装来源或本地记录。
+/// 跳过 `node_modules` / `.git` / 隐藏目录，限制深度 3，避免误判和深递归开销。
+fn package_contains_skill(dir: &std::path::Path) -> bool {
+    fn walk(dir: &std::path::Path, depth: u32) -> bool {
+        if depth > 3 {
+            return false;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            if path.is_file() {
+                if name.eq_ignore_ascii_case("SKILL.md") {
+                    return true;
+                }
+            } else if path.is_dir() && walk(&path, depth + 1) {
+                return true;
+            }
+        }
+        false
+    }
+    walk(dir, 0)
+}
+
 /// A7 插件管理：列出某个 profile 已安装的插件（来源是其 `package.json` 的 `dependencies`）。
 ///
 /// dsh 的插件本质就是 profile 的依赖包，`dsh plugin --profile <name> add` 会把包装进
 /// 这里的 `dependencies`。直接读它即可，无需启动 dsh。每项另带 `installedVersion`
-/// （从已安装包读到的真实版本），供 C3 能力快照使用。
+/// （从已安装包读到的真实版本），供 C3 能力快照使用；`capType` 由包内是否含 SKILL.md
+/// 判定，供「已安装」tab 把技能与插件分区展示。
 #[tauri::command]
 pub(crate) fn list_profile_plugins(name: String) -> Result<serde_json::Value, String> {
     let home = home_directory().unwrap_or_else(|| PathBuf::from("."));
@@ -2384,6 +2419,29 @@ pub(crate) fn list_profile_plugins(name: String) -> Result<serde_json::Value, St
     for (pkg_name, version) in deps {
         let spec = version.as_str().unwrap_or("").to_string();
         let installed_version = resolve_installed_version(&profile_dir, &pkg_name, &spec);
+        // 从磁盘真实状态判定类型：包目录内含 SKILL.md 即为技能，否则按插件。
+        // 解析包目录与 resolve_installed_version 一致（node_modules/<pkg>，兼容 scope 包）。
+        let mut pkg_dir = profile_dir.join("node_modules");
+        for seg in pkg_name.split('/') {
+            pkg_dir.push(seg);
+        }
+        // file:/link: 安装的版本解析可能落到 spec 指向的目录；技能检测同样兼容该情形。
+        let skill_dir = if pkg_dir.is_dir() {
+            Some(pkg_dir.clone())
+        } else if let Some((scheme, raw)) = spec.split_once(':') {
+            if matches!(scheme, "link" | "file" | "workspace") {
+                Some(native_spec_path(raw))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let cap_type = if skill_dir.as_deref().map(package_contains_skill).unwrap_or(false) {
+            "SKILL"
+        } else {
+            "PLUGIN"
+        };
         // @deepseek-ai/dsh-base 是 profile 的核心运行时，卸载会破坏整个 profile，禁止删除。
         let protected = pkg_name == "@deepseek-ai/dsh-base";
         items.push(serde_json::json!({
@@ -2391,6 +2449,7 @@ pub(crate) fn list_profile_plugins(name: String) -> Result<serde_json::Value, St
             "version": spec,
             "installedVersion": installed_version,
             "protected": protected,
+            "capType": cap_type,
         }));
     }
     items.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

@@ -28,6 +28,7 @@
     "test:catalog-push": "node tests/catalog-push.test.mjs",
     "test:notification-center": "node tests/notification-center.test.mjs",
     "test:workspace": "node tests/workspace-contract.test.mjs",
+    "test:installed-skills": "node tests/installed-skills.test.mjs",
     "pretauri": "node ./scripts/clean_test_packages.mjs",
     "tauri": "tauri"
   },

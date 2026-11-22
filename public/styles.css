@@ -2056,6 +2056,14 @@ button:disabled {
 .plugins-list {
   padding: 4px 12px 16px;
 }
+/* 「已安装插件 / 已安装技能」分区标题：与列表项左对齐，不再贴面板边缘。 */
+.installed-section-heading {
+  padding: 14px 22px 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
 .plugin-list {
   list-style: none;
   margin: 0;

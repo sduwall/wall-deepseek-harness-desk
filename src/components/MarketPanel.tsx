@@ -88,7 +88,7 @@ export function MarketTab({ installedNames, onInstalled }: MarketTabProps) {
     try {
       if (spec === "") {
         // server 分发：先下载到本机缓存，再交回 installPlugin 以 file: 规格安装。
-        const localPath = await downloadPlugin(item.capCode, item.version);
+        const localPath = await downloadPlugin(item.capCode, item.version, item.capType);
         spec = `file:${localPath}`;
       }
       const outcome = await installPlugin(profile, spec, item.capCode);
