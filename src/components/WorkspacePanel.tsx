@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getWorkspaces, type CloudWorkspace } from "../lib/marketApi";
+import type { CloudWorkspace } from "../lib/marketApi";
 import { useHarness } from "../store";
 import { useWorkspaceSwitch } from "../lib/useWorkspaceSwitch";
 
@@ -12,37 +12,34 @@ import { useWorkspaceSwitch } from "../lib/useWorkspaceSwitch";
  *
  * 切换工作台需要重启 Harness（隔离层在启动时以 `--patch` 附加）。
  * 切换动作本身复用 `useWorkspaceSwitch`，与主界面顶部切换胶囊共享同一套逻辑。
+ *
+ * 当前工作台码与工作台列表都取自全局 store：面板与胶囊是同一份状态的两种呈现，
+ * 各自维护副本必然漂移（面板已切换、胶囊仍显示「普通 Profile」）。
  */
 
 export default function WorkspacePanel() {
-  const { t, state } = useHarness();
+  const { t, state, refreshWorkspaces } = useHarness();
   const { activate, deactivate, busyCode } = useWorkspaceSwitch();
-  const [workspaces, setWorkspaces] = useState<CloudWorkspace[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   /**
    * 待确认的工作台码。非空表示用户点了「启用」但尚未确认切换，
    * 因为启用工作台会连带把 Profile 切到该工作台的归属 Profile。
    */
   const [confirmingCode, setConfirmingCode] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(false);
-    try {
-      setWorkspaces(await getWorkspaces());
-    } catch {
-      setLoadError(true);
-      setWorkspaces([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  // 当前启用的工作台码来自全局 store（与顶部胶囊共用），空串 = 普通 Profile 模式。
+  const activeCode = state.activeWorkspace;
+  const workspaces = state.workspaces;
+  const loading = state.workspacesLoading;
+  const loadError = state.workspacesError;
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void refreshWorkspaces();
+  }, [refreshWorkspaces]);
+
+  /** 「刷新列表」按钮：重新拉取云端工作台目录。 */
+  const load = useCallback(async () => {
+    await refreshWorkspaces();
+  }, [refreshWorkspaces]);
 
   /** 确认后物化并切换到指定工作台，切换动作由公共 hook 执行。 */
   async function doActivate(workspace: CloudWorkspace): Promise<void> {
@@ -64,18 +61,24 @@ export default function WorkspacePanel() {
     }
   }
 
-  /** 回到普通 profile 模式：清空工作台隔离层。 */
+  /** 回到普通 profile 模式：清空工作台隔离层，并把 profile 还回普通模式的那个。 */
   async function doDeactivate(): Promise<void> {
     setMessage(null);
     try {
-      await deactivate(state.activeProfile);
-      setMessage(t("workspaces.deactivated"));
+      await deactivate();
+      setMessage(t("workspaces.deactivated", { profile: state.plainProfile }));
     } catch (e) {
       const detail = e instanceof Error ? e.message : String(e);
       console.error("[workspace] 退出失败:", e);
       setMessage(`${t("workspaces.activateFailed")}（${detail}）`);
     }
   }
+
+  // 当前工作台的展示名：列表里查得到就用标题，否则退回工作台码本身。
+  const activeWorkspace = workspaces.find((w) => w.workspaceCode === activeCode);
+  const activeLabel = activeWorkspace
+    ? activeWorkspace.titleZh || activeWorkspace.workspaceCode
+    : activeCode;
 
   return (
     <section className="settings-page" data-settings-page="workspaces" role="tabpanel">
@@ -95,11 +98,18 @@ export default function WorkspacePanel() {
             <button
               className="ghost-button"
               onClick={() => void doDeactivate()}
-              disabled={busyCode !== null}
+              disabled={busyCode !== null || activeCode === ""}
+              title={activeCode === "" ? t("workspaces.alreadyPlain") : t("workspaces.usePlainProfile")}
             >
               {t("workspaces.usePlainProfile")}
             </button>
           </div>
+          {/* 当前状态摘要：与主界面顶部胶囊显示同一份状态，避免两处不一致。 */}
+          <p className="setting-note workspace-current-state">
+            {activeCode === ""
+              ? t("workspaces.currentPlain", { profile: state.plainProfile })
+              : t("workspaces.currentWorkspace", { name: activeLabel })}
+          </p>
         </div>
 
         {message ? <p className="setting-note workspace-message">{message}</p> : null}
@@ -121,15 +131,22 @@ export default function WorkspacePanel() {
               const skillCount = workspace.skills?.length ?? 0;
               // 是否会连带切换 Profile：工作台归属 Profile 与当前运行 Profile 不同即会切。
               const willSwitchProfile = workspace.profileCode !== state.activeProfile;
+              // 是否就是当前正在运行的工作台。已启用的那个不能再点「启用」，
+              // 应显示为「当前」并提供「禁用」（即退回普通 Profile 模式）。
+              const isActive = workspace.workspaceCode === activeCode;
               return (
                 <li
                   className="workspace-row"
                   key={workspace.workspaceCode}
                   data-confirming={confirming ? "true" : undefined}
+                  data-active={isActive ? "true" : undefined}
                 >
                   <div className="workspace-meta">
                     <span className="workspace-name">
                       {workspace.titleZh || workspace.workspaceCode}
+                      {isActive ? (
+                        <span className="workspace-current-badge">{t("workspaces.currentBadge")}</span>
+                      ) : null}
                     </span>
                     <span className="workspace-code">{workspace.workspaceCode}</span>
                     <div className="workspace-tags">
@@ -181,6 +198,16 @@ export default function WorkspacePanel() {
                           {t("workspaces.cancel")}
                         </button>
                       </>
+                    ) : isActive ? (
+                      // 已在运行：不再提供「启用」，改为「禁用」（退回普通 Profile 模式）。
+                      <button
+                        className="toolbar-button compact-button"
+                        id={`workspace-deactivate-${workspace.workspaceCode}`}
+                        disabled={busyCode !== null}
+                        onClick={() => void doDeactivate()}
+                      >
+                        {busy ? t("workspaces.deactivating") : t("workspaces.deactivate")}
+                      </button>
                     ) : (
                       <button
                         className="primary-button compact-button"

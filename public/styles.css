@@ -2530,6 +2530,18 @@ button:disabled {
   color: var(--ink);
   overflow-wrap: anywhere;
 }
+/* 已启用的工作台在名称后标注「当前」，与顶部胶囊的当前项标记保持一致 */
+.workspace-current-badge {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--accent, var(--brand, #4c8bf5));
+  background: color-mix(in srgb, var(--accent, var(--brand, #4c8bf5)) 14%, transparent);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
 .workspace-code {
   font-size: 11px;
   color: var(--muted);
@@ -2566,6 +2578,17 @@ button:disabled {
 /* 工作台切换确认：提示会连带切 Profile，需用户确认后再执行 */
 .workspace-row[data-confirming="true"] {
   background: color-mix(in srgb, var(--control) 45%, transparent);
+}
+
+/* 当前正在运行的工作台：整行高亮，与「当前」徽标一起表明生效状态 */
+.workspace-row[data-active="true"] {
+  border-color: color-mix(in srgb, var(--accent, var(--brand, #4c8bf5)) 45%, var(--separator));
+  background: color-mix(in srgb, var(--accent, var(--brand, #4c8bf5)) 7%, transparent);
+}
+
+/* 当前工作台摘要：面板顶部与顶部胶囊显示同一份状态 */
+.workspace-current-state {
+  margin: 8px 0 0;
 }
 
 .workspace-confirm-text {
@@ -2675,6 +2698,16 @@ button:disabled {
   color: var(--muted);
 }
 
+/* 菜单顶部的当前上下文摘要：说明现在用的是哪个 profile / 哪个工作台。 */
+.workspace-chip-context {
+  padding: 6px 9px 7px;
+  margin: 0 0 5px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  border-bottom: 1px solid var(--separator);
+}
+
 .workspace-chip-row {
   border-radius: 8px;
 }
@@ -2752,6 +2785,11 @@ button:disabled {
   text-align: left;
   cursor: pointer;
   font-size: 12px;
+  /* 右侧补一个 profile 名，与工作台项的「标题 + profile」排版对齐。 */
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .workspace-chip-plain:hover:not(:disabled) {

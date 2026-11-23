@@ -351,6 +351,46 @@ pub(crate) fn materialize_workspace(
     }
 }
 
+/// 判断物化出的 patch 是否把技能发现根改写到工作台目录（并关掉了默认根）。
+///
+/// 抽出为纯函数便于测试：判定只依赖 patch 文本，不受 DSH_HOME 等环境变量影响。
+pub(crate) fn patch_isolates_skills(patch_content: &str) -> bool {
+    patch_content.contains(ENTRY_SKILL_FILESYSTEM)
+        && patch_content.contains("includeDefaultRoots: false")
+}
+
+/// 解析工作台生效的技能发现根目录。
+///
+/// 工作台配置了技能时，物化出的 patch 会把 `skill-filesystem` 的发现根指向
+/// 工作台自有目录并置 `includeDefaultRoots: false` —— 默认根（`~/.dsh/skills`）
+/// 被关掉，dsh 只能看到工作台目录里的技能。
+///
+/// 工作台没配置技能时（`skills` 为空）不会建技能目录、patch 也不会关默认根，
+/// 技能仍然来自全局目录。
+///
+/// 判定以 **patch 的实际内容**为准（是否关了默认根），而不是「技能目录是否存在」：
+/// 工作台早先配过技能、后来改成不配时，目录会残留，但 patch 已不再关默认根 ——
+/// 此时 dsh 看到的仍是全局技能，这里若还按目录存在就返回工作台目录，快照口径
+/// 就与实际生效的上下文对不上了。
+pub(crate) fn workspace_skills_root(workspace_code: &str) -> Option<PathBuf> {
+    let code = workspace_code.trim();
+    if code.is_empty() || code.contains('/') || code.contains('\\') || code.contains("..") {
+        return None;
+    }
+    let dir = workspace_dir(&dsh_home_dir(), code);
+    let patch = dir.join(WORKSPACE_PATCH_FILENAME);
+    let content = fs::read_to_string(&patch).ok()?;
+    if !patch_isolates_skills(&content) {
+        return None;
+    }
+    let skills = dir.join(WORKSPACE_SKILLS_DIR);
+    if skills.is_dir() {
+        Some(skills)
+    } else {
+        None
+    }
+}
+
 /// 读取已物化工作台的 patch 路径（启动时用于 `--patch`）。
 ///
 /// 工作台未物化时返回 `None`——调用方据此决定是否附加 patch 层。
@@ -394,11 +434,33 @@ pub(crate) fn log_workspace_failure(
     crate::dsh::emit_log(&app, &state.logs, "workspace", message);
 }
 
+/// 回到普通 profile 模式时要切回哪个 profile。
+///
+/// 传入的 profile 是「启用工作台前用户所处的那个」。它可能已经被删除，
+/// 此时退回内置基线 web，保证重启 Harness 时有 profile 可用。
+/// 传空串表示不切换（保持当前 profile）。
+fn resolve_plain_profile(profile: &str, known: &[String]) -> String {
+    let profile = profile.trim();
+    if profile.is_empty() {
+        return String::new();
+    }
+    if known.iter().any(|p| p == profile) {
+        profile.to_string()
+    } else {
+        "web".to_string()
+    }
+}
+
 /// 切换当前工作台。
 ///
 /// `workspace_code` 为空表示回到「普通 profile 模式」（不套用任何隔离层）。
 /// 切换工作台会同时把 profile 切到该工作台的归属 profile——工作台共享该 profile
 /// 的依赖，隔离由 patch 层兑现，因此两者必须成对设置。
+///
+/// 回到普通模式时，`profile_code` 传「启用工作台前用户所处的 profile」：
+/// 工作台启用只是临时借用工作台的归属 profile，禁用时必须把 profile 还回去，
+/// 否则用户会看到「已回到普通 Profile，profile 却还停在工作台那个」。
+/// 传空串表示 profile 保持不变。
 #[tauri::command]
 pub(crate) fn set_active_workspace(
     state: tauri::State<'_, crate::models::HarnessState>,
@@ -408,7 +470,16 @@ pub(crate) fn set_active_workspace(
     let code = workspace_code.trim().to_string();
     let profile = profile_code.trim().to_string();
     if code.is_empty() {
-        // 回到普通模式：清空工作台，profile 保持调用方传入的值（通常不变）。
+        // 回到普通模式：清空工作台，并把 profile 切回调用方指定的普通 profile。
+        if !profile.is_empty() {
+            let known = crate::dsh::list_profiles_inner();
+            let target = resolve_plain_profile(&profile, &known);
+            let mut guard = state
+                .active_profile
+                .lock()
+                .map_err(|_| "无法锁定 profile 状态。".to_string())?;
+            *guard = target;
+        }
         let mut guard = state
             .active_workspace
             .lock()
@@ -440,6 +511,19 @@ pub(crate) fn set_active_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 回到普通模式时的 profile 解析：存在的用之，已删除的退回内置基线。
+    #[test]
+    fn plain_profile_falls_back_to_baseline_when_missing() {
+        let known = vec!["web".to_string(), "wall".to_string()];
+        assert_eq!(resolve_plain_profile("wall", &known), "wall");
+        assert_eq!(resolve_plain_profile("web", &known), "web");
+        // profile 已被删除：退回内置基线，保证重启时有 profile 可用。
+        assert_eq!(resolve_plain_profile("deleted", &known), "web");
+        // 空串表示不切换。
+        assert_eq!(resolve_plain_profile("", &known), "");
+        assert_eq!(resolve_plain_profile("  ", &known), "");
+    }
 
     /// 构造测试用工作台定义。
     fn spec(plugin_ids: &[&str], skills: &[&str]) -> WorkspaceSpec {
@@ -479,6 +563,35 @@ mod tests {
         assert!(yaml.contains(&format!("- id: {ENTRY_SESSION_PERSISTENCE}")), "{yaml}");
         assert!(yaml.contains("root:"), "{yaml}");
         assert!(yaml.contains("sessions"), "{yaml}");
+    }
+
+    /// 技能隔离：只有「配了技能」的工作台才把技能发现根改写到工作台目录。
+    ///
+    /// 工作台没配技能时 patch 不关默认根，dsh 看到的仍是全局技能 ——
+    /// 能力快照必须跟着回退到全局根，否则口径与实际生效上下文不符。
+    #[test]
+    fn skills_are_isolated_only_when_workspace_configures_them() {
+        let dir = PathBuf::from("/tmp/ws");
+        let (with_skills, _) = build_patch_yaml(&dir, &[], &[], &["demo-skill".into()]);
+        assert!(
+            patch_isolates_skills(&with_skills),
+            "配了技能的工作台应改写技能发现根并关掉默认根：{with_skills}"
+        );
+        assert!(with_skills.contains("customSkillDirs"), "{with_skills}");
+
+        let (without_skills, _) = build_patch_yaml(&dir, &[], &[], &[]);
+        assert!(
+            !patch_isolates_skills(&without_skills),
+            "没配技能的工作台不应关掉默认根：{without_skills}"
+        );
+    }
+
+    /// 路径穿越的工作台码不得被当成合法目录。
+    #[test]
+    fn workspace_skills_root_rejects_traversal() {
+        assert!(workspace_skills_root("").is_none());
+        assert!(workspace_skills_root("../evil").is_none());
+        assert!(workspace_skills_root("a/b").is_none());
     }
 
     #[test]

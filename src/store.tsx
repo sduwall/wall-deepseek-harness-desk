@@ -17,7 +17,13 @@ import { notificationPrefsPayload } from "./notification-prefs.js";
 import { shouldShowAppUpdateBanner } from "./update-banner.js";
 import { configSyncUpload as apiConfigSyncUpload, configSyncDownload as apiConfigSyncDownload, getDeviceId as apiGetDeviceId } from "./lib/configSyncApi";
 import { CATALOG_OFFLINE_EVENT, startCatalogSync, type CatalogChangeMessage } from "./lib/catalogSync";
-import { clientAccessQuery } from "./lib/marketApi";
+import { clientAccessQuery, getWorkspaces, type CloudWorkspace } from "./lib/marketApi";
+import {
+  capabilityApi,
+  normalizeCapVersion,
+  type CapType,
+  type CapUsageItem,
+} from "./lib/capabilityApi";
 import type {
   AppUpdateStatus,
   BusyOperation,
@@ -40,6 +46,7 @@ import type {
   ProfilePlugins,
   InstalledSkills,
   InstallOutcome,
+  CapabilitySnapshotReport,
 } from "./types";
 
 const ZOOM_STORAGE_KEY = "uiZoom";
@@ -52,9 +59,11 @@ const NOTIFICATIONS_MAX = 200; // 历史通知最多保留条数，避免 localS
 // A6 跨设备继续：导出/导入时迁移的应用偏好键（均为 localStorage 键名）。
 const EXPORT_PREFS_KEYS = [
   "activeProfile",
+  "plainProfile",
   THEME_STORAGE_KEY,
   LANG_PREF_STORAGE_KEY,
   "safeMode",
+  "preferBundled",
   "launchAtLogin",
   "restoreLastWindow",
   "showDockIcon",
@@ -137,10 +146,46 @@ interface StoreState {
   pluginCenterTab: "installed" | "market";
   capabilityOpen: boolean;
   safeMode: boolean;
+  /** 优先使用内置运行时：开启后 dsh 只从应用托管目录查找，忽略 DSH_BIN 与系统 PATH。 */
+  preferBundled: boolean;
   onboardingOpen: boolean;
   recipeProgress: Record<string, PluginInstallStatus[]>;
   profiles: string[];
   activeProfile: string;
+  /**
+   * 普通 Profile 模式使用的 profile（未启用工作台时生效）。
+   *
+   * 工作台启用会连带把 profile 临时切到工作台的归属 profile（如 wall），那只是
+   * 「当前生效的 profile」，不该覆盖用户对普通模式的偏好；禁用工作台时要恢复的
+   * 就是这个值。单独持久化在 localStorage 的 plainProfile 键——旧版把工作台归属
+   * profile 写进了 activeProfile，若继续沿用会把被污染的值当成用户的选择。
+   */
+  plainProfile: string;
+  /**
+   * 当前启用的工作台码；空串表示处于「普通 Profile 模式」。
+   *
+   * 与后端 `active_workspace` 保持同步：设置页「工作台」面板与主界面顶部切换胶囊
+   * 是同一份状态的两种呈现，必须共用单一数据源，否则两处会显示不一致
+   * （例如面板已切到某工作台，胶囊仍显示「普通 Profile」）。
+   */
+  activeWorkspace: string;
+  /**
+   * 工作台目录（云端上架列表）。
+   *
+   * 设置页面板与顶部胶囊共用同一份列表：胶囊收起时也要显示当前工作台名称，
+   * 若各自拉取会出现「面板有数据、胶囊查不到名称而回退成普通 Profile」的不一致。
+   */
+  workspaces: CloudWorkspace[];
+  workspacesLoading: boolean;
+  workspacesError: boolean;
+  /**
+   * 当前工作台在隔离层里禁用的插件 id 集合。
+   *
+   * 工作台启用时会物化 patch，把不属于该工作台的插件置为 disabled —— 这些插件
+   * 在该工作台里并未生效，能力快照不能把它们算成「在用」。普通 Profile 模式下
+   * 该集合为空（隔离层不存在，所有插件都生效）。
+   */
+  workspaceDisabledPluginIds: string[];
   toast: ToastView | null;
   /** 通知中心：历史通知（新→旧）与面板开关。 */
   notifications: AppNotification[];
@@ -225,10 +270,23 @@ function createInitialState(): StoreState {
     pluginCenterTab: "installed",
     capabilityOpen: false,
     safeMode: boolPref("safeMode", false),
+    // 初值以后端 runtime-preference.json 为准（initialize 时会拉取并对齐），
+    // 这里先用 localStorage 兜底，避免首帧闪烁。
+    preferBundled: boolPref("preferBundled", false),
     onboardingOpen: localStorage.getItem(ONBOARDING_STORAGE_KEY) !== "true",
     recipeProgress: {},
     profiles: ["web"],
-    activeProfile: localStorage.getItem("activeProfile") || "web",
+    // 普通模式的 profile 单独存：旧版把工作台归属 profile 写进了 activeProfile，
+    // 沿用它会把被污染的值当成用户选择（表现为「已退回 web，界面却还显示 wall」）。
+    activeProfile: localStorage.getItem("plainProfile") || "web",
+    plainProfile: localStorage.getItem("plainProfile") || "web",
+    // 工作台状态只存在于后端进程内存（重启客户端即回到普通模式），因此不落
+    // localStorage；首帧先用空串，由 refreshActiveWorkspace 从后端拉取对齐。
+    activeWorkspace: "",
+    workspaces: [],
+    workspacesLoading: false,
+    workspacesError: false,
+    workspaceDisabledPluginIds: [],
     toast: null,
     notifications: storedNotifications(),
     notificationCenterOpen: false,
@@ -301,9 +359,53 @@ interface StoreContextValue {
   setAutoInstallDsh: (enabled: boolean) => void;
   setAutoCheckInterval: (value: string) => void;
   setSafeMode: (enabled: boolean) => void;
+  /** 切换「优先使用内置运行时」：持久化到后端并立即刷新运行时状态。 */
+  setPreferBundled: (enabled: boolean) => Promise<void>;
   profiles: string[];
+  /** 当前生效的 profile：工作台启用时为工作台的归属 profile。 */
   activeProfile: string;
-  setActiveProfile: (name: string) => void;
+  /** 普通 Profile 模式使用的 profile（禁用工作台后恢复到它）。 */
+  plainProfile: string;
+  /** 用户在设置页显式选择 profile：同时更新当前生效 profile 与普通模式偏好。 */
+  setActiveProfile: (name: string) => Promise<void>;
+  /**
+   * 工作台切换时同步「当前生效 profile」，只改显示态与后端生效态，
+   * 不改动普通模式偏好（否则禁用工作台后无处可退）。
+   */
+  applyWorkspaceProfile: (name: string) => void;
+  /**
+   * 当前启用的工作台码（空串 = 普通 Profile 模式）。
+   * 设置页面板与顶部胶囊共用，避免两处显示不一致。
+   */
+  activeWorkspace: string;
+  /** 从后端拉取当前工作台码，对齐前端状态。 */
+  refreshActiveWorkspace: () => Promise<void>;
+  /** 切换工作台成功后回写当前工作台码（空串 = 回到普通 Profile 模式）。 */
+  setActiveWorkspace: (code: string) => void;
+  /** 工作台目录：面板与胶囊共用同一份列表。 */
+  workspaces: CloudWorkspace[];
+  workspacesLoading: boolean;
+  workspacesError: boolean;
+  refreshWorkspaces: () => Promise<void>;
+  /** 记录当前工作台隔离层禁用的插件（切换工作台时回写，退出时清空）。 */
+  setWorkspaceDisabledPluginIds: (ids: string[]) => void;
+  /**
+   * 上报当前生效上下文的能力快照。
+   *
+   * 「当前生效上下文」= 普通 Profile 模式下的 profile，或工作台模式下的
+   * `profile@工作台码`。工作台模式下技能取工作台自己的技能目录、插件要排除
+   * 隔离层禁用的那些 —— 否则快照会把没生效的能力算成「在用」。
+   *
+   * 面板手动上报与切换后的自动上报共用这一份逻辑，避免两处口径漂移。
+   *
+   * `override` 供刚完成切换的调用方显式指定上下文：同一 tick 内 React 还没
+   * 重渲染，stateRef 里仍是切换前的值。
+   */
+  reportCapabilitySnapshot: (override?: {
+    profile?: string;
+    workspaceCode?: string | null;
+    disabledPluginIds?: string[];
+  }) => Promise<CapabilitySnapshotReport>;
   refreshProfiles: () => Promise<void>;
   applyZoom: (zoom: number, opts?: { persist?: boolean; announce?: boolean }) => Promise<number>;
   showUpdatesPanel: () => void;
@@ -321,7 +423,7 @@ interface StoreContextValue {
   openPlugins: () => void;
   listProfilePlugins: (name: string) => Promise<ProfilePlugins>;
   /** C3 能力快照：列出本机 dsh 已安装技能（<dshHome>/skills，无该目录时返回空数组）。 */
-  listInstalledSkills: () => Promise<InstalledSkills>;
+  listInstalledSkills: (workspaceCode?: string | null) => Promise<InstalledSkills>;
   uninstallPlugin: (name: string, plugin: string) => Promise<void>;
   deleteProfile: (name: string) => Promise<void>;
 }
@@ -1180,13 +1282,210 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     void call("set_safe_mode", { enabled }).catch((error) => setToast(errorMessage(error), true));
   }
 
-  function setActiveProfile(name: string): void {
-    patch({ activeProfile: name });
-    localStorage.setItem("activeProfile", name);
-    void call("set_active_profile", { name }).catch((error) => setToast(errorMessage(error), true));
+  // 切换「优先使用内置运行时」：写后端偏好文件，再刷新运行时状态，
+  // 让启动页与设置页立刻反映新的 dsh 来源。
+  async function setPreferBundled(enabled: boolean): Promise<void> {
+    try {
+      await call("set_runtime_preference", { preferBundled: enabled });
+      patch({ preferBundled: enabled });
+      localStorage.setItem("preferBundled", String(enabled));
+      await refreshRuntime();
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
   }
 
-  // A6 跨设备继续：把当前应用偏好收集并交给 Rust 导出到备份目录，结果以 toast 反馈。
+  /**
+   * 用户在设置页显式选择 profile。
+   *
+   * 这是用户对「普通 Profile 模式用哪个 profile」的表态，因此同时更新
+   * activeProfile（当前生效）与 plainProfile（普通模式偏好），并落盘。
+   *
+   * 返回 Promise：调用方若紧接着要重启 Harness，必须等后端 active_profile
+   * 真正落定再重启，否则重启可能读到旧 profile（界面显示 wall、实际起的是 web）。
+   */
+  async function setActiveProfile(name: string): Promise<void> {
+    patch({ activeProfile: name, plainProfile: name });
+    localStorage.setItem("plainProfile", name);
+    // 兼容旧版本与旧备份里的键名。
+    localStorage.setItem("activeProfile", name);
+    try {
+      await call("set_active_profile", { name });
+    } catch (error) {
+      // 后端拒绝（profile 不存在等）时把前端状态回滚，避免界面显示一个
+      // 后端并不认可的 profile。
+      const fallback = stateRef.current.profiles.includes(stateRef.current.plainProfile)
+        ? stateRef.current.plainProfile
+        : "web";
+      patch({ activeProfile: fallback, plainProfile: fallback });
+      localStorage.setItem("plainProfile", fallback);
+      localStorage.setItem("activeProfile", fallback);
+      setToast(errorMessage(error), true);
+      throw error;
+    }
+  }
+
+  /**
+   * 工作台切换时同步「当前生效 profile」。
+   *
+   * 只改前端的当前生效态（后端生效 profile 由 set_active_workspace 一并写入），
+   * 不动 plainProfile：工作台只是临时借用它的归属 profile，禁用时要把普通模式
+   * 的 profile 还回来。
+   */
+  function applyWorkspaceProfile(name: string): void {
+    patch({ activeProfile: name });
+  }
+
+  /**
+   * 读取后端当前工作台码并同步到前端状态。
+   *
+   * 后端把工作台状态放在进程内存（重启客户端即回到空串），前端这份只是镜像：
+   * 两处 UI 都读它，保证「设置 → 工作台」面板与顶部胶囊显示一致。
+   */
+  async function refreshActiveWorkspace(): Promise<void> {
+    try {
+      const code = (await call("get_active_workspace")) as unknown;
+      patch({ activeWorkspace: typeof code === "string" ? code : "" });
+    } catch {
+      // 后端不可用时保留当前值，不阻塞启动。
+    }
+  }
+
+  /** 切换工作台成功后回写当前工作台码（空串 = 回到普通 Profile 模式）。 */
+  function setActiveWorkspace(code: string): void {
+    patch({ activeWorkspace: code });
+  }
+
+  /**
+   * 拉取工作台目录。
+   *
+   * 面板与胶囊共用这一份：胶囊收起时也要显示当前工作台名称，若各自维护列表，
+   * 会出现「面板已切换、胶囊仍显示普通 Profile」的不一致。
+   */
+  const refreshWorkspaces = useCallback(async (): Promise<void> => {
+    patch({ workspacesLoading: true, workspacesError: false });
+    try {
+      const list = await getWorkspaces();
+      // 后端异常时 /workspace/list 可能返回 null 或非数组（如鉴权失败时 Rust 层
+      // 直接给出 null）。原样写进 state 会让读 workspaces.length 的组件抛
+      // "Cannot read properties of null"，React 整棵树崩掉、客户端白屏。
+      // 这里统一兜底成空数组，失败语义交给 workspacesError 表达。
+      patch({ workspaces: Array.isArray(list) ? list : [] });
+    } catch {
+      patch({ workspacesError: true });
+    } finally {
+      patch({ workspacesLoading: false });
+    }
+  }, []);
+
+  /** 记录当前工作台隔离层禁用的插件 id（切换工作台时回写，退出时清空）。 */
+  function setWorkspaceDisabledPluginIds(ids: string[]): void {
+    patch({ workspaceDisabledPluginIds: Array.isArray(ids) ? ids : [] });
+  }
+
+  /**
+   * 当前生效上下文的「环境」标识由 reportCapabilitySnapshot 内部按上下文拼装：
+   * 普通 Profile 模式是 profile 名（如 web），工作台模式带工作台码
+   * （如 wall@wall-web）—— 服务端快照唯一键是 client_id + profile + cap_code，
+   * 两个上下文共用同一个 profile 名会互相覆盖，而工作台与普通模式完全可能
+   * 挂在同一个 profile 上。
+   */
+
+  /**
+   * 上报当前生效上下文的能力快照。
+   *
+   * 口径：
+   * - 插件：取当前 profile 已安装的插件，**排除**工作台隔离层禁用的那些
+   *   （它们在该工作台里并未生效，算成「在用」是错的）；
+   * - 技能：普通模式取全局技能目录，工作台模式取工作台自有技能目录
+   *   （隔离层把发现根指向那里并关掉了默认根）；
+   * - 版本：读不到有效 semver 的能力项直接跳过，不上传「无版本」脏数据。
+   *
+   * 手动上报（面板按钮）与自动上报（切换 profile / 工作台后）共用这一份逻辑，
+   * 避免两处口径漂移。
+   *
+   * `override` 用于显式指定上下文：工作台刚切换完的同一 tick 里 React 还没
+   * 重渲染，stateRef 里仍是切换前的值，只能由调用方把新值直接传进来，
+   * 否则会上报到旧的环境去。
+   */
+  const reportCapabilitySnapshot = useCallback(async (override?: {
+    profile?: string;
+    workspaceCode?: string | null;
+    disabledPluginIds?: string[];
+  }): Promise<CapabilitySnapshotReport> => {
+    const s = stateRef.current;
+    const workspaceCode =
+      override?.workspaceCode !== undefined ? override.workspaceCode : s.activeWorkspace || null;
+    const profileName = override?.profile ?? s.activeProfile;
+    const profile = workspaceCode ? `${profileName}@${workspaceCode}` : profileName;
+    const empty: CapabilitySnapshotReport = {
+      ok: false, profile, itemCount: 0, pluginCount: 0, skillCount: 0, skipped: 0,
+    };
+    if (!profileName) return { ...empty, error: "未选择 Profile" };
+    try {
+      const disabled = new Set(override?.disabledPluginIds ?? s.workspaceDisabledPluginIds);
+      const [pluginRes, skillRes] = await Promise.all([
+        listProfilePlugins(profileName),
+        listInstalledSkills(workspaceCode),
+      ]);
+      // dsh 自带的核心运行时（@deepseek-ai/dsh-base 等）不是用户安装的能力，
+      // 过滤掉，避免把运行时当成插件写进能力目录与快照。
+      const candidates = [
+        ...(pluginRes.plugins || [])
+          .filter((p) => !p.protected && !p.name.startsWith("@deepseek-ai/"))
+          // 工作台隔离层禁用的插件在本工作台里并未生效，不能算作「在用」。
+          .filter((p) => !disabled.has(p.name))
+          .map((p) => ({
+            capCode: p.name,
+            capName: p.name,
+            capKind: "PLUGIN" as CapType,
+            rawVersion: p.installedVersion ?? p.version,
+          })),
+        ...(skillRes.skills || []).map((s2) => ({
+          capCode: s2.name,
+          capName: s2.name,
+          capKind: "SKILL" as CapType,
+          rawVersion: s2.version,
+        })),
+      ];
+      // 同类型同编码只保留一条；插件与技能同名则各留一条（capKind 不同）。
+      const seen = new Set<string>();
+      const items: CapUsageItem[] = [];
+      let skipped = 0;
+      for (const c of candidates) {
+        const key = `${c.capKind}:${c.capCode}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const capVersion = normalizeCapVersion(c.rawVersion);
+        if (!capVersion) {
+          skipped += 1;
+          continue;
+        }
+        items.push({
+          capCode: c.capCode,
+          capName: c.capName,
+          capKind: c.capKind,
+          capVersion,
+        });
+      }
+      // 有能力却全部缺版本时不发请求：空快照会把服务端在用清单整体清零。
+      if (candidates.length > 0 && items.length === 0) {
+        return { ...empty, skipped, allSkipped: true, error: `${skipped} 项能力缺少有效版本` };
+      }
+      await capabilityApi.uploadUsed(items, profile);
+      return {
+        ok: true,
+        profile,
+        itemCount: items.length,
+        pluginCount: items.filter((it) => it.capKind === "PLUGIN").length,
+        skillCount: items.filter((it) => it.capKind === "SKILL").length,
+        skipped,
+      };
+    } catch (error) {
+      return { ...empty, error: errorMessage(error) };
+    }
+  }, []);
+
   async function exportConfig(): Promise<void> {
     const prefs: Record<string, string | null> = {};
     for (const k of EXPORT_PREFS_KEYS) {
@@ -1221,9 +1520,17 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     return (await call("list_profile_plugins", { name })) as ProfilePlugins;
   }
 
-  // C3 能力快照：dsh 技能不依赖 profile，读取 <dshHome>/skills 全局目录。
-  async function listInstalledSkills(): Promise<InstalledSkills> {
-    return (await call("list_installed_skills")) as InstalledSkills;
+  // C3 能力快照：列出当前生效上下文里已安装的技能。
+  // 普通 Profile 模式读全局根 <dshHome>/skills；工作台模式下读工作台自有目录
+  // <dshHome>/workspaces/<code>/skills —— 隔离层把技能发现根指向那里并关掉了
+  // 默认根，dsh 实际只看得到工作台目录里的技能。
+  //
+  // workspaceCode 可显式指定：工作台切换的同一 tick 里 React 还没重渲染，
+  // stateRef 仍是旧值，只能由调用方把「刚切到的那个工作台」直接传进来。
+  async function listInstalledSkills(workspaceCode?: string | null): Promise<InstalledSkills> {
+    const code =
+      workspaceCode !== undefined ? workspaceCode : stateRef.current.activeWorkspace || null;
+    return (await call("list_installed_skills", { workspaceCode: code })) as InstalledSkills;
   }
 
   // A7 插件管理：从某个 profile 卸载一个插件。
@@ -1265,8 +1572,13 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     if (prefs[LANG_PREF_STORAGE_KEY]) {
       await setLanguage(prefs[LANG_PREF_STORAGE_KEY] as string).catch(() => {});
     }
-    if (prefs["activeProfile"]) setActiveProfile(prefs["activeProfile"] as string);
+    // 普通模式的 profile：新键优先，旧备份只有 activeProfile 时回退读它。
+    const importedProfile = prefs["plainProfile"] ?? prefs["activeProfile"];
+    if (importedProfile) await setActiveProfile(importedProfile as string);
     if (prefs["safeMode"] !== undefined) setSafeMode(prefs["safeMode"] === "true");
+    if (prefs["preferBundled"] !== undefined) {
+      await setPreferBundled(prefs["preferBundled"] === "true").catch(() => {});
+    }
     // 恢复会把 profile 配置写回磁盘；刷新列表让恢复的 profile 立即出现在切换器。
     await refreshProfiles();
   }
@@ -1335,6 +1647,18 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       console.log("[refreshProfiles] list_profiles returned:", list);
       if (Array.isArray(list) && list.length > 0) {
         patch({ profiles: list });
+        // 存的普通模式 profile 已不存在（例如被删除）：退回内置基线，
+        // 否则下拉框选不出有效值、启动时也没有 profile 可用。
+        const plain = stateRef.current.plainProfile;
+        if (plain && !list.includes(plain)) {
+          patch({ plainProfile: "web" });
+          localStorage.setItem("plainProfile", "web");
+          // 普通模式下生效的 profile 就是它，一并回退；工作台生效时不动
+          // （工作台自带归属 profile，由工作台切换流程维护）。
+          if (stateRef.current.activeProfile === plain) {
+            patch({ activeProfile: "web" });
+          }
+        }
       }
       if (Array.isArray(list) && list.length <= 1) {
         setToast(
@@ -1626,9 +1950,25 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       await Promise.all([refreshStatus(), refreshRuntime(), loadLogs()]);
       await loadAppVersion();
       await loadUpdateSource();
+      // 运行时来源偏好的权威值在后端 runtime-preference.json，这里拉取对齐，
+      // 避免 localStorage 兜底值与后端不一致导致启动页来源显示错误。
+      try {
+        const pref = (await call("get_runtime_preference")) as { prefer_bundled?: boolean };
+        const preferBundled = pref?.prefer_bundled === true;
+        patch({ preferBundled });
+        localStorage.setItem("preferBundled", String(preferBundled));
+      } catch {
+        /* 后端不可用时保留 localStorage 兜底值，不阻塞启动 */
+      }
       await syncNotificationPrefs();
       await call("set_language", { language: stateRef.current.lang }).catch(() => {});
       await refreshProfiles();
+      // 把本地保存的普通模式 profile 下发给后端：后端只在进程内存里存 active_profile，
+      // 不下发的话每次启动 Harness 都会退回内置 web 基线，界面里选的 profile 形同虚设
+      // （界面显示 wall、实际跑的是 web）。
+      await call("set_active_profile", { name: stateRef.current.plainProfile }).catch(() => {});
+      // 工作台状态在后端进程内存里，启动时拉一次对齐前端：面板与胶囊共用这份状态。
+      await refreshActiveWorkspace();
       if (mounted) timers.current.catalogSyncStop = startCatalogSync();
 
       const s = stateRef.current;
@@ -1715,9 +2055,21 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     setMemorySaverUnfocus,
     setMemorySaverRecycle,
     setSafeMode,
+    setPreferBundled,
     profiles: state.profiles,
     activeProfile: state.activeProfile,
+    plainProfile: state.plainProfile,
     setActiveProfile,
+    applyWorkspaceProfile,
+    activeWorkspace: state.activeWorkspace,
+    refreshActiveWorkspace,
+    setActiveWorkspace,
+    workspaces: state.workspaces,
+    workspacesLoading: state.workspacesLoading,
+    workspacesError: state.workspacesError,
+    refreshWorkspaces,
+    setWorkspaceDisabledPluginIds,
+    reportCapabilitySnapshot,
     refreshProfiles,
     setNotifyEnabled,
     setNotifyTask,

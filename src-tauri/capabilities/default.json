@@ -79,6 +79,8 @@
     "allow-log-workspace-failure",
     "allow-set-active-workspace",
     "allow-get-active-workspace",
-    "allow-log-debug-message"
+    "allow-log-debug-message",
+    "allow-get-runtime-preference",
+    "allow-set-runtime-preference"
   ]
 }

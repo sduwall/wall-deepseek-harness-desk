@@ -52,11 +52,16 @@ export function StartupView() {
           : t("common.stopped");
 
   const runtime = state.runtime;
+  // 按 dsh 真实来源显示，避免把系统/自定义 dsh 也标成「内置」。
   const runtimeLabel = runtime?.installing
     ? t("common.installing")
-    : runtime?.available
-      ? t("runtime.builtin")
-      : t("runtime.installPending");
+    : !runtime?.available
+      ? t("runtime.installPending")
+      : runtime.source === "bundled"
+        ? t("runtime.bundled")
+        : runtime.source === "custom"
+          ? t("runtime.customDsh")
+          : t("runtime.systemDsh");
 
   const startDisabled = state.busy || running;
   const startText = state.busy ? busyLabel : running ? t("common.started") : t("common.start");

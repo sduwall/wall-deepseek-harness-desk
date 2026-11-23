@@ -85,10 +85,21 @@ pub(crate) fn managed_node_bin_directories(app: Option<&AppHandle>) -> Vec<PathB
 
 pub(crate) fn runtime_status_snapshot(app: &AppHandle, state: &HarnessState) -> RuntimeStatus {
     let command = dsh_command(app);
+    let source = dsh_source(app, command.as_ref());
+    let managed = source == RuntimeSource::Bundled;
+    let node_version = detect_node_version(app, command.as_ref(), source);
+    // 版本字段此时也应如实反映：bundled 用托管版本号，非 bundled 用探测到的 dsh 版本。
+    let version = if managed {
+        managed_dsh_version(Some(app))
+    } else {
+        command.as_ref().and_then(|c| dsh_probe_version(&c.program))
+    };
     RuntimeStatus {
         available: command.is_some(),
-        version: managed_dsh_version(Some(app)),
-        node_version: NODE_VERSION.to_string(),
+        version,
+        node_version,
+        source,
+        managed,
         runtime_root: preferred_runtime_root(app).to_string_lossy().into_owned(),
         logs_directory: logs_directory(app).to_string_lossy().into_owned(),
         path: command.map(|command| command.program.to_string_lossy().into_owned()),
@@ -98,6 +109,67 @@ pub(crate) fn runtime_status_snapshot(app: &AppHandle, state: &HarnessState) -> 
             .lock()
             .map(|message| message.clone())
             .unwrap_or_default(),
+    }
+}
+
+
+/// 探测「当前生效」的 Node 版本，而不是返回内置目标版本常量。
+///
+/// - bundled dsh：跑托管 Node 的 `--version`（dsh 由它启动）；
+/// - system / custom dsh：按 dsh 启动时的实际 PATH 顺序查找 node ——
+///   Unix 上 dsh 是 `#!/usr/bin/env node` 的 shebang 脚本，实际解释它的 node
+///   就来自这个 PATH（托管 node 排在系统 PATH 之前）；Windows 上 dsh.cmd 由
+///   同目录的 node.exe 启动，同样落在该 PATH 的首项；
+/// - 探测失败返回空字符串，前端显示「未知」，不谎报版本。
+fn detect_node_version(app: &AppHandle, command: Option<&DshCommand>, source: RuntimeSource) -> String {
+    let candidate = if source == RuntimeSource::Bundled {
+        managed_node_root(Some(app)).map(|root| node_executable(&root))
+    } else {
+        command
+            .and_then(|c| find_node_in_search_path(&process_path(&c.program, app)))
+    };
+    candidate
+        .as_deref()
+        .and_then(probe_node_version)
+        .unwrap_or_default()
+}
+
+
+/// 按给定 PATH 顺序查找可用的 node 可执行文件。
+fn find_node_in_search_path(search_path: &str) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["node.exe", "node.cmd", "node"]
+    } else {
+        &["node"]
+    };
+    for directory in env::split_paths(search_path) {
+        for name in names {
+            let candidate = directory.join(name);
+            if is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+
+/// 运行 `<node> --version`，解析形如 `v24.19.0` 的输出为 `24.19.0`。
+fn probe_node_version(node: &Path) -> Option<String> {
+    let mut command = Command::new(node);
+    command.arg("--version");
+    apply_no_window(&mut command);
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let token = text.split_whitespace().next()?;
+    let version = token.trim_start_matches(['v', 'V']);
+    if is_safe_package_version(version) {
+        Some(version.to_string())
+    } else {
+        None
     }
 }
 
@@ -553,6 +625,81 @@ pub(crate) async fn install_runtime_inner(app: &AppHandle, state: &HarnessState)
             Err(error)
         }
     }
+}
+
+
+// ============ 运行时来源偏好（设置页「优先使用内置运行时」开关）============
+
+/// 偏好文件名：与 update.json 同级，单独存放，避免互相覆盖。
+const RUNTIME_PREFERENCE_FILE: &str = "runtime-preference.json";
+
+/// 运行时来源偏好在后端的结构。缺省 prefer_bundled=false（保持历史行为：
+/// 允许 DSH_BIN / 系统 PATH 的 dsh 参与查找）。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub(crate) struct RuntimePreference {
+    #[serde(default)]
+    pub(crate) prefer_bundled: bool,
+}
+
+impl Default for RuntimePreference {
+    fn default() -> Self {
+        RuntimePreference {
+            prefer_bundled: false,
+        }
+    }
+}
+
+/// 偏好文件路径（app_data_dir）。目录不存在时先创建，保证首次写不会失败。
+fn runtime_preference_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("定位运行时偏好目录失败：{error}"))?;
+    if !dir.exists() {
+        fs::create_dir_all(&dir)
+            .map_err(|error| format!("创建运行时偏好目录失败：{error}"))?;
+    }
+    Ok(dir.join(RUNTIME_PREFERENCE_FILE))
+}
+
+/// 读取偏好；文件缺失或损坏时按默认（不强制内置）处理，绝不阻塞启动。
+pub(crate) fn load_runtime_preference(app: &AppHandle) -> RuntimePreference {
+    let Ok(path) = runtime_preference_path(app) else {
+        return RuntimePreference::default();
+    };
+    match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(text.trim()).unwrap_or_default(),
+        Err(_) => RuntimePreference::default(),
+    }
+}
+
+/// 判断是否应强制只用内置 dsh（供 dsh_command 过滤候选）。
+pub(crate) fn prefer_bundled_runtime(app: &AppHandle) -> bool {
+    load_runtime_preference(app).prefer_bundled
+}
+
+/// 写入偏好并立即返回最新值。
+fn save_runtime_preference(app: &AppHandle, pref: &RuntimePreference) -> Result<(), String> {
+    let path = runtime_preference_path(app)?;
+    let json = serde_json::to_string_pretty(pref)
+        .map_err(|error| format!("序列化运行时偏好失败：{error}"))?;
+    fs::write(&path, format!("{json}\n"))
+        .map_err(|error| format!("写入运行时偏好失败：{error}"))
+}
+
+#[tauri::command]
+pub fn get_runtime_preference(app: AppHandle) -> RuntimePreference {
+    load_runtime_preference(&app)
+}
+
+#[tauri::command]
+pub fn set_runtime_preference(
+    app: AppHandle,
+    prefer_bundled: bool,
+) -> Result<RuntimePreference, String> {
+    let pref = RuntimePreference { prefer_bundled };
+    save_runtime_preference(&app, &pref)?;
+    Ok(pref)
 }
 
 

@@ -185,8 +185,11 @@ export interface CloudWorkspace {
 
 /** 拉取上架工作台目录（仅 status=1，按 sort_order 升序）。 */
 export async function getWorkspaces(): Promise<CloudWorkspace[]> {
-  return (await invoke("cloud_capability_get", {
+  const list = await invoke("cloud_capability_get", {
     path: `${BASE}/workspace/list`,
     query: [],
-  })) as CloudWorkspace[];
+  });
+  // 后端异常时可能返回 null：这里兜底成空数组，避免调用方把 null 写进全局
+  // state 后，读 .length / .map 的组件直接崩溃。
+  return Array.isArray(list) ? (list as CloudWorkspace[]) : [];
 }

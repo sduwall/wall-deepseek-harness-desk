@@ -95,6 +95,9 @@ pub(crate) struct HarnessState {
     // 当前选中的 dsh profile（默认 "web"）；非安全模式下以此 profile 启动 Harness。
     // 安全模式（手动或崩溃自动）会强制回退到干净的 web 基线，忽略此值。
     pub(crate) active_profile: Arc<Mutex<String>>,
+    // 本次 dsh 进程实际加载的 profile。安全模式会把它强制成 web 基线，
+    // 与用户选择（active_profile）可能不同，前端据此显示「实际运行的是哪个」。
+    pub(crate) running_profile: Arc<Mutex<String>>,
     /// 当前选中的工作台码（空 = 未选工作台，按普通 profile 启动）。
     /// 工作台共享归属 profile 的依赖，但启用插件 / 技能 / 会话相互隔离；
     /// 隔离由启动时附加的工作台 patch 层（--patch）兑现。
@@ -128,6 +131,9 @@ pub(crate) struct HarnessStatus {
     pub(crate) pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) dsh_path: Option<String>,
+    /// 本次 dsh 进程实际加载的 profile（安全模式回退时与用户选择不同）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) profile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) exit_code: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -142,7 +148,14 @@ pub(crate) struct RuntimeStatus {
     pub(crate) available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) version: Option<String>,
+    /// 实际探测到的 Node 版本（来自当前生效的 node 可执行文件）；探测不到时为空字符串。
+    /// 不再返回常量 NODE_VERSION —— 那是「内置 Node 的目标版本」，不代表当前实际在用的版本。
     pub(crate) node_version: String,
+    /// dsh 来源分类：bundled（应用安装并托管）/ system（PATH）/ custom（DSH_BIN）。
+    /// 前端据此显示准确文案，避免把系统 dsh 也标成「内置」。
+    pub(crate) source: RuntimeSource,
+    /// 当前 dsh 是否为应用托管（source == bundled）的派生标记，便于前端快速判断。
+    pub(crate) managed: bool,
     pub(crate) runtime_root: String,
     pub(crate) logs_directory: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -150,6 +163,18 @@ pub(crate) struct RuntimeStatus {
     pub(crate) installing: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) message: String,
+}
+
+/// 运行时来源：决定启动页该显示「内置」还是「系统 / 自定义」。
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RuntimeSource {
+    /// 由应用安装到 runtime 目录并托管（随包/首装下载 + 后续自更新）。
+    Bundled,
+    /// 来自系统 PATH。
+    System,
+    /// 由 DSH_BIN 显式指定。
+    Custom,
 }
 
 

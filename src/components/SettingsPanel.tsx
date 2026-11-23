@@ -574,13 +574,42 @@ function HarnessTab() {
 }
 
 function ProfilesTab() {
-  const { state, t, setActiveProfile, deleteProfile, restartHarness } = useHarness();
+  const {
+    state,
+    t,
+    setActiveProfile,
+    deleteProfile,
+    restartHarness,
+    reportCapabilitySnapshot,
+  } = useHarness();
   const running = state.status?.running === true;
   const [busyProfile, setBusyProfile] = useState<string | null>(null);
+  // 工作台启用时 profile 跟随工作台的归属 profile（两者必须成对），此处不能另选，
+  // 否则会出现「界面选的 profile」与「工作台实际用的 profile」对不上。
+  const workspaceActive = state.activeWorkspace !== "";
 
-  function onChange(event: React.ChangeEvent<HTMLSelectElement>): void {
+  async function onChange(event: React.ChangeEvent<HTMLSelectElement>): Promise<void> {
     const name = event.target.value;
-    setActiveProfile(name);
+    // 先等后端把 active_profile 写定再重启：否则重启可能读到旧 profile，
+    // 表现为「设置里选了 wall，Harness 实际还是用 web 启动」。
+    try {
+      await setActiveProfile(name);
+    } catch {
+      // setActiveProfile 已回滚状态并提示错误，这里不再重复提示。
+      return;
+    }
+    // profile 换了就自动上报一次该上下文的在用能力：否则服务端要等用户手动
+    // 去面板点「客户端快照」才知道环境变了。失败静默，不打断切换流程。
+    // 上下文显式传入：同一 tick 内 React 还没重渲染，读 store 会拿到旧值。
+    try {
+      const report = await reportCapabilitySnapshot({
+        profile: name,
+        workspaceCode: state.activeWorkspace || null,
+      });
+      if (!report.ok) console.warn("[profile] 能力快照自动上报失败：", report.error);
+    } catch (error) {
+      console.warn("[profile] 能力快照自动上报异常：", error);
+    }
     if (running && window.confirm(t("profiles.restartBody"))) {
       void restartHarness();
     }
@@ -614,9 +643,9 @@ function ProfilesTab() {
           <label className="setting-row stacked">
             <span>
               <strong>{t("profiles.select")}</strong>
-              <small>{t("profiles.selectDesc")}</small>
+              <small>{workspaceActive ? t("profiles.workspaceLocked", { profile: state.activeProfile, plain: state.plainProfile }) : t("profiles.selectDesc")}</small>
             </span>
-            <select id="profile-select" value={state.activeProfile} onChange={onChange}>
+            <select id="profile-select" value={state.activeProfile} disabled={workspaceActive} onChange={(event) => void onChange(event)}>
               {state.profiles.map((profile) => (
                 <option key={profile} value={profile}>
                   {profile}
@@ -625,6 +654,24 @@ function ProfilesTab() {
               ))}
             </select>
           </label>
+          {/* 普通 Profile 模式用哪个 profile：启用工作台只是临时借用它的归属
+              profile，禁用后要回到这里，单独显示一行避免与「当前生效」混淆。 */}
+          <div className="setting-row stacked">
+            <span>
+              <strong>{t("profiles.plainMode")}</strong>
+              <small>{t("profiles.plainModeDesc", { profile: state.plainProfile })}</small>
+            </span>
+          </div>
+          {/* 实际运行的 profile 与上面的选择不一致时（安全模式强制回退 web 基线）
+              如实提示，避免界面显示的「当前 Profile」与 Harness 实际加载的不一致。 */}
+          {state.status?.running && state.status.profile && state.status.profile !== state.activeProfile ? (
+            <div className="setting-row stacked">
+              <span>
+                <strong>{t("profiles.runningProfile")}</strong>
+                <small>{t("profiles.runningProfileDesc", { profile: state.status.profile })}</small>
+              </span>
+            </div>
+          ) : null}
         </div>
         <p className="setting-note">{t("profiles.note")}</p>
 
@@ -1059,7 +1106,7 @@ function CloudTab() {
 }
 
 function AdvancedTab() {
-  const { state, t, installRuntime, refreshRuntime, openRuntimeDirectory, openLogsDirectory, setMemorySaver, setMemorySaverUnfocus, setMemorySaverRecycle, setNotifyEnabled, setNotifyTask, setNotifyInteraction } =
+  const { state, t, installRuntime, refreshRuntime, openRuntimeDirectory, openLogsDirectory, setMemorySaver, setMemorySaverUnfocus, setMemorySaverRecycle, setNotifyEnabled, setNotifyTask, setNotifyInteraction, setPreferBundled } =
     useHarness();
   return (
     <section className="settings-page" data-settings-page="advanced" role="tabpanel">
@@ -1088,6 +1135,36 @@ function AdvancedTab() {
                 {t("advanced.openDir")}
               </button>
             </div>
+          </div>
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.preferBundled")}</strong>
+              <small>{t("advanced.preferBundledDesc")}</small>
+            </span>
+            <input
+              type="checkbox"
+              id="prefer-bundled-toggle"
+              checked={state.preferBundled}
+              onChange={(e) => void setPreferBundled(e.target.checked)}
+            />
+          </label>
+          <div className="setting-row stacked">
+            <span>
+              <strong>{t("advanced.runtimeSource")}</strong>
+              <small id="settings-runtime-source">
+                {state.runtime?.available
+                  ? t("advanced.runtimeSourceValue", {
+                      dsh:
+                        state.runtime.source === "bundled"
+                          ? t("runtime.bundled")
+                          : state.runtime.source === "custom"
+                            ? t("runtime.customDsh")
+                            : t("runtime.systemDsh"),
+                      node: state.runtime.node_version || t("advanced.runtimeUnknown"),
+                    })
+                  : t("runtime.installPending")}
+              </small>
+            </span>
           </div>
           <div className="setting-row stacked">
             <span>

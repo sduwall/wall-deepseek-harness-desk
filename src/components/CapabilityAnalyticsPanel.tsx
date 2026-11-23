@@ -3,7 +3,6 @@ import { useHarness } from "../store";
 import { LazyErrorBoundary } from "./LazyErrorBoundary";
 import {
   capabilityApi,
-  normalizeCapVersion,
   ALL_PROFILES,
   toProfileOptions,
   profileLabel,
@@ -18,7 +17,6 @@ import {
   type SortDir,
   type TenantResult,
   type ProfileOption,
-  type CapUsageItem,
 } from "../lib/capabilityApi";
 
 const RANGES = [7, 30, 90];
@@ -96,7 +94,7 @@ function BarList({
 }
 
 export function CapabilityAnalyticsPanel() {
-  const { state, t, closePanels, listProfilePlugins, listInstalledSkills, notifyUser } = useHarness();
+  const { state, t, closePanels, reportCapabilitySnapshot, notifyUser } = useHarness();
 
   const [type, setType] = useState<CapType>("PLUGIN");
   const [rangeDays, setRangeDays] = useState<number>(7);
@@ -223,87 +221,38 @@ export function CapabilityAnalyticsPanel() {
   if (!state.capabilityOpen) return null;
 
   async function handleSnapshot(): Promise<void> {
-    if (!state.activeProfile || busy) return;
+    if (busy) return;
     setBusy(true);
     setSnapshotResult(null);
     const at = new Date().toLocaleTimeString();
-    try {
-      const [pluginRes, skillRes] = await Promise.all([
-        listProfilePlugins(state.activeProfile),
-        listInstalledSkills(),
-      ]);
-      // dsh 自带的核心运行时（@deepseek-ai/dsh-base 等）不是用户安装的能力，
-      // 过滤掉，避免把运行时当成插件写进能力目录与快照。
-      // dependencies 里的值只是安装规格（file:/link:/workspace: 都不是版本），
-      // installedVersion 才是从已安装包 package.json 读到的真实版本。
-      const candidates = [
-        ...(pluginRes.plugins || [])
-          .filter((p) => !p.protected && !p.name.startsWith("@deepseek-ai/"))
-          .map((p) => ({
-            capCode: p.name,
-            capName: p.name,
-            capKind: "PLUGIN" as CapType,
-            rawVersion: p.installedVersion ?? p.version,
-          })),
-        ...(skillRes.skills || []).map((s) => ({
-          capCode: s.name,
-          capName: s.name,
-          capKind: "SKILL" as CapType,
-          rawVersion: s.version,
-        })),
-      ];
-      // 能力项必须有版本：读不到有效 semver 的项直接跳过，不上传「无版本」脏数据。
-      // 同类型同编码只保留一条；插件与技能同名则各留一条（capKind 不同）。
-      const seen = new Set<string>();
-      const items: CapUsageItem[] = [];
-      let skipped = 0;
-      for (const c of candidates) {
-        const key = `${c.capKind}:${c.capCode}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const capVersion = normalizeCapVersion(c.rawVersion);
-        if (!capVersion) {
-          skipped += 1;
-          continue;
-        }
-        items.push({
-          capCode: c.capCode,
-          capName: c.capName,
-          capKind: c.capKind,
-          capVersion,
-        });
-      }
-      // 有能力却全部缺版本时不发请求：空快照会把服务端在用清单整体清零。
-      if (candidates.length > 0 && items.length === 0) {
-        const text = `${t("capability.snapshotAllSkipped", { count: skipped })} · ${at}`;
-        setSnapshotResult({ ok: false, text });
-        notifyUser(t("capability.snapshotFailTitle"), text);
-        return;
-      }
-      // 带上当前激活的 dsh Profile：服务端据此区分 web / test 等环境的快照。
-      const profile = state.activeProfile;
-      await capabilityApi.uploadUsed(items, profile);
-      const pluginCount = items.filter((it) => it.capKind === "PLUGIN").length;
-      const skippedNote = skipped > 0
-        ? ` · ${t("capability.snapshotSkipped", { count: skipped })}`
+    // 上报逻辑放在 store 里（与切换 profile / 工作台后的自动上报共用同一份口径）：
+    // 插件要排除工作台隔离层禁用的，技能按工作台隔离目录取，环境带工作台码。
+    const report = await reportCapabilitySnapshot();
+    if (report.ok) {
+      const skippedNote = report.skipped > 0
+        ? ` · ${t("capability.snapshotSkipped", { count: report.skipped })}`
         : "";
-      const text = items.length > 0
+      const text = report.itemCount > 0
         ? `${t("capability.snapshotOk", {
-            count: items.length,
-            plugins: pluginCount,
-            skills: items.length - pluginCount,
-            profile,
+            count: report.itemCount,
+            plugins: report.pluginCount,
+            skills: report.skillCount,
+            profile: report.profile,
           })}${skippedNote} · ${at}`
-        : t("capability.snapshotResultEmpty", { time: at, profile });
+        : t("capability.snapshotResultEmpty", { time: at, profile: report.profile });
       setSnapshotResult({ ok: true, text });
       notifyUser(t("capability.snapshotOkTitle"), text);
-    } catch (e) {
-      const text = t("capability.snapshotFail", { msg: errorMessage(e) });
+    } else if (report.allSkipped) {
+      // 采集到了能力但全部缺版本：没发请求（空快照会误清服务端清单）。
+      const text = `${t("capability.snapshotAllSkipped", { count: report.skipped })} · ${at}`;
       setSnapshotResult({ ok: false, text });
       notifyUser(t("capability.snapshotFailTitle"), text);
-    } finally {
-      setBusy(false);
+    } else {
+      const text = t("capability.snapshotFail", { msg: report.error ?? "" });
+      setSnapshotResult({ ok: false, text });
+      notifyUser(t("capability.snapshotFailTitle"), text);
     }
+    setBusy(false);
   }
 
   /** 表头点击：同列切换升降序；换列时数值列默认降序、名称默认升序。换排序回到第 1 页。 */

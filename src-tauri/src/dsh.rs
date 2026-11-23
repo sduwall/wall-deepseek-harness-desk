@@ -252,10 +252,88 @@ pub fn dsh_candidates(app: Option<&AppHandle>) -> Vec<PathBuf> {
 
 
 pub(crate) fn dsh_command(app: &AppHandle) -> Option<DshCommand> {
-    dsh_candidates(Some(app))
+    // 「优先使用内置运行时」开启时，只允许应用托管的 dsh 参与，忽略 DSH_BIN
+    // 与系统 PATH。此时若未安装内置 dsh，返回 None，让上层提示安装而不是
+    // 静默回退到系统 dsh（回退会违背用户选择，且界面会显示错误的来源）。
+    let candidates = if prefer_bundled_runtime(app) {
+        managed_dsh_version_paths(Some(app))
+            .into_iter()
+            .flat_map(|(_, version_dir)| {
+                managed_dsh_names()
+                    .into_iter()
+                    .map(move |name| version_dir.join("node_modules/.bin").join(name))
+            })
+            .collect::<Vec<_>>()
+    } else {
+        dsh_candidates(Some(app))
+    };
+
+    candidates
         .into_iter()
         .find(|candidate| is_executable(candidate))
         .map(|program| DshCommand { program })
+}
+
+
+/// 托管的 dsh 候选文件名（与 dsh_candidates 的系统命名保持一致）。
+#[cfg(windows)]
+fn managed_dsh_names() -> Vec<&'static str> {
+    vec!["dsh", "dsh.exe", "dsh.cmd", "dsh.bat"]
+}
+
+#[cfg(not(windows))]
+fn managed_dsh_names() -> Vec<&'static str> {
+    vec!["dsh"]
+}
+
+
+/// 判定当前生效 dsh 的来源，用于启动页如实显示「内置 / 系统 / 自定义」。
+///
+/// 优先级与 `dsh_candidates` 一致：先看是否 DSH_BIN 显式指定，再看是否落在
+/// 应用托管的 runtime 目录内，其余视为系统 PATH。路径统一做规范化比较，
+/// 避免 Windows 盘符大小写、`./` 等差异导致误判成系统 dsh。
+pub(crate) fn dsh_source(app: &AppHandle, command: Option<&DshCommand>) -> RuntimeSource {
+    let Some(command) = command else {
+        return RuntimeSource::System;
+    };
+    let program = normalize_path(&command.program);
+
+    if let Some(value) = env::var_os("DSH_BIN") {
+        let explicit = normalize_path(&PathBuf::from(value));
+        if !explicit.as_os_str().is_empty() && program == explicit {
+            return RuntimeSource::Custom;
+        }
+    }
+
+    for (_, version_dir) in managed_dsh_version_paths(Some(app)) {
+        let managed = normalize_path(&dsh_executable(&version_dir));
+        if program == managed || program.starts_with(&normalize_path(&version_dir)) {
+            return RuntimeSource::Bundled;
+        }
+    }
+
+    RuntimeSource::System
+}
+
+
+/// 规范化路径用于比较：转为绝对路径并统一大小写（Windows 盘符不敏感）。
+fn normalize_path(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    #[cfg(windows)]
+    {
+        let text = absolute.to_string_lossy().to_lowercase();
+        PathBuf::from(text)
+    }
+    #[cfg(not(windows))]
+    {
+        absolute
+    }
 }
 
 // `--no-open` was added to the web profile after the first bundled dsh
@@ -974,6 +1052,18 @@ pub(crate) fn snapshot(state: &HarnessState) -> HarnessStatus {
         url,
         pid,
         dsh_path,
+        // 本次进程实际加载的 profile：安全模式回退到 web 基线时与用户选择不同，
+        // 前端据此提示「实际运行的是 web」。
+        profile: running
+            .then(|| {
+                state
+                    .running_profile
+                    .lock()
+                    .ok()
+                    .map(|profile| profile.clone())
+                    .filter(|profile| !profile.is_empty())
+            })
+            .flatten(),
         exit_code: state.last_exit_code.lock().ok().and_then(|code| *code),
         error: state.last_error.lock().ok().and_then(|error| error.clone()),
         last_event_at: {
@@ -1097,7 +1187,11 @@ pub(crate) async fn start_harness_inner(
     set_exit_code(state, None);
 
     let Some(command) = dsh_command(app) else {
-        let message = "未找到 dsh 可执行文件。请先点击“安装并启动”，或设置 DSH_BIN 环境变量。";
+        let message = if prefer_bundled_runtime(app) {
+            "已开启「优先使用内置运行时」，但未找到内置 dsh。请在设置中执行“安装运行时”，或关闭该开关后使用系统 dsh。"
+        } else {
+            "未找到 dsh 可执行文件。请先点击“安装并启动”，或设置 DSH_BIN 环境变量。"
+        };
         set_last_error(state, Some(message.to_string()));
         emit_log(app, &state.logs, "desk", message);
         return Err(message.to_string());
@@ -1190,6 +1284,12 @@ pub(crate) async fn start_harness_inner(
             .map(|guard| guard.clone())
             .unwrap_or_else(|_| "web".to_string())
     };
+    // 记录本次实际启动用的 profile：安全模式会把 profile 强制拉回 web 基线，
+    // 前端要靠它区分「用户选的」与「真正在跑的」，否则界面显示的当前 Profile
+    // 与 Harness 实际加载的可能不是同一个。
+    if let Ok(mut guard) = state.running_profile.lock() {
+        *guard = profile.clone();
+    }
     // 假定为 web 型 profile：统一带 --port / --no-open 启动并走 web 探活。
     // 若 dsh 因 `unknown option '--port'` 立即退出（CLI 型 profile，如 wall-acp /
     // tui），会在探活阶段探测到并优雅停止、置 last_profile_is_web=false，崩溃守护
@@ -2456,7 +2556,7 @@ pub(crate) fn list_profile_plugins(name: String) -> Result<serde_json::Value, St
     Ok(serde_json::json!({ "profile": name, "plugins": items }))
 }
 
-/// C3 能力快照：列出本机已安装的 dsh 技能。
+/// C3 能力快照：列出当前生效上下文里已安装的 dsh 技能。
 ///
 /// 目录约定来自 `@deepseek-ai/dsh-skill-filesystem` 的 user-dsh 根：`<dshHome>/skills`。
 /// 一级目录里的 `<name>/SKILL.md` 与平铺的 `<name>.md` 各算一个技能（刻意不递归，
@@ -2464,13 +2564,27 @@ pub(crate) fn list_profile_plugins(name: String) -> Result<serde_json::Value, St
 /// `version` 作为版本；能力项必须有版本，frontmatter 未声明 version 的技能返回 null，
 /// 前端会跳过它而不是上传一条「无版本」能力。
 /// 目录不存在是正常空状态，返回空数组而不是报错。
+///
+/// **工作台隔离**：工作台不是「profile 之上的一层无关上下文」——启用工作台时
+/// 物化出的 patch 会把技能发现根指向工作台自有目录并关掉默认根
+/// （`includeDefaultRoots: false`），dsh 实际只看得到工作台目录里的技能。
+/// 因此传入 `workspace_code` 时按工作台目录读；工作台没配置技能（目录不存在）
+/// 才回退全局根，与 patch 的实际行为一致。
+///
+/// 返回的 `source` 标明技能来自 `workspace` 还是 `global`，前端据此提示用户。
 #[tauri::command]
-pub(crate) fn list_installed_skills() -> Result<serde_json::Value, String> {
+pub(crate) fn list_installed_skills(workspace_code: Option<String>) -> Result<serde_json::Value, String> {
     let home = home_directory().unwrap_or_else(|| PathBuf::from("."));
     let dsh_home = env::var_os("DSH_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".dsh"));
-    let root = dsh_home.join("skills");
+    let (root, source) = match workspace_code
+        .as_deref()
+        .and_then(crate::workspace::workspace_skills_root)
+    {
+        Some(dir) => (dir, "workspace"),
+        None => (dsh_home.join("skills"), "global"),
+    };
     let mut skills: Vec<serde_json::Value> = Vec::new();
     if let Ok(entries) = fs::read_dir(&root) {
         for entry in entries.flatten() {
@@ -2506,6 +2620,7 @@ pub(crate) fn list_installed_skills() -> Result<serde_json::Value, String> {
     skills.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     Ok(serde_json::json!({
         "root": root.to_string_lossy().to_string(),
+        "source": source,
         "skills": skills,
     }))
 }

@@ -86,6 +86,8 @@ fn main() {
             "set_active_workspace",
             "get_active_workspace",
             "log_debug_message",
+            "get_runtime_preference",
+            "set_runtime_preference",
         ]),
     ))
     .expect("failed to run tauri-build");

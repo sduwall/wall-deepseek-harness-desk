@@ -10,14 +10,25 @@ export interface HarnessStatus {
   pid?: number;
   port?: number;
   dsh_path?: string;
+  /** 本次 dsh 进程实际加载的 profile（安全模式回退时与用户选择不同） */
+  profile?: string;
   error?: string;
   last_event_at?: number;
 }
+
+/** dsh 来源：bundled=应用安装托管 / system=系统 PATH / custom=DSH_BIN 指定 */
+export type RuntimeSource = "bundled" | "system" | "custom";
 
 export interface RuntimeStatus {
   available?: boolean;
   installing?: boolean;
   version?: string;
+  /** 当前实际生效的 Node 版本（探测不到为空串），不再是内置目标版本常量 */
+  node_version?: string;
+  /** dsh 来源分类 */
+  source?: RuntimeSource;
+  /** source === "bundled" 的派生标记 */
+  managed?: boolean;
   runtime_root?: string;
   path?: string;
   message?: string;
@@ -153,8 +164,10 @@ export interface ProfilePlugins {
   plugins: PluginInfo[];
 }
 
-// C3 能力快照：dsh 本机已安装的技能（<dshHome>/skills，见 dsh-skill-filesystem）。
-// version 取自 SKILL.md frontmatter；为 null 表示该技能无版本，快照会跳过它。
+// C3 能力快照：当前生效上下文里已安装的技能。
+//
+// 普通 Profile 模式读全局根 <dshHome>/skills；启用工作台时读工作台自有目录
+// <dshHome>/workspaces/<code>/skills（隔离层把发现根指向那里并关掉了默认根）。
 export interface InstalledSkill {
   name: string;
   version: string | null;
@@ -163,7 +176,36 @@ export interface InstalledSkill {
 
 export interface InstalledSkills {
   root: string;
+  /** 技能来源：workspace=工作台隔离目录，global=全局目录。 */
+  source?: "workspace" | "global" | string;
   skills: InstalledSkill[];
+}
+
+/**
+ * 能力快照上报结果。
+ *
+ * 面板手动上报时据此渲染文案；切换 profile / 工作台后的自动上报只关心 ok 与
+ * error（失败静默，不打扰用户）。
+ */
+export interface CapabilitySnapshotReport {
+  ok: boolean;
+  /** 上报时带的「环境」值：普通模式是 profile 名，工作台模式是 `profile@工作台码`。 */
+  profile: string;
+  /** 上报的能力项总数。 */
+  itemCount: number;
+  pluginCount: number;
+  skillCount: number;
+  /** 因缺版本被跳过的能力项数。 */
+  skipped: number;
+  /**
+   * true = 采集到了能力但全部缺有效版本，因此**没有**发请求。
+   *
+   * 空快照会把服务端该环境的在用清单整体清零，这种情况必须让用户知道
+   * 「本次没上报」，而不是显示成「上报成功但 0 项」。
+   */
+  allSkipped?: boolean;
+  /** 失败原因（ok=false 时有值）。 */
+  error?: string;
 }
 
 // C3 市场：`install_plugin` 命令的结果。失败也返回（而非抛错），让面板能内联展示原因。

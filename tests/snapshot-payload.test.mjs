@@ -27,16 +27,22 @@ const problems = [];
 const expect = (condition, message) => { if (!condition) problems.push(message); };
 
 // 1) 旧的非白名单清洗必须彻底移除。
-expect(!panel.includes("replace(/[^0-9.]/g"), "仍在用「删掉所有非数字点字符」拼假版本");
-expect(panel.includes("normalizeCapVersion"), "快照未使用 semver 白名单清洗");
+// 快照采集逻辑已收敛到 store（面板手动上报与切换后的自动上报共用同一份口径），
+// 下面这些断言盯的是 store 里的实现位置。
+expect(!panel.includes("replace(/[^0-9.]/g") && !store.includes("replace(/[^0-9.]/g"),
+  "仍在用「删掉所有非数字点字符」拼假版本");
+expect(store.includes("normalizeCapVersion"), "快照未使用 semver 白名单清洗");
 expect(api.includes("export function normalizeCapVersion"), "缺少导出的 normalizeCapVersion");
 expect(api.includes("NON_VERSION_SPEC"), "缺少 file:/link:/workspace: 规格拦截");
 // 1b) 能力项必须有版本：依赖规格不是版本，优先用已安装包的真实版本；
 //     读不到版本的项跳过并计数，全部缺版本时不发请求（空快照会误清服务端清单）。
-expect(!panel.includes('?? ""'), "仍在上传「无版本」空串");
-expect(panel.includes("installedVersion ?? p.version"), "未优先使用已安装包的真实版本");
-expect(panel.includes("skipped += 1"), "无版本项未跳过并计数");
-expect(panel.includes("if (candidates.length > 0 && items.length === 0)"),
+// 断言只盯快照函数体：store 里别处（如 toast 文案）出现 `?? ""` 是正常的。
+const snapshotFnStart = store.indexOf("const reportCapabilitySnapshot");
+const snapshotFn = store.slice(snapshotFnStart, snapshotFnStart + 4000);
+expect(!snapshotFn.includes('?? ""'), "仍在上传「无版本」空串");
+expect(store.includes("installedVersion ?? p.version"), "未优先使用已安装包的真实版本");
+expect(store.includes("skipped += 1"), "无版本项未跳过并计数");
+expect(store.includes("if (candidates.length > 0 && items.length === 0)"),
   "全部缺版本时未阻止空快照误清服务端清单");
 expect(panel.includes("capability.snapshotSkipped") && panel.includes("capability.snapshotAllSkipped"),
   "结果条未提示跳过数 / 全部跳过");
@@ -86,23 +92,31 @@ expect(dsh.includes("fn parse_skill_frontmatter"), "缺少 SKILL.md frontmatter 
 expect(dsh.includes("SKILL.md") && dsh.includes("skills"), "技能扫描未遵循 dsh-skill-filesystem 目录约定");
 expect(lib.includes("dsh::list_installed_skills"), "技能命令未注册到 invoke_handler");
 expect(store.includes("listInstalledSkills"), "store 未暴露 listInstalledSkills");
-expect(panel.includes("listInstalledSkills()"), "快照未采集技能");
-expect(panel.includes('capKind: "SKILL"'), "技能项未标记为 SKILL");
+// 技能采集按当前生效上下文取：普通模式读全局根，工作台模式读工作台隔离目录。
+expect(store.includes('call("list_installed_skills", { workspaceCode: code })'),
+  "技能采集未带上工作台码，后端无法按隔离层选目录");
+expect(store.includes('capKind: "SKILL"'), "技能项未标记为 SKILL");
 
 // 4) 核心运行时过滤 + 结果条区分插件/技能数量。
-expect(panel.includes("!p.protected"), "未过滤 dsh-base 等保护项");
-expect(panel.includes('!p.name.startsWith("@deepseek-ai/")'), "未过滤 @deepseek-ai 运行时");
-expect(panel.includes("plugins: pluginCount") && panel.includes("skills: items.length - pluginCount"),
+expect(store.includes("!p.protected"), "未过滤 dsh-base 等保护项");
+expect(store.includes('!p.name.startsWith("@deepseek-ai/")'), "未过滤 @deepseek-ai 运行时");
+expect(panel.includes("plugins: report.pluginCount") && panel.includes("skills: report.skillCount"),
   "反馈条未分别统计插件与技能");
+expect(store.includes('pluginCount: items.filter((it) => it.capKind === "PLUGIN").length'),
+  "上报结果未统计插件数量");
+expect(store.includes('skillCount: items.filter((it) => it.capKind === "SKILL").length'),
+  "上报结果未统计技能数量");
 expect(i18n.includes("{plugins}") && i18n.includes("{skills}"), "i18n 缺少插件/技能分项文案");
 expect(i18n.includes('"capability.snapshotOk"'), "i18n 缺少上报成功文案");
 
 // 5) 快照必须带当前 dsh 环境（Profile），否则同机器切换环境会互相覆盖。
+// 上报逻辑已收敛到 store（面板手动上报与切换后的自动上报共用同一份口径）。
 expect(api.includes("uploadUsed: (items: CapUsageItem[], profile: string)"),
   "uploadUsed 未接收 profile 参数");
 expect(api.includes("body: { items, profile }"), "上报请求体未携带 profile");
-expect(panel.includes("const profile = state.activeProfile"), "面板未读取当前激活 Profile");
-expect(panel.includes("capabilityApi.uploadUsed(items, profile)"), "面板上报未传 Profile");
+expect(store.includes("const profileName = override?.profile ?? s.activeProfile"),
+  "上报未读取当前激活 Profile");
+expect(store.includes("capabilityApi.uploadUsed(items, profile)"), "上报未传 Profile");
 expect(i18n.includes("{profile}"), "结果条文案未显示环境名");
 
 console.log(problems.length ? `PROBLEMS:\n  ${problems.join("\n  ")}` : "SNAPSHOT PAYLOAD OK ✓");
