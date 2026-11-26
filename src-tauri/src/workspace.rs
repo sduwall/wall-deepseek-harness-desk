@@ -28,20 +28,26 @@ use crate::dsh_profile_dump;
 const ENTRY_SKILL_FILESYSTEM: &str = "skill-filesystem";
 /// dsh entry id：JSONL 会话持久化后端（会话文件根目录由 config.root 决定）。
 const ENTRY_SESSION_PERSISTENCE: &str = "session-persistence-jsonl";
+/// dsh entry id：Langfuse 会话遥测后端（由 @sduwall/dsh-langfuse 的 patch 插入）。
+/// 属于可观测性基础设施：工作台白名单裁剪不得禁用，否则 trace 静默丢失。
+const ENTRY_SESSION_TELEMETRY_LANGFUSE: &str = "session-telemetry-langfuse";
 
 /// 不参与「白名单裁剪」的**基础设施类 entry**。
 ///
-/// 这些 entry 承载的是工作台运行所必需的能力（会话存储、宿主 web 服务），
-/// 而非「可按场景取舍的插件」。若把它们一并禁用：
+/// 这些 entry 承载的是工作台运行所必需的能力（会话存储、宿主 web 服务、
+/// 可观测性上报），而非「可按场景取舍的插件」。若把它们一并禁用：
 ///
 /// * `session-persistence-jsonl` 被禁用 → 会话根本不落盘，root 重定向形同虚设，
 ///   工作台之间不再有「各自独立会话」可言；
-/// * `webserver` 被禁用 → 桌面端 iframe 连不上后端，客户端直接不可用。
+/// * `webserver` 被禁用 → 桌面端 iframe 连不上后端，客户端直接不可用；
+/// * `session-telemetry-langfuse` 被禁用 → 工作台模式下 Langfuse trace 静默丢失，
+///   而遥测后端不在业务白名单里，必然会被误裁。
 ///
 /// 因此白名单裁剪只作用于「业务插件」，基础设施 entry 恒定启用，
 /// 其隔离靠 config 重定向（root / customSkillDirs）而非 disabled。
 const INFRASTRUCTURE_ENTRY_IDS: &[&str] = &[
     ENTRY_SESSION_PERSISTENCE,
+    ENTRY_SESSION_TELEMETRY_LANGFUSE,
     "webserver",
     "web-runtime",
     "api-remotes",
@@ -717,6 +723,49 @@ mod tests {
             disabled,
             vec!["tool-pwsh".to_string()],
             "只应禁用白名单外的业务插件"
+        );
+    }
+
+    /// Langfuse 遥测后端由插件 patch 插入到 profile 顶层，绝不会写进业务插件
+    /// 白名单；若被白名单裁剪禁用，工作台模式下 trace 会静默丢失且无从察觉。
+    /// 顶层裁剪（fallback 清单）与 dump 清单两条路径都必须豁免它。
+    #[test]
+    fn langfuse_telemetry_entry_is_never_disabled() {
+        let dir = PathBuf::from("/tmp/ws");
+        let known = vec![
+            "session-telemetry-langfuse".to_string(),
+            "session-persistence-jsonl".to_string(),
+            "tool-bash".to_string(),
+        ];
+        let allowed = vec!["tool-bash".to_string()];
+
+        // 路径一：顶层裁剪，清单来自 fallback（白名单并集）。
+        let (yaml, disabled) = build_patch_yaml(&dir, &allowed, &known, &[]);
+        assert!(
+            !disabled.iter().any(|d| d == "session-telemetry-langfuse"),
+            "Langfuse 遥测后端不应进入禁用集：{disabled:?}"
+        );
+        assert!(
+            !yaml.contains("- id: session-telemetry-langfuse\n  disabled"),
+            "不应写出禁用 Langfuse 的 patch 行：{yaml}"
+        );
+
+        // 路径二：带 dump 的裁剪（真实清单来源），同样不得禁用它。
+        let dump = "- id: session-telemetry-langfuse\n  name: dsh-langfuse\n";
+        let (yaml2, disabled2) = build_patch_yaml_with_dump(
+            &dir,
+            &allowed,
+            &known,
+            &[],
+            Some(dump),
+        );
+        assert!(
+            !disabled2.iter().any(|d| d == "session-telemetry-langfuse"),
+            "dump 清单路径下 Langfuse 也不应被禁用：{disabled2:?}"
+        );
+        assert!(
+            !yaml2.contains("- id: session-telemetry-langfuse\n  disabled"),
+            "dump 清单路径不应写出禁用 Langfuse 的 patch 行：{yaml2}"
         );
     }
 }

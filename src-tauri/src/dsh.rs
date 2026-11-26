@@ -699,6 +699,8 @@ pub(crate) fn spawn_dsh_with_patches(
     port_patch: Option<&Path>,
     extra_patches: &[PathBuf],
     app: &AppHandle,
+    workspace_code: &str,
+    client_id: &str,
 ) -> std::io::Result<Child> {
     let is_windows_script = cfg!(windows)
         && command
@@ -736,11 +738,16 @@ pub(crate) fn spawn_dsh_with_patches(
         port_patch,
         extra_patches,
     );
+    // Langfuse 可观测：注入多租户上下文与用户配置。插件读取这些环境变量，
+    // 桌面壳不做埋点。密钥只进 dsh 子进程环境，不写 patch、不进日志。
+    let langfuse_vars = crate::langfuse::langfuse_env_vars(app, profile, workspace_code, client_id);
+
     process
         .args(&arguments)
         .current_dir(home_directory().unwrap_or_else(|| PathBuf::from(".")))
         .env("PATH", process_path(&command.program, app))
         .env("NODE_OPTIONS", node_options)
+        .envs(langfuse_vars)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1327,12 +1334,16 @@ pub(crate) async fn start_harness_inner(
     // 隔离由物化时生成的 cordis patch 层（--patch）兑现。安全模式下不套用工作台，
     // 始终以干净的 web 基线恢复。
     let mut workspace_patches: Vec<PathBuf> = Vec::new();
-    if !safe {
-        let workspace_code = state
+    let workspace_code = if safe {
+        String::new()
+    } else {
+        state
             .active_workspace
             .lock()
             .map(|guard| guard.clone())
-            .unwrap_or_default();
+            .unwrap_or_default()
+    };
+    if !safe {
         if !workspace_code.trim().is_empty() {
             match crate::workspace::workspace_patch_path(workspace_code.clone()) {
                 Some(patch) => {
@@ -1356,6 +1367,7 @@ pub(crate) async fn start_harness_inner(
         }
     }
 
+    let client_id = crate::cloud::local_client_id(app);
     let mut child = spawn_dsh_with_patches(
         &command,
         &profile,
@@ -1363,6 +1375,8 @@ pub(crate) async fn start_harness_inner(
         port_patch.as_deref(),
         &workspace_patches,
         app,
+        &workspace_code,
+        &client_id,
     )
     .map_err(|error| {
         state.port.store(0, Ordering::Relaxed);

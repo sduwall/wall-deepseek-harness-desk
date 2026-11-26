@@ -88,6 +88,8 @@ fn main() {
             "log_debug_message",
             "get_runtime_preference",
             "set_runtime_preference",
+            "get_langfuse_config",
+            "set_langfuse_config",
         ]),
     ))
     .expect("failed to run tauri-build");

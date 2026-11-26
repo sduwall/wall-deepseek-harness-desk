@@ -9,6 +9,7 @@ mod util;
 pub mod dsh;
 pub mod dsh_profile_dump;
 mod runtime;
+mod langfuse;
 pub mod cloud;
 pub mod sso;
 pub mod sync;
@@ -239,6 +240,8 @@ pub fn run() {
             runtime::install_runtime,
             runtime::get_runtime_preference,
             runtime::set_runtime_preference,
+            langfuse::get_langfuse_config,
+            langfuse::set_langfuse_config,
             update::check_app_update,
             update::install_app_update,
             update::check_dsh_update,

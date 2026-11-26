@@ -52,6 +52,7 @@ const TABS = [
   { id: "profiles", labelKey: "tabs.profiles", glyph: "M12 2l-8 4 8 4 8-4-8-4zM4 10l8 4 8-4M4 14l8 4 8-4" },
   { id: "workspaces", labelKey: "tabs.workspaces", glyph: "M3 4h7v6H3zM11 4h6v3h-6zM11 9h6v7h-6zM3 12h7v4H3z" },
   { id: "cloud", labelKey: "tabs.cloud", glyph: "M7 16a4 4 0 0 1-.8-7.9A5 5 0 0 1 16 7.5 3.5 3.5 0 0 1 15.5 16H7z" },
+  { id: "observability", labelKey: "tabs.observability", glyph: "M3 17.5 7.5 11l3 3L14 8l3 4.5M3.5 3.5h13v13h-13z" },
   { id: "advanced", labelKey: "tabs.advanced", glyph: "M3.2 5.2h13.6M3.2 10h13.6M3.2 14.8h13.6" },
   { id: "about", labelKey: "tabs.about", glyph: "M10 10m-7 0a7 7 0M10 9.1v4.2M10 6.5h.01" },
 ] as const;
@@ -1105,6 +1106,175 @@ function CloudTab() {
   );
 }
 
+interface LangfuseConfigView {
+  enabled: boolean;
+  mode: string;
+  host: string;
+  public_key: string;
+  secret_key: string;
+  include_input: boolean;
+}
+
+function LangfuseTab() {
+  const { t, call } = useHarness();
+  const [config, setConfig] = useState<LangfuseConfigView>({
+    enabled: false,
+    mode: "DISABLED",
+    host: "",
+    public_key: "",
+    secret_key: "",
+    include_input: false,
+  });
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const loaded = (await call("get_langfuse_config")) as LangfuseConfigView;
+        if (alive) setConfig(loaded);
+      } catch (e) {
+        if (alive) setErr(t("langfuse.loadFail", { msg: String(e) }));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [call, t]);
+
+  function update<K extends keyof LangfuseConfigView>(key: K, value: LangfuseConfigView[K]) {
+    setConfig((prev) => ({ ...prev, [key]: value }));
+    setMsg(null);
+  }
+
+  async function save() {
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const saved = (await call("set_langfuse_config", { config })) as LangfuseConfigView;
+      setConfig(saved);
+      setMsg(t("langfuse.saved"));
+    } catch (e) {
+      setErr(t("langfuse.saveFail", { msg: String(e) }));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="settings-page" data-settings-page="observability" role="tabpanel">
+      <div className="settings-list">
+        <div className="settings-section-heading">{t("langfuse.title")}</div>
+        <p className="setting-note">{t("langfuse.sectionDesc")}</p>
+        <div className="settings-group">
+          <label className="setting-row">
+            <span>
+              <strong>{t("langfuse.enable")}</strong>
+            </span>
+            <span className="setting-row-inline">
+              <input
+                type="checkbox"
+                id="langfuse-enabled"
+                checked={config.enabled}
+                onChange={(e) => update("enabled", e.target.checked)}
+              />
+            </span>
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("langfuse.mode")}</strong>
+            </span>
+            <span className="setting-row-inline">
+              <select
+                id="langfuse-mode"
+                value={config.mode}
+                onChange={(e) => update("mode", e.target.value)}
+              >
+                <option value="FULL">{t("langfuse.mode.full")}</option>
+                <option value="FEEDBACK_ONLY">{t("langfuse.mode.feedback")}</option>
+                <option value="DISABLED">{t("langfuse.mode.disabled")}</option>
+              </select>
+            </span>
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("langfuse.host")}</strong>
+            </span>
+            <span className="setting-row-inline">
+              <input
+                type="text"
+                id="langfuse-host"
+                placeholder={t("langfuse.hostPlaceholder")}
+                value={config.host}
+                onChange={(e) => update("host", e.target.value)}
+              />
+            </span>
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("langfuse.publicKey")}</strong>
+            </span>
+            <span className="setting-row-inline">
+              <input
+                type="text"
+                id="langfuse-public-key"
+                value={config.public_key}
+                onChange={(e) => update("public_key", e.target.value)}
+              />
+            </span>
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("langfuse.secretKey")}</strong>
+            </span>
+            <span className="setting-row-inline">
+              <input
+                type="password"
+                id="langfuse-secret-key"
+                placeholder={t("langfuse.secretPlaceholder")}
+                value={config.secret_key}
+                onChange={(e) => update("secret_key", e.target.value)}
+              />
+            </span>
+          </label>
+          <label className="setting-row stacked">
+            <span>
+              <strong>{t("langfuse.includeInput")}</strong>
+              <small>{t("langfuse.includeInputHint")}</small>
+            </span>
+            <span className="setting-row-inline">
+              <input
+                type="checkbox"
+                id="langfuse-include-input"
+                checked={config.include_input}
+                onChange={(e) => update("include_input", e.target.checked)}
+              />
+            </span>
+          </label>
+          <p className="setting-note">{t("langfuse.contextHint")}</p>
+          <div className="setting-row stacked">
+            <div className="setting-actions">
+              <button
+                className="toolbar-button"
+                id="langfuse-save-button"
+                disabled={busy}
+                onClick={() => void save()}
+              >
+                {busy ? t("langfuse.saving") : t("langfuse.save")}
+              </button>
+            </div>
+            {msg ? <small style={{ color: "var(--green)" }}>{msg}</small> : null}
+            {err ? <small style={{ color: "var(--danger)" }}>{err}</small> : null}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function AdvancedTab() {
   const { state, t, installRuntime, refreshRuntime, openRuntimeDirectory, openLogsDirectory, setMemorySaver, setMemorySaverUnfocus, setMemorySaverRecycle, setNotifyEnabled, setNotifyTask, setNotifyInteraction, setPreferBundled } =
     useHarness();
@@ -1281,6 +1451,7 @@ export function SettingsPanel() {
           {tab === "profiles" && <ProfilesTab />}
           {tab === "workspaces" && <WorkspacePanel />}
           {tab === "cloud" && <CloudTab />}
+          {tab === "observability" && <LangfuseTab />}
           {tab === "advanced" && <AdvancedTab />}
           {tab === "about" && <AboutTab />}
         </div>
