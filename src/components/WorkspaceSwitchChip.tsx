@@ -4,6 +4,28 @@ import { useWorkspaceSwitch } from "../lib/useWorkspaceSwitch";
 import { useHarness } from "../store";
 
 /**
+ * 判断 dsh 对话页是否「已经开始对话」（有用户发出的消息）。
+ *
+ * 依据 dsh-client-ui-chat 源码的稳定 DOM 标记：
+ *   - `[data-message-bubble]`：UserContent 在 showBubble 时渲染的用户消息气泡，
+ *     只有用户真的发出消息才存在；空会话/新建任务页绝对没有。
+ *   - `[data-chat-turn]`：ChatGroupSeat / ChatNodeSeat 的对话轮次节点。
+ * 用 querySelector 而非 class（CSS module class 带 hash，不稳定）。
+ * 抽出为纯函数，便于契约测试用最小 DOM 替身锁住判据。
+ */
+export function detectConversationActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  try {
+    return (
+      doc.querySelector("[data-message-bubble]") !== null ||
+      doc.querySelector("[data-chat-turn]") !== null
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 主界面顶部的工作台切换胶囊。
  *
  * 「标准模式」(agent preset) 下拉是 dsh web UI 在 iframe 内渲染的，客户端不往
@@ -34,6 +56,10 @@ export function WorkspaceSwitchChip() {
   // 在 DOM 里，定位会把它贴到模态面板上（表现为浮在设置页某个按钮旁）。
   // 这里主动读 iframe DOM 找模态，模态存在时整块隐藏。
   const [frameModalOpen, setFrameModalOpen] = useState(false);
+  // 对话已开始（iframe 内有用户消息气泡/对话轮次）时隐藏胶囊：切换工作台会重启
+  // Harness、丢弃当前会话，因此对话进行中不应再暴露切换入口。检测与模态共用
+  // alignToPresetSeat 里的同一次 DOM 读取 + MutationObserver，不额外轮询。
+  const [conversationActive, setConversationActive] = useState(false);
   // 当前启用的工作台码与工作台列表都来自全局 store，与「设置 → 工作台」面板共用。
   // 面板切过工作台后胶囊无需自行轮询后端，两处显示天然一致。
   const activeCode = state.activeWorkspace;
@@ -56,6 +82,8 @@ export function WorkspaceSwitchChip() {
         // 因此用它判断「iframe 内有遮住内容的模态」，此时不应再贴定位。
         const modal = doc.querySelector('[aria-modal="true"]');
         setFrameModalOpen(modal !== null);
+        // 同一帧里顺带判断对话是否已开始，避免再挂一个 observer / 定时器。
+        setConversationActive(detectConversationActive(doc));
         if (modal) {
           const chip = chipRef.current;
           if (chip) delete chip.dataset.anchored;
@@ -72,6 +100,8 @@ export function WorkspaceSwitchChip() {
       }
     } catch {
       // iframe 尚未加载完成或跨域时读不到 contentDocument，维持兜底定位。
+      // 对话态无法判定时按「未开始」处理，避免 iframe 重载后胶囊永久隐藏。
+      setConversationActive(false);
     }
     // 胶囊在模态打开时已被整块隐藏，DOM 不在树上，无需（也无法）再定位。
     const chip = chipRef.current;
@@ -142,11 +172,19 @@ export function WorkspaceSwitchChip() {
     if (frameModalOpen) setOpen(false);
   }, [frameModalOpen]);
 
+  // 对话开始（胶囊即将隐藏）时收起菜单，避免隐藏后菜单状态残留。
   useEffect(() => {
-    if (overlayOpen || frameModalOpen) return;
+    if (conversationActive) {
+      setOpen(false);
+      setConfirmingCode(null);
+    }
+  }, [conversationActive]);
+
+  useEffect(() => {
+    if (overlayOpen || frameModalOpen || conversationActive) return;
     const raf = requestAnimationFrame(alignToPresetSeat);
     return () => cancelAnimationFrame(raf);
-  }, [overlayOpen, frameModalOpen, alignToPresetSeat]);
+  }, [overlayOpen, frameModalOpen, conversationActive, alignToPresetSeat]);
 
   // 工作台列表由 store 统一维护：面板已加载过则直接复用，未加载时补拉一次。
   // 展开菜单时刷新，保证面板改过数据后下次展开即为最新。
@@ -229,10 +267,12 @@ export function WorkspaceSwitchChip() {
     }
   }
 
-  // 只在对话页展示：客户端覆盖面板打开（离开对话页），或 dsh 在 iframe 内
-  // 打开了模态对话框（设置 / 插件等）时整块隐藏——两种情况下面板都会盖住
-  // iframe，胶囊若还浮在上面会显得突兀（且会贴到对话框的按钮旁）。
-  if (overlayOpen || frameModalOpen) return null;
+  // 只在「空会话/新建任务」页展示。以下情况整块隐藏：
+  //   1. 客户端覆盖面板打开（离开对话页）；
+  //   2. dsh 在 iframe 内打开模态对话框（设置 / 插件等），面板盖住 iframe；
+  //   3. 对话已开始——切换工作台会重启 Harness、丢弃当前会话，因此对话进行中
+  //      不再暴露切换入口；回到新任务页（消息气泡消失）后自动恢复显示。
+  if (overlayOpen || frameModalOpen || conversationActive) return null;
 
   return (
     <>

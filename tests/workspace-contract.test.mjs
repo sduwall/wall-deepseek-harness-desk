@@ -376,12 +376,16 @@ check(chip.includes('querySelector(\'[aria-modal="true"]\')'),
   "胶囊应检测 iframe 内的模态对话框");
 check(chip.includes("setFrameModalOpen(modal !== null)"),
   "胶囊应把 iframe 内模态的开关状态记下来");
-check(chip.includes("if (overlayOpen || frameModalOpen) return null"),
-  "iframe 内模态打开时胶囊应整块隐藏");
+check(chip.includes("if (overlayOpen || frameModalOpen || conversationActive) return null"),
+  "iframe 内模态打开或对话已开始时胶囊应整块隐藏");
+check(chip.includes('doc.querySelector("[data-message-bubble]")'),
+  "对话开始应检测用户消息气泡 data-message-bubble");
+check(chip.includes('doc.querySelector("[data-chat-turn]")'),
+  "对话开始应检测对话轮次 data-chat-turn");
 check(chip.includes("if (frameModalOpen) setOpen(false)"),
   "iframe 内模态打开时应收起已展开的菜单");
-check(chip.includes("[overlayOpen, frameModalOpen, alignToPresetSeat]"),
-  "模态关闭后应重新对齐胶囊（内联坐标随卸载丢失）");
+check(chip.includes("[overlayOpen, frameModalOpen, conversationActive, alignToPresetSeat]"),
+  "模态/对话关闭后应重新对齐胶囊（内联坐标随卸载丢失）");
 // 裸 profile 值（如 wall）容易被当成默认项，列表每行都要显式写「Profile：xxx」。
 check(chip.includes('t("workspaces.profileTag", { profile: workspace.profileCode })'),
   "工作台列表每行应显式标注所属 Profile");
