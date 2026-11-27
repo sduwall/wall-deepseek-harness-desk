@@ -456,7 +456,19 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   const patch = (partial: Partial<StoreState>) =>
     setState((prev) => ({ ...prev, ...partial }));
 
-  const t = makeTranslator(state.lang);
+  // `t` 必须是稳定引用：设置页等组件以 [call, t] 作为加载 effect 的依赖。
+  // makeTranslator 每次调用都返回新闭包；若直接作为 t 暴露，状态轮询（每 2.5s
+  // 一次 patch({status})）会让 Provider 重渲染 → t 引用变化 → 加载 effect 重跑 →
+  // 用后端旧配置覆盖用户正在编辑的开关/输入框（表现为按钮点不动、输入被清空）。
+  // 与 `call` 采用同样的 ref 模式：函数身份不变，内部经 ref 读取最新语言。
+  const currentTranslator = makeTranslator(state.lang);
+  const translatorRef = useRef(currentTranslator);
+  translatorRef.current = currentTranslator;
+  const t = useCallback(
+    (key: string, vars?: Record<string, string | number>): string =>
+      translatorRef.current(key, vars),
+    [],
+  );
 
   function errorMessage(error: unknown): string {
     if (typeof error === "string") return error;
@@ -473,9 +485,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   // `call` 必须是稳定引用：多处 useEffect 以 [call] 作为依赖（如启动登录门
   // 判定、设置页拉取云端版本）。若每次渲染都重建函数，这些副作用会随状态轮询
   // （每 2.5s 一次）反复重跑，导致登录门在「检查中 / 已登录」之间来回闪烁。
-  // 这里用 ref 读取最新翻译函数，使 call 的身份在整个生命周期内保持不变。
-  const translatorRef = useRef(t);
-  translatorRef.current = t;
+  // translatorRef 已在上方建立（与 t 共用），call 身份在整个生命周期内不变。
   const call = useCallback(
     async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
       if (!invoke) throw new Error(translatorRef.current("error.notTauri"));

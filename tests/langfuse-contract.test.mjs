@@ -82,4 +82,31 @@ check(settings.includes('call("set_langfuse_config"'), "设置页必须保存 La
 const i18n = read(join(desk, "src", "i18n.js"));
 check(i18n.includes('"tabs.observability"'), "i18n 必须有 observability 文案");
 
-console.log("Langfuse contract OK: Rust env injection + plugin patch/metadata + settings tab aligned");
+// 4. 设置页输入必须能被编辑：t / call 都得是稳定引用。
+// 背景：状态轮询每 2.5s 触发 Provider 重渲染；若 t 每次都是新闭包，LangfuseTab
+// 的加载 effect（依赖 [call, t]）会每轮重跑，把用户没保存的开关/密钥覆盖回后端
+// 默认值，表现为「按钮点不开、输入框被清空」。修复方式是把 t 做成 useCallback +
+// translatorRef 的稳定引用（与 call 同构）。这里锁住这个不变量，防止回退。
+const store = read(join(desk, "src", "store.tsx"));
+check(
+  /const t = useCallback\([\s\S]*?translatorRef\.current\(key, vars\)[\s\S]*?,\s*\[\]\s*\)/.test(store),
+  "store 的 t 必须是 useCallback(..., []) 稳定引用，经 translatorRef 读最新语言"
+);
+check(
+  /const call = useCallback\([^]*?,\s*\[\]\s*\)/.test(store),
+  "store 的 call 必须是 useCallback(..., []) 稳定引用"
+);
+check(
+  store.includes("translatorRef.current = currentTranslator"),
+  "translatorRef 必须随 state.lang 更新，保证切语言后文案仍最新"
+);
+const loadEffect = settings.slice(
+  settings.indexOf('call("get_langfuse_config")') - 400,
+  settings.indexOf('call("get_langfuse_config")') + 400
+);
+check(
+  loadEffect.includes("}, [call, t])"),
+  "LangfuseTab 加载 effect 依赖必须保持 [call, t]（稳定引用下仅挂载时跑一次）"
+);
+
+console.log("Langfuse contract OK: Rust env injection + plugin patch/metadata + settings tab + stable t/call");
