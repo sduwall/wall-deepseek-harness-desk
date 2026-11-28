@@ -12,6 +12,7 @@ import { SsoGate } from "./components/SsoGate";
 import { AccountChip } from "./components/AccountChip";
 import { NotificationCenter } from "./components/NotificationCenter";
 import { WorkspaceSwitchChip } from "./components/WorkspaceSwitchChip";
+import { AccountMenuGuard } from "./components/AccountMenuGuard";
 
 export function App() {
   return (
@@ -22,6 +23,7 @@ export function App() {
         <AccountChip />
       </div>
       <WorkspaceSwitchChip />
+      <AccountMenuGuard />
       <section className="harness-surface" aria-label="Wall Harness">
         <HarnessFrame />
         <StartupView />
