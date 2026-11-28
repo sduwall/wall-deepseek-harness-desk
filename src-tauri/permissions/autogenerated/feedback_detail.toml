@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-feedback-detail"
+description = "Enables the feedback_detail command without any pre-configured scope."
+commands.allow = ["feedback_detail"]
+
+[[permission]]
+identifier = "deny-feedback-detail"
+description = "Denies the feedback_detail command without any pre-configured scope."
+commands.deny = ["feedback_detail"]

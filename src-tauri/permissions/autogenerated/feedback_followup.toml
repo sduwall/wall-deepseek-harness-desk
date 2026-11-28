@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-feedback-followup"
+description = "Enables the feedback_followup command without any pre-configured scope."
+commands.allow = ["feedback_followup"]
+
+[[permission]]
+identifier = "deny-feedback-followup"
+description = "Denies the feedback_followup command without any pre-configured scope."
+commands.deny = ["feedback_followup"]

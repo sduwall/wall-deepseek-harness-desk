@@ -36,6 +36,7 @@ const filterDto = read(`${MGR}src/main/java/com/dsh/manager/domain/dto/Capabilit
 
 const cloud = read("src-tauri/src/cloud.rs");
 const dsh = read("src-tauri/src/dsh.rs");
+const store = read("src/store.tsx");
 const capabilityApi = read("src/lib/capabilityApi.ts");
 const panel = read("src/components/CapabilityAnalyticsPanel.tsx");
 const settings = read("src/components/SettingsPanel.tsx");
@@ -174,7 +175,9 @@ expect(!i18n.includes("dsh-manager-token-2026"), "i18n 仍残留共享静态令�
 expect(!cloud.includes("DEFAULT_TOKEN"), "cloud.rs 仍残留共享静态令牌常量");
 expect(capabilityApi.includes("uploadUsed: (items: CapUsageItem[], profile: string)"),
   "快照上报未接收 Profile");
-expect(panel.includes("capabilityApi.uploadUsed(items, profile)"), "面板未传当前 Profile");
+// 上报逻辑已从面板搬进 store（与切换 profile / 工作台后的自动上报共用同一份口径），
+// 因此断言 store 里的真实调用点，而不是已废弃的面板内调用。
+expect(store.includes("capabilityApi.uploadUsed(items, profile)"), "store 未把当前 Profile 传给快照上报");
 
 // 客户端标识（2026-11-16 最终口径）：clientId 仍是 MAC，但物理网卡优先，
 // 过滤 WSL/Hyper-V、VPN、蓝牙等虚拟网卡；只有完全没有可用 MAC 才回退 dev- 设备 ID。
@@ -200,7 +203,13 @@ expect(!/UNIQUE KEY `uk_client_cap` \([^)]*client_mac/.test(allTables),
   "client_mac 不应进入快照唯一键");
 expect(!mgrPanel.includes('label="设备"') && !mgrPanel.includes("clientMac"),
   "客户端列表仍在展示冗余的设备列（clientId 已是 MAC）");
-expect(!mgrApi.includes("clientMac"), "管控端前端类型仍声明 clientMac");
+// 类型里保留 clientMac：后端仍会返回该字段（u.client_mac AS clientMac，用于旧 dev- 行迁移），
+// 声明要与后端 VO 对齐；「不展示」是 UI 决策，已由上一条断言覆盖。
+expect(mgrApi.includes("clientMac?: string | null"),
+  "管控端前端类型缺少后端仍返回的 clientMac 字段");
+expect(mgrApi.includes("clientMac") && summaryVo.includes("private String clientMac")
+  && usageItemVo.includes("private String clientMac"),
+  "clientMac 前后端契约不一致（后端 VO 与前端类型须同步）");
 
 // 4) 管控端：按「客户端 + 环境」分行，能看到用户。
 expect(mgrApi.includes("profile: string | null") && mgrApi.includes("userName: string | null"),

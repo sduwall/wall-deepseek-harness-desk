@@ -992,6 +992,189 @@ pub(crate) async fn cloud_release_list(
     cloud_post::<ReleasePage>(&cfg, "/api/v1/client/release/list", body).await
 }
 
+// ============================================================================
+// 用户反馈（双向闭环）
+//
+// 客户端不直接持有任何凭据：令牌由 sso 登录态注入到 CloudConfig.token，
+// 所有请求走 cloud_post 附加 Authorization: Bearer。提交/列表/详情/追评
+// 全部映射到 dsh-manager 的 /api/v1/client/feedback/*，身份由服务端按 token
+// 覆盖，客户端伪造 userId/userName 无效。
+// 返回 serde_json::Value 原样透传给前端，避免两端 DTO 字段重复维护导致漏字段。
+// ============================================================================
+
+/// 反馈模块根路径（含 /api 前缀，客户端直连服务端需完整路径）。
+///
+/// 与服务端 `FeedbackApiPaths.BASE`、管控端前端 `api/feedback.ts` 的 `FEEDBACK_BASE`
+/// （相对 axios baseURL，故不含 /api）保持一致；三方由跨端契约测试校验。
+const FEEDBACK_API: &str = "/api/v1/client/feedback";
+
+/// 提交反馈。payload 由前端组装（rating/content/issueTypes/contact/version/envInfo/fingerprint）。
+#[tauri::command]
+pub(crate) async fn feedback_submit(
+    app: AppHandle,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    cloud_post::<serde_json::Value>(&cfg, &format!("{FEEDBACK_API}/submit"), payload).await
+}
+
+/// 我的反馈列表（服务端按 token sub 隔离，只能看到自己提交的）。
+#[tauri::command]
+pub(crate) async fn feedback_list(
+    app: AppHandle,
+    page: i32,
+    size: i32,
+) -> Result<serde_json::Value, String> {
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    let body = serde_json::json!({ "page": page.max(1), "size": size.max(1).min(50) });
+    cloud_post::<serde_json::Value>(&cfg, &format!("{FEEDBACK_API}/list"), body).await
+}
+
+/// 反馈详情（含对话流，服务端校验归属）。
+#[tauri::command]
+pub(crate) async fn feedback_detail(
+    app: AppHandle,
+    id: i64,
+) -> Result<serde_json::Value, String> {
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    cloud_post::<serde_json::Value>(
+        &cfg,
+        &format!("{FEEDBACK_API}/detail/{id}"),
+        serde_json::json!({}),
+    )
+    .await
+}
+
+/// 用户追评（写入对话流；已处理状态会被服务端自动重开为处理中）。
+#[tauri::command]
+pub(crate) async fn feedback_followup(
+    app: AppHandle,
+    id: i64,
+    content: String,
+) -> Result<serde_json::Value, String> {
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    cloud_post::<serde_json::Value>(
+        &cfg,
+        &format!("{FEEDBACK_API}/followup/{id}"),
+        serde_json::json!({ "content": content }),
+    )
+    .await
+}
+
+/// 上传反馈截图：前端用 FileReader 读出 base64 正文传入，Rust 解码后 multipart POST 到服务端。
+/// 用 base64 而非文件路径，避开 Tauri WebView 的文件路径权限差异；单图≤5MB 前后端双重校验。
+#[tauri::command]
+pub(crate) async fn feedback_upload_attachment(
+    app: AppHandle,
+    feedback_id: i64,
+    file_name: String,
+    mime: String,
+    base64_data: String,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine as _;
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_data.as_bytes())
+        .map_err(|e| format!("图片数据解码失败：{e}"))?;
+    if bytes.is_empty() {
+        return Err("图片文件为空".to_string());
+    }
+    if bytes.len() > 5 * 1024 * 1024 {
+        return Err("单张图片不能超过 5MB".to_string());
+    }
+    let safe_mime = match mime.as_str() {
+        "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/png" => mime.clone(),
+        _ => "image/png".to_string(),
+    };
+    let safe_name = if file_name.trim().is_empty() {
+        "attachment.png".to_string()
+    } else {
+        file_name.clone()
+    };
+
+    let base = cfg.base_url.trim_end_matches('/');
+    let url = format!("{base}{FEEDBACK_API}/attachment/upload/{feedback_id}");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let part = reqwest::multipart::Part::bytes(bytes)
+        .file_name(safe_name)
+        .mime_str(&safe_mime)
+        .map_err(|e| format!("构造上传分片失败：{e}"))?;
+    let form = reqwest::multipart::Form::new().part("file", part);
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .header("Accept", "application/json")
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| format!("上传图片失败（{url}）：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("云端返回 HTTP {}", resp.status()));
+    }
+    let api: ApiResult<serde_json::Value> = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析上传响应失败：{e}"))?;
+    unwrap_api_result(api)?.ok_or_else(|| "云端返回数据为空".to_string())
+}
+
+/// 下载反馈截图：带 Bearer 取附件二进制，落到本地临时目录并返回绝对路径供前端预览。
+/// `<img src>` 无法附加 Authorization 头，故先下载到本地再用 file:// 显示。
+#[tauri::command]
+pub(crate) async fn feedback_download_attachment(
+    app: AppHandle,
+    attachment_id: i64,
+) -> Result<String, String> {
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    let url = format!(
+        "{}{FEEDBACK_API}/attachment/{}",
+        cfg.base_url.trim_end_matches('/'),
+        attachment_id
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .send()
+        .await
+        .map_err(|e| format!("下载附件失败（{url}）：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("云端返回 HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| format!("读取附件失败：{e}"))?;
+    let dir = std::env::temp_dir().join("dsh-feedback-attachments");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败：{e}"))?;
+    let path = dir.join(format!("attachment-{}.img", attachment_id));
+    std::fs::write(&path, &bytes).map_err(|e| format!("保存附件失败：{e}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -141,6 +141,8 @@ interface StoreState {
   restoreLastWindow: boolean;
   logsOpen: boolean;
   settingsOpen: boolean;
+  /** 意见反馈面板（提交表单 + 我的反馈 + 聊天记录） */
+  feedbackOpen: boolean;
   recipesOpen: boolean;
   pluginCenterOpen: boolean;
   pluginCenterTab: "installed" | "market";
@@ -265,6 +267,7 @@ function createInitialState(): StoreState {
     restoreLastWindow: boolPref("restoreLastWindow", true),
     logsOpen: false,
     settingsOpen: false,
+    feedbackOpen: false,
     recipesOpen: false,
     pluginCenterOpen: false,
     pluginCenterTab: "installed",
@@ -345,6 +348,8 @@ interface StoreContextValue {
   downloadPlugin: (capCode: string, version: string, capType?: string) => Promise<string>;
   importRecipe: (name: string, bundles: string[]) => Promise<RecipeImportResult>;
   closePanels: () => void;
+  /** 打开意见反馈面板（与设置/日志等面板互斥） */
+  openFeedback: () => void;
   clearLogs: () => Promise<void>;
   closeOnboarding: () => void;
   replayOnboarding: () => void;
@@ -656,7 +661,11 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   function closePanels(): void {
-    patch({ logsOpen: false, settingsOpen: false, recipesOpen: false, pluginCenterOpen: false, capabilityOpen: false });
+    patch({ logsOpen: false, settingsOpen: false, feedbackOpen: false, recipesOpen: false, pluginCenterOpen: false, capabilityOpen: false });
+  }
+
+  function openFeedback(): void {
+    patch({ feedbackOpen: true, settingsOpen: false, logsOpen: false, recipesOpen: false, pluginCenterOpen: false, capabilityOpen: false });
   }
 
   function closeOnboarding(): void {
@@ -2058,6 +2067,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     downloadPlugin,
     importRecipe,
     closePanels,
+    openFeedback,
     clearLogs,
     closeOnboarding,
     replayOnboarding,

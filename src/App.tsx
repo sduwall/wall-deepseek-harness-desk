@@ -13,6 +13,7 @@ import { AccountChip } from "./components/AccountChip";
 import { NotificationCenter } from "./components/NotificationCenter";
 import { WorkspaceSwitchChip } from "./components/WorkspaceSwitchChip";
 import { AccountMenuGuard } from "./components/AccountMenuGuard";
+import { FeedbackPanel } from "./components/FeedbackPanel";
 
 export function App() {
   return (
@@ -32,6 +33,7 @@ export function App() {
       <UpdateBanner />
 
       <LogsPanel />
+      <FeedbackPanel />
       <SettingsPanel />
       <RecipesPanel />
       <PluginCenterPanel />

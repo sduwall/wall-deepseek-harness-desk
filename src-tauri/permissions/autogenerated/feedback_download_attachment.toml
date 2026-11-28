@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-feedback-download-attachment"
+description = "Enables the feedback_download_attachment command without any pre-configured scope."
+commands.allow = ["feedback_download_attachment"]
+
+[[permission]]
+identifier = "deny-feedback-download-attachment"
+description = "Denies the feedback_download_attachment command without any pre-configured scope."
+commands.deny = ["feedback_download_attachment"]

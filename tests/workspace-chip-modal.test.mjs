@@ -81,6 +81,10 @@ check(
   chip.includes("if (overlayOpen || frameModalOpen || conversationActive) return null"),
   "模态打开或对话已开始时胶囊应整块隐藏",
 );
+check(
+  /const overlayOpen =\s*state\.logsOpen \|\| state\.settingsOpen \|\| state\.recipesOpen \|\|\s*state\.pluginCenterOpen \|\| state\.capabilityOpen \|\| state\.onboardingOpen \|\|\s*state\.feedbackOpen;/.test(chip),
+  "overlayOpen 必须包含 feedbackOpen：意见反馈面板打开时也要隐藏工作台胶囊",
+);
 // 对话态判据：组件应同时查两个稳定标记，且纯函数导出便于测试同口径。
 check(
   chip.includes('doc.querySelector("[data-message-bubble]")'),

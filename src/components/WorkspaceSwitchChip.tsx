@@ -42,11 +42,12 @@ export function WorkspaceSwitchChip() {
   const { t, state, refreshWorkspaces } = useHarness();
   const { activate, deactivate, busyCode } = useWorkspaceSwitch();
   // 该胶囊绝对定位贴在 dsh 对话页 iframe 内的 preset 座位旁。打开任意覆盖面板
-  // （插件中心 / 设置 / 日志 / 配方 / 能力分析 / 引导）时面板会盖住 iframe，
+  // （插件中心 / 设置 / 日志 / 配方 / 能力分析 / 引导 / 意见反馈）时面板会盖住 iframe，
   // 此时胶囊应隐藏，避免悬浮在其它页面上方——只有回到对话页面才显示。
   const overlayOpen =
     state.logsOpen || state.settingsOpen || state.recipesOpen ||
-    state.pluginCenterOpen || state.capabilityOpen || state.onboardingOpen;
+    state.pluginCenterOpen || state.capabilityOpen || state.onboardingOpen ||
+    state.feedbackOpen;
   const [open, setOpen] = useState(false);
   const [confirmingCode, setConfirmingCode] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);

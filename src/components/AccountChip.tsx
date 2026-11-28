@@ -25,7 +25,7 @@ interface SsoStatus {
  * 登录门、设置页的 SSO 操作保持同步。
  */
 export function AccountChip() {
-  const { call, t } = useHarness();
+  const { call, t, openFeedback } = useHarness();
   const [status, setStatus] = useState<SsoStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -116,6 +116,14 @@ export function AccountChip() {
               {t("account.sessionValidUntil")} {new Date(status.expiresAt).toLocaleString()}
             </small>
           </div>
+          <button
+            type="button"
+            className="account-chip-action"
+            id="account-feedback-button"
+            onClick={() => { setOpen(false); openFeedback(); }}
+          >
+            {t("feedback.title")}
+          </button>
           <button
             type="button"
             className="account-chip-action"
