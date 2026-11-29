@@ -429,27 +429,27 @@ pub(crate) async fn cloud_get_optional<T: DeserializeOwned>(
     path: &str,
     query: &[(&str, &str)],
 ) -> Result<Option<T>, String> {
-    let base = config.base_url.trim_end_matches('/');
-    let mut url = format!("{base}{path}");
-    if !query.is_empty() {
-        let q: Vec<String> = query.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
-        url.push('?');
-        url.push_str(&q.join("&"));
-    }
+    let url = build_cloud_url(&config.base_url, path, query)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .no_proxy()
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
     let resp = client
-        .get(&url)
+        .get(url.clone())
         .header("Authorization", format!("Bearer {}", config.token))
         .header("Accept", "application/json")
         .send()
         .await
         .map_err(|e| format!("请求云端失败（{url}）：{e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("云端返回 HTTP {}", resp.status()));
+        // 非 2xx 时后端返回 JSON ApiResult，不能只丢一个状态码给用户
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let reason = api_message_from_body(&body)
+            .map(|m| format!("：{m}"))
+            .unwrap_or_default();
+        return Err(format!("云端返回 HTTP {status}{reason}"));
     }
     let api: ApiResult<T> = resp
         .json()
@@ -459,6 +459,22 @@ pub(crate) async fn cloud_get_optional<T: DeserializeOwned>(
         return Err(api.message);
     }
     Ok(api.data)
+}
+
+/// 用标准 URL 解析器拼接 GET 查询参数，自动做百分号编码。
+///
+/// <p>手写 `format!("{k}={v}")` 在值含 `&`/`=`/空格/中文时会被拆成额外参数或解析失败，
+/// 典型场景是能力分析按 profile / 关键词筛选。这里统一交给 `url` crate 处理。
+fn build_cloud_url(base: &str, path: &str, query: &[(&str, &str)]) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(&format!("{}{}", base.trim_end_matches('/'), path))
+        .map_err(|e| format!("云端地址无效：{e}"))?;
+    if !query.is_empty() {
+        let mut pairs = url.query_pairs_mut();
+        for (k, v) in query {
+            pairs.append_pair(k, v);
+        }
+    }
+    Ok(url)
 }
 
 /// 校验 `ApiResult` 业务码。`data` 为 null 是合法响应（服务端 `success()` 不携带载荷），
@@ -497,7 +513,13 @@ pub(crate) async fn cloud_post<T: DeserializeOwned>(
         .await
         .map_err(|e| format!("请求云端失败（{url}）：{e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("云端返回 HTTP {}", resp.status()));
+        // 非 2xx 时后端返回 JSON ApiResult，不能只丢一个状态码给用户
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let reason = api_message_from_body(&body)
+            .map(|m| format!("：{m}"))
+            .unwrap_or_default();
+        return Err(format!("云端返回 HTTP {status}{reason}"));
     }
     let api: ApiResult<T> = resp
         .json()
@@ -530,7 +552,13 @@ pub(crate) async fn cloud_post_optional<T: DeserializeOwned>(
         .await
         .map_err(|e| format!("请求云端失败（{url}）：{e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("云端返回 HTTP {}", resp.status()));
+        // 非 2xx 时后端返回 JSON ApiResult，不能只丢一个状态码给用户
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let reason = api_message_from_body(&body)
+            .map(|m| format!("：{m}"))
+            .unwrap_or_default();
+        return Err(format!("云端返回 HTTP {status}{reason}"));
     }
     let api: ApiResult<T> = resp
         .json()
@@ -545,27 +573,27 @@ pub(crate) async fn cloud_get<T: DeserializeOwned>(
     path: &str,
     query: &[(&str, &str)],
 ) -> Result<T, String> {
-    let base = config.base_url.trim_end_matches('/');
-    let mut url = format!("{base}{path}");
-    if !query.is_empty() {
-        let q: Vec<String> = query.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
-        url.push('?');
-        url.push_str(&q.join("&"));
-    }
+    let url = build_cloud_url(&config.base_url, path, query)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .no_proxy()
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
     let resp = client
-        .get(&url)
+        .get(url.clone())
         .header("Authorization", format!("Bearer {}", config.token))
         .header("Accept", "application/json")
         .send()
         .await
         .map_err(|e| format!("请求云端失败（{url}）：{e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("云端返回 HTTP {}", resp.status()));
+        // 非 2xx 时后端返回 JSON ApiResult，不能只丢一个状态码给用户
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let reason = api_message_from_body(&body)
+            .map(|m| format!("：{m}"))
+            .unwrap_or_default();
+        return Err(format!("云端返回 HTTP {status}{reason}"));
     }
     let api: ApiResult<T> = resp
         .json()
@@ -1022,6 +1050,9 @@ pub(crate) async fn cloud_release_list(
 /// （相对 axios baseURL，故不含 /api）保持一致；三方由跨端契约测试校验。
 const FEEDBACK_API: &str = "/api/v1/client/feedback";
 
+/// 与服务端的单图上限保持一致：即便云端被误配或返回异常大文件，也不在客户端解码成巨型 base64。
+const MAX_FEEDBACK_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
+
 /// 提交反馈。payload 由前端组装（rating/content/issueTypes/contact/version/envInfo/fingerprint）。
 #[tauri::command]
 pub(crate) async fn feedback_submit(
@@ -1142,7 +1173,13 @@ pub(crate) async fn feedback_upload_attachment(
         .await
         .map_err(|e| format!("上传图片失败（{url}）：{e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("云端返回 HTTP {}", resp.status()));
+        // 非 2xx 时后端返回 JSON ApiResult，不能只丢一个状态码给用户
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let reason = api_message_from_body(&body)
+            .map(|m| format!("：{m}"))
+            .unwrap_or_default();
+        return Err(format!("云端返回 HTTP {status}{reason}"));
     }
     let api: ApiResult<serde_json::Value> = resp
         .json()
@@ -1183,7 +1220,14 @@ pub(crate) async fn feedback_download_attachment(
         .await
         .map_err(|e| format!("下载附件失败（{url}）：{e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("云端返回 HTTP {}", resp.status()));
+        let status = resp.status();
+        // 后端 404/403 返回的是 JSON ApiResult；直接丢弃响应体会让用户只看到
+        // 「HTTP 404」，无法区分「附件不存在」还是「无权访问」。
+        let body = resp.text().await.unwrap_or_default();
+        let reason = api_message_from_body(&body)
+            .map(|m| format!("：{m}"))
+            .unwrap_or_default();
+        return Err(format!("云端返回 HTTP {status}{reason}"));
     }
     // 只认常见图片 MIME，其余回落 image/png：MIME 会拼进前端 Blob 类型，
     // 白名单可避免服务端返回异常值影响前端渲染。
@@ -1196,11 +1240,28 @@ pub(crate) async fn feedback_download_attachment(
     if bytes.is_empty() {
         return Err("附件内容为空".to_string());
     }
+    if bytes.len() > MAX_FEEDBACK_ATTACHMENT_BYTES {
+        return Err(format!(
+            "附件超过 {}MB 上限，拒绝解码",
+            MAX_FEEDBACK_ATTACHMENT_BYTES / 1024 / 1024
+        ));
+    }
     let base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(FeedbackAttachmentPayload {
         mime: mime.to_string(),
         base64,
     })
+}
+
+/// 从云端错误响应体里提取 `message`。dsh-manager 的失败响应是 JSON ApiResult；
+/// 非 JSON（网关 HTML 等）则忽略，由调用方按 HTTP 状态码兜底。
+fn api_message_from_body(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()?
+        .get("message")?
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
 }
 
 /// 从响应 Content-Type 里挑出可用的图片 MIME。
@@ -1225,6 +1286,33 @@ fn pick_image_mime(raw: Option<&str>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 查询值必须做百分号编码，否则 `&`/`=`/空格/中文会破坏参数边界。
+    #[test]
+    fn cloud_query_values_are_percent_encoded() {
+        let url = build_cloud_url(
+            "http://localhost:8080/",
+            "/api/v1/capability/detail",
+            &[("profile", "a b&c=d"), ("name", "中文")],
+        )
+        .expect("应能构造 URL");
+
+        assert_eq!(url.path(), "/api/v1/capability/detail");
+        assert_eq!(
+            url.query(),
+            Some("profile=a+b%26c%3Dd&name=%E4%B8%AD%E6%96%87")
+        );
+    }
+
+    #[test]
+    fn api_message_from_body_extracts_backend_reason() {
+        assert_eq!(
+            api_message_from_body(r#"{"code":404,"message":"附件不存在"}"#).as_deref(),
+            Some("附件不存在")
+        );
+        assert_eq!(api_message_from_body("<html>502</html>"), None);
+        assert_eq!(api_message_from_body(r#"{"code":404,"message":""}"#), None);
+    }
 
     /// /capability/upload/* 的真实响应：code=0 但 data 为 null。
     /// 旧实现用 cloud_post 会因为「云端返回数据为空」把成功上报判成失败。

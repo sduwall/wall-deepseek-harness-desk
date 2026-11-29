@@ -109,6 +109,10 @@ expect(!cloud.includes("dsh-feedback-attachments"), "Rust 侧不应再落盘附�
 expect(cloud.includes("struct FeedbackAttachmentPayload"), "Rust 侧应返回结构化的附件预览数据（MIME + base64）");
 expect(cloud.includes("base64::engine::general_purpose::STANDARD.encode"), "Rust 侧应把附件字节编码为 base64 回传");
 expect(!cloud.includes("data:{mime};base64"), "不应直接返回 data URL（Chrome 会拦截顶层导航到 data: URL）");
+expect(panel.includes("function resetDetail()"), "切换详情/返回列表应统一清理灯箱与 Blob URL");
+expect(panel.includes("function revokePickedPreviews()"), "待上传截图重选/提交后应回收 Object URL");
+expect(cloud.includes("MAX_FEEDBACK_ATTACHMENT_BYTES"), "客户端应对异常大附件做上限保护");
+expect(cloud.includes("api_message_from_body"), "附件下载失败应透传后端错误原因");
 
 // ── 3.6 截图放大：必须在应用内做灯箱，不能依赖新窗口导航 ──
 // Tauri WebView 默认阻止 target="_blank" 的新窗口导航，Blob URL 也无法交给
