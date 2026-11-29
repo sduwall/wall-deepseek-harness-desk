@@ -168,6 +168,8 @@ export function FeedbackPanel() {
   // 待上传截图（提交成功后随反馈 ID 一起上传；File 对象不序列化）
   const [pickedFiles, setPickedFiles] = useState<File[]>([]);
   const [pickedPreviews, setPickedPreviews] = useState<string[]>([]);
+  // 待上传截图的 Object URL 句柄：重选/移除/提交/卸载都要回收，避免内存泄漏
+  const pickedUrlsRef = useRef<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [detail, setDetail] = useState<FeedbackItem | null>(null);
@@ -184,6 +186,22 @@ export function FeedbackPanel() {
   const callRef = useRef(call);
   callRef.current = call;
 
+  /** 只负责回收待上传截图的 Object URL，状态由调用方按场景重置。 */
+  function revokePickedPreviews(): void {
+    pickedUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    pickedUrlsRef.current = [];
+  }
+
+  /** 退出详情：同时释放大图/缩略图 URL，避免灯箱停留在已回收的旧图上。 */
+  function resetDetail(): void {
+    shotUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    shotUrlsRef.current = [];
+    setShotCache({});
+    setShotPreview(null);
+    setDetail(null);
+    setFollowup("");
+  }
+
   const refreshList = useCallback(async () => {
     setLoadingList(true);
     setListError(null);
@@ -198,18 +216,26 @@ export function FeedbackPanel() {
     }
   }, []);
 
-  // 卸载时释放预览图的 Blob URL，避免内存泄漏
+  // 卸载时释放所有 Blob URL（详情大图 + 待上传截图），避免内存泄漏
   useEffect(
     () => () => {
       shotUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
       shotUrlsRef.current = [];
+      pickedUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      pickedUrlsRef.current = [];
     },
     [],
   );
 
-  // 每次打开面板重置提交表单（fingerprint 新生成），并刷新列表
+  // 每次打开面板重置提交表单（fingerprint 新生成），并刷新列表；关闭时清理详情与预览
   useEffect(() => {
-    if (!state.feedbackOpen) return;
+    if (!state.feedbackOpen) {
+      resetDetail();
+      revokePickedPreviews();
+      setPickedFiles([]);
+      setPickedPreviews([]);
+      return;
+    }
     setRating(0);
     setContent("");
     setContact("");
@@ -217,6 +243,7 @@ export function FeedbackPanel() {
     setFeedbackType("ISSUE");
     setSeverity("");
     setModulePath("");
+    revokePickedPreviews();
     setPickedFiles([]);
     setPickedPreviews([]);
     setUploadError(null);
@@ -276,16 +303,20 @@ export function FeedbackPanel() {
       setUploadError(`「${oversized.name}」超过 5MB`);
       return;
     }
+    // 重选时先回收旧 URL，否则每次追加都会泄漏一批 Blob
+    revokePickedPreviews();
     setPickedFiles(merged);
-    setPickedPreviews(merged.map((f) => URL.createObjectURL(f)));
+    const urls = merged.map((f) => URL.createObjectURL(f));
+    pickedUrlsRef.current = urls;
+    setPickedPreviews(urls);
   }
 
   function removePicked(index: number): void {
+    const url = pickedUrlsRef.current[index];
+    if (url) URL.revokeObjectURL(url);
+    pickedUrlsRef.current = pickedUrlsRef.current.filter((_, i) => i !== index);
     setPickedFiles((prev) => prev.filter((_, i) => i !== index));
-    setPickedPreviews((prev) => {
-      URL.revokeObjectURL(prev[index]);
-      return prev.filter((_, i) => i !== index);
-    });
+    setPickedPreviews((prev) => prev.filter((_, i) => i !== index));
   }
 
   /** File → base64 正文（去掉 data URL 前缀）。 */
@@ -369,6 +400,7 @@ export function FeedbackPanel() {
       setFeedbackType("ISSUE");
       setSeverity("");
       setModulePath("");
+      revokePickedPreviews();
       setPickedFiles([]);
       setPickedPreviews([]);
       setFingerprint(generateFingerprint());
@@ -382,15 +414,14 @@ export function FeedbackPanel() {
   }
 
   async function onOpenDetail(id: number): Promise<void> {
+    // 切换详情前先清掉上一条的对话、灯箱与 Blob URL，避免旧图残留或灯箱指向已回收地址
+    resetDetail();
     setDetailLoading(true);
     try {
       const res = (await callRef.current("feedback_detail", { id })) as FeedbackItem;
       setDetail(res);
       setFollowup("");
       // 逐张下载附件供 <img> 预览（下载失败不阻断详情展示）
-      // 释放上一批预览图的 Object URL，避免内存泄漏
-      shotUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      shotUrlsRef.current = [];
       const cache: Record<number, string> = {};
       for (const att of res?.attachments ?? []) {
         try {
@@ -408,7 +439,8 @@ export function FeedbackPanel() {
       }
       setShotCache(cache);
     } catch (e) {
-      setSubmitError(String(e));
+      // 错误发生在「我的反馈」页，写 submitError 用户看不到
+      setListError(String(e));
       setTab("mine");
     } finally {
       setDetailLoading(false);
@@ -576,7 +608,7 @@ export function FeedbackPanel() {
           </div>
         ) : detail ? (
           <div className="feedback-detail">
-            <button type="button" className="toolbar-button feedback-back" onClick={() => setDetail(null)}>
+            <button type="button" className="toolbar-button feedback-back" onClick={resetDetail}>
               ← {t("feedback.backToList")}
             </button>
             <div className="feedback-detail-head">
