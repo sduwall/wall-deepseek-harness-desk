@@ -12,6 +12,7 @@ use axum::extract::{FromRequestParts, Request};
 use axum::http::{header, HeaderMap, HeaderValue, Request as HttpRequest, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -218,6 +219,142 @@ fn wait_until_ready(port: u16, timeout_ms: u64) -> bool {
     }
 }
 
+/// 单个请求头转发给 dsh 前的上限。dsh 的 node:http 默认 maxHeaderSize 为 16KB，
+/// WebView 反复换取鉴权 cookie 后 Cookie 头可能累积到几十 KB，dsh 会直接回 431，
+/// iframe 表现为整页白屏。这里留一半余量，超限头直接丢弃。
+const MAX_FORWARD_HEADER_BYTES: usize = 8 * 1024;
+
+/// Cookie 头按名字去重，保留最后一次出现的值（浏览器追加的新值总在后面）。
+/// 例如 `a=old; b=1; a=new` → `a=new; b=1`，顺序保持首次出现顺序。
+fn dedupe_cookie_pairs(raw: &str) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for part in raw.split(';') {
+        let part = part.trim();
+        let (name, value) = match part.split_once('=') {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let value = value.trim().to_string();
+        if let Some(existing) = pairs.iter_mut().find(|(n, _)| n == name) {
+            existing.1 = value;
+        } else {
+            pairs.push((name.to_string(), value));
+        }
+    }
+    pairs
+}
+
+fn render_cookie_pairs(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// dsh 按 `sha256(authority)` 的 base64url 给浏览器鉴权 cookie 命名（见
+/// dsh-client-connection/src/browser-auth.ts）。代理端口每次启动都变，WebView
+/// 会一直累积历史 cookie；只按名字去重不够，必须剔除其他 authority 的旧 cookie。
+fn dsh_auth_cookie_name(authority: &str) -> String {
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(authority.as_bytes());
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
+    format!("dsh-auth-{encoded}")
+}
+
+/// 清洗后的 Cookie 头；空或仍超限则返回 None（调用方应整头丢弃）。
+///
+/// `authority` 取浏览器发来的 Host（即当前代理 authority）。dsh 的鉴权 cookie
+/// 按 authority 派生，历史端口遗留的 cookie 一个都不能转发：既会撑爆 node:http
+/// 的 16KB 头限制（431 白屏），又无法用于当前 authority 的鉴权。
+fn sanitized_cookie_header(raw: &str, authority: Option<&str>) -> Option<String> {
+    let mut pairs = dedupe_cookie_pairs(raw);
+    let expected = authority.map(dsh_auth_cookie_name);
+    if pairs.iter().any(|(name, _)| name.starts_with("dsh-auth-")) {
+        // 优先精确匹配当前 authority；拿不到 Host 时退化为保留最后一个鉴权 cookie。
+        let keep = expected
+            .as_ref()
+            .and_then(|name| pairs.iter().position(|(n, _)| n == name))
+            .or_else(|| pairs.iter().rposition(|(n, _)| n.starts_with("dsh-auth-")));
+        if let Some(keep) = keep {
+            pairs = pairs
+                .into_iter()
+                .enumerate()
+                .filter(|(index, (name, _))| !name.starts_with("dsh-auth-") || *index == keep)
+                .map(|(_, pair)| pair)
+                .collect();
+        }
+    }
+    let cleaned = render_cookie_pairs(&pairs);
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.len() <= MAX_FORWARD_HEADER_BYTES {
+        return Some(cleaned);
+    }
+    // 超限说明非鉴权 cookie 太多：只保留当前 authority 的鉴权 cookie。
+    let auth_only = render_cookie_pairs(
+        &pairs
+            .iter()
+            .filter(|(name, _)| name.starts_with("dsh-auth-"))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    if auth_only.is_empty() || auth_only.len() > MAX_FORWARD_HEADER_BYTES {
+        None
+    } else {
+        Some(auth_only)
+    }
+}
+
+/// 过滤转发给 dsh 的请求头：Cookie 去重、超大头丢弃，避免 node:http 431 白屏。
+fn sanitize_forward_headers(headers: &HeaderMap) -> HeaderMap {
+    let authority = headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let mut out = HeaderMap::new();
+    for (name, value) in headers.iter() {
+        let lower = name.as_str().to_ascii_lowercase();
+        if lower == "cookie" {
+            let raw = value.to_str().unwrap_or("");
+            match sanitized_cookie_header(raw, authority.as_deref()) {
+                Some(clean) => {
+                    if clean.len() < raw.len() {
+                        let _ = log_debug(format!(
+                            "[proxy] Cookie 头去重：{} -> {} 字节",
+                            raw.len(),
+                            clean.len()
+                        ));
+                    }
+                    if let Ok(clean_value) = HeaderValue::from_str(&clean) {
+                        out.insert(name.clone(), clean_value);
+                    }
+                }
+                None => {
+                    let _ = log_debug(format!(
+                        "[proxy] Cookie 头超限/为空，已丢弃（{} 字节）",
+                        raw.len()
+                    ));
+                }
+            }
+            continue;
+        }
+        if value.as_bytes().len() > MAX_FORWARD_HEADER_BYTES {
+            let _ = log_debug(format!(
+                "[proxy] 请求头 {lower} 超限（{} 字节），已丢弃",
+                value.as_bytes().len()
+            ));
+            continue;
+        }
+        out.insert(name.clone(), value.clone());
+    }
+    out
+}
+
 /// 将请求反代到本机 dsh，并重写会破坏同源的响应头。
 async fn proxy_to_dsh(req: Request, dsh_port: Arc<AtomicU16>) -> Response {
     let port = dsh_port.load(Ordering::Relaxed);
@@ -238,7 +375,8 @@ async fn proxy_to_dsh(req: Request, dsh_port: Arc<AtomicU16>) -> Response {
     };
 
     let method = req.method().clone();
-    let headers = req.headers().clone();
+    // 必须先清洗请求头：WebView 累积的重复 Cookie 会让 dsh 回 431，iframe 白屏。
+    let headers = sanitize_forward_headers(req.headers());
     let body_bytes = match to_bytes(req.into_body(), usize::MAX).await {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -533,16 +671,26 @@ async fn bridge_websocket(
         .header("Upgrade", "websocket")
         .header("Sec-WebSocket-Version", "13")
         .header("Sec-WebSocket-Key", ws_key);
+    // WebSocket 握手同样可能被超大 Cookie 头打成 431，必须走同一套清洗逻辑。
+    let cookie_header = client_headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| sanitized_cookie_header(raw, Some(&browser_host)));
     for (name, value) in client_headers.iter() {
         let lower = name.as_str().to_ascii_lowercase();
-        if matches!(lower.as_str(), "cookie" | "authorization" | "origin" | "host") {
+        if lower == "cookie" {
+            if let Some(clean) = cookie_header.as_deref() {
+                if let Ok(clean_value) = HeaderValue::from_str(clean) {
+                    req_builder = req_builder.header(name, clean_value);
+                }
+            }
+            continue;
+        }
+        if matches!(lower.as_str(), "authorization" | "origin" | "host") {
             req_builder = req_builder.header(name, value);
         }
     }
-    let cookie_debug = client_headers
-        .get("cookie")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("<none>");
+    let cookie_debug = cookie_header.as_deref().unwrap_or("<none>");
     let _ = log_debug(format!(
         "[proxy] ws upstream handshake host={browser_host} cookie={cookie_debug}"
     ));
@@ -713,4 +861,78 @@ fn resolve_dist_dir(app: &AppHandle) -> Result<PathBuf, String> {
         "找不到前端 dist 目录（应含 index.html）。候选路径：{:?}",
         candidates
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookie_header_keeps_last_value_per_name() {
+        let pairs = dedupe_cookie_pairs("dsh_token=old; other=1; dsh_token=new; other=2");
+        assert_eq!(render_cookie_pairs(&pairs), "dsh_token=new; other=2");
+    }
+
+    #[test]
+    fn dsh_auth_cookie_name_matches_dsh_derivation() {
+        // 与 dsh-client-connection/src/browser-auth.ts 的真实 Set-Cookie 对齐。
+        assert_eq!(
+            dsh_auth_cookie_name("127.0.0.1:55803"),
+            "dsh-auth-_clExhUOqlNVdBxHHPNufk6v4OOAzSRWerS3Zr7c-d4"
+        );
+    }
+
+    #[test]
+    fn stale_authority_auth_cookies_are_dropped() {
+        let authority = "127.0.0.1:55803";
+        let current = dsh_auth_cookie_name(authority);
+        let stale = (0..60)
+            .map(|i| format!("dsh-auth-stale-{i}={}", "x".repeat(200)))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let raw = format!("{stale}; {current}=current-value; theme=dark");
+        assert!(raw.len() > MAX_FORWARD_HEADER_BYTES);
+        let clean = sanitized_cookie_header(&raw, Some(authority)).unwrap();
+        assert!(clean.contains(&format!("{current}=current-value")));
+        assert!(clean.contains("theme=dark"));
+        assert!(!clean.contains("dsh-auth-stale-"));
+        assert!(clean.len() < MAX_FORWARD_HEADER_BYTES);
+    }
+
+    #[test]
+    fn oversized_non_auth_cookies_fall_back_to_auth_only() {
+        let authority = "127.0.0.1:55803";
+        let current = dsh_auth_cookie_name(authority);
+        let raw = format!(
+            "bulk={}; {current}=current-value",
+            "y".repeat(MAX_FORWARD_HEADER_BYTES)
+        );
+        let clean = sanitized_cookie_header(&raw, Some(authority)).unwrap();
+        assert_eq!(clean, format!("{current}=current-value"));
+    }
+
+    #[test]
+    fn oversized_auth_cookie_is_dropped() {
+        let raw = format!("dsh-auth-x={}", "x".repeat(MAX_FORWARD_HEADER_BYTES + 1));
+        assert!(sanitized_cookie_header(&raw, None).is_none());
+    }
+
+    #[test]
+    fn normal_cookie_is_kept() {
+        let raw = "dsh_token=abc123; theme=dark";
+        assert_eq!(sanitized_cookie_header(raw, None).as_deref(), Some(raw));
+    }
+
+    #[test]
+    fn oversized_non_cookie_header_is_dropped() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cookie", HeaderValue::from_static("dsh_token=abc123"));
+        headers.insert(
+            "x-huge",
+            HeaderValue::from_str(&"x".repeat(MAX_FORWARD_HEADER_BYTES + 1)).unwrap(),
+        );
+        let clean = sanitize_forward_headers(&headers);
+        assert!(clean.get("x-huge").is_none());
+        assert_eq!(clean.get("cookie").unwrap().to_str().unwrap(), "dsh_token=abc123");
+    }
 }
