@@ -378,6 +378,10 @@ check(chip.includes("setFrameModalOpen(modal !== null)"),
   "胶囊应把 iframe 内模态的开关状态记下来");
 check(chip.includes("if (overlayOpen || frameModalOpen || conversationActive) return null"),
   "iframe 内模态打开或对话已开始时胶囊应整块隐藏");
+check(chip.includes('chip.style.display = "none"'),
+  "插件 / 自动化任务等非会话页无 preset 座位时胶囊应隐藏 DOM");
+check(chip.includes('chip.style.display = "";'),
+  "回到会话/对话工程页时胶囊应恢复显示");
 check(chip.includes('doc.querySelector("[data-message-bubble]")'),
   "对话开始应检测用户消息气泡 data-message-bubble");
 check(chip.includes('doc.querySelector("[data-chat-turn]")'),

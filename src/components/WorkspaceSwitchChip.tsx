@@ -32,7 +32,7 @@ export function detectConversationActive(doc: Document | null | undefined): bool
  * iframe 插控件，而是用绝对定位的覆盖层贴到它右侧。iframe 经同源代理加载，父页
  * 能读到 iframe DOM：这里按 aria-haspopup + title 找到 preset 按钮，把它的右边缘
  * 换算成父页坐标后写进 CSS 变量；窗口缩放 / dsh 重渲染时会重新对齐。找不到锚点
- * 时保留 CSS 变量兜底，避免整块控件消失。
+ * （插件 / 自动化任务等功能页）时隐藏 DOM，避免沿用对话页旧坐标。
  *
  * 切换工作台会连带把 profile 切到工作台归属 profile，并重启 Harness——因此点选后
  * 先进入确认态、写明会切到哪个 profile，用户确认才执行。切换动作与「设置 → 工作台」
@@ -98,19 +98,41 @@ export function WorkspaceSwitchChip() {
             return text.length > 0 && text.length <= 24 && /(模式|mode)/i.test(text);
           }) ?? null;
         }
+        if (!anchor) {
+          // dsh 自带功能页（插件 / 自动化任务 / 更多）没有 preset 座位。
+          // 只隐藏 DOM、不卸载组件：既避免复用对话页旧坐标，也不会引入
+          // 额外的 mount/unmount 状态，防止渲染抖动。
+          const chip = chipRef.current;
+          if (chip) {
+            chip.style.display = "none";
+            chip.style.removeProperty("--workspace-chip-left");
+            chip.style.removeProperty("--workspace-chip-top");
+            delete chip.dataset.anchored;
+          }
+          return;
+        }
+      } else {
+        // iframe 尚未加载：先隐藏，load 后会重新对齐并显示。
+        const chip = chipRef.current;
+        if (chip) chip.style.display = "none";
       }
     } catch {
-      // iframe 尚未加载完成或跨域时读不到 contentDocument，维持兜底定位。
-      // 对话态无法判定时按「未开始」处理，避免 iframe 重载后胶囊永久隐藏。
+      // iframe 尚未加载完成或跨域时读不到 contentDocument：先隐藏胶囊，
+      // 待 load / DOM 变化后重新判定，不会永久隐藏。
+      const chip = chipRef.current;
+      if (chip) chip.style.display = "none";
       setConversationActive(false);
     }
     // 胶囊在模态打开时已被整块隐藏，DOM 不在树上，无需（也无法）再定位。
     const chip = chipRef.current;
     if (!chip) return;
     if (!frame || !anchor) {
+      chip.style.display = "none";
       delete chip.dataset.anchored;
       return;
     }
+    // 回到会话/对话工程页：恢复显示后再量尺寸，否则 display:none 时高度为 0。
+    chip.style.display = "";
     const seatRect = anchor.getBoundingClientRect();
     const frameRect = frame.getBoundingClientRect();
     if (seatRect.width === 0 || seatRect.height === 0) return;
