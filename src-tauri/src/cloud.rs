@@ -81,6 +81,20 @@ struct ApiResult<T> {
     data: Option<T>,
 }
 
+/// 反馈截图的预览数据：图片 MIME + base64 正文，供前端组装 Blob URL 预览。
+///
+/// <p>与上传方向对称（上传也是 base64 而非文件路径）：Tauri WebView 不能可靠加载
+/// 本地 `file://`（Windows 上还会因 `file://C:/...` 少一个斜杠被解析成错误主机），
+/// 因此下载侧也不落盘走文件协议，直接把图片字节以 base64 回传给前端。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FeedbackAttachmentPayload {
+    /// 图片 MIME（image/png 等，已过白名单）
+    pub mime: String,
+    /// 图片字节的 base64 编码（不含 data: 前缀）
+    pub base64: String,
+}
+
 /// 与 dsh-manager `ReleaseNoteVO` 对齐的子集（camelCase 映射）。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -1137,13 +1151,17 @@ pub(crate) async fn feedback_upload_attachment(
     unwrap_api_result(api)?.ok_or_else(|| "云端返回数据为空".to_string())
 }
 
-/// 下载反馈截图：带 Bearer 取附件二进制，落到本地临时目录并返回绝对路径供前端预览。
-/// `<img src>` 无法附加 Authorization 头，故先下载到本地再用 file:// 显示。
+/// 下载反馈截图：带 Bearer 取附件二进制，以 base64 回传给前端预览。
+///
+/// 与上传方向对称：用 base64 而非「落盘 + file://」，避开 Tauri WebView 的文件路径
+/// 权限差异（WebView 不能可靠加载 file:// ，Windows 上 `file://C:/...` 还会因少一个
+/// 斜杠被解析成错误主机，导致图片显示成破图）。单图≤5MB，base64 后约 6.7MB。
 #[tauri::command]
 pub(crate) async fn feedback_download_attachment(
     app: AppHandle,
     attachment_id: i64,
-) -> Result<String, String> {
+) -> Result<FeedbackAttachmentPayload, String> {
+    use base64::Engine as _;
     let cfg = load_cloud_config(&app);
     if cfg.base_url.trim().is_empty() {
         return Err("云端地址未配置".to_string());
@@ -1167,12 +1185,41 @@ pub(crate) async fn feedback_download_attachment(
     if !resp.status().is_success() {
         return Err(format!("云端返回 HTTP {}", resp.status()));
     }
+    // 只认常见图片 MIME，其余回落 image/png：MIME 会拼进前端 Blob 类型，
+    // 白名单可避免服务端返回异常值影响前端渲染。
+    let mime = pick_image_mime(
+        resp.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+    );
     let bytes = resp.bytes().await.map_err(|e| format!("读取附件失败：{e}"))?;
-    let dir = std::env::temp_dir().join("dsh-feedback-attachments");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败：{e}"))?;
-    let path = dir.join(format!("attachment-{}.img", attachment_id));
-    std::fs::write(&path, &bytes).map_err(|e| format!("保存附件失败：{e}"))?;
-    Ok(path.to_string_lossy().into_owned())
+    if bytes.is_empty() {
+        return Err("附件内容为空".to_string());
+    }
+    let base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(FeedbackAttachmentPayload {
+        mime: mime.to_string(),
+        base64,
+    })
+}
+
+/// 从响应 Content-Type 里挑出可用的图片 MIME。
+///
+/// 只认常见图片格式，其余（含非图片、缺失、畸形）一律回落 `image/png`：
+/// 该值会拼进前端 Blob 的 type，白名单可避免异常值影响渲染。
+fn pick_image_mime(raw: Option<&str>) -> &'static str {
+    let base = raw
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match base.as_str() {
+        "image/jpeg" | "image/jpg" => "image/jpeg",
+        "image/gif" => "image/gif",
+        "image/webp" => "image/webp",
+        "image/bmp" => "image/bmp",
+        "image/png" => "image/png",
+        _ => "image/png",
+    }
 }
 
 #[cfg(test)]
@@ -1200,6 +1247,39 @@ mod tests {
         let api: ApiResult<serde_json::Value> =
             serde_json::from_str(r#"{"code":50001,"data":null}"#).unwrap();
         assert_eq!(unwrap_api_result(api).unwrap_err(), "云端返回错误码 50001");
+    }
+
+    /// 附件预览的 MIME 必须过白名单：它会拼进前端 Blob 的 type，
+    /// 非图片 / 畸形值一律回落 image/png，避免异常值影响渲染。
+    #[test]
+    fn image_mime_falls_back_to_png_for_unknown_types() {
+        assert_eq!(pick_image_mime(Some("image/png")), "image/png");
+        assert_eq!(pick_image_mime(Some("image/jpeg")), "image/jpeg");
+        assert_eq!(pick_image_mime(Some("image/jpg")), "image/jpeg");
+        assert_eq!(pick_image_mime(Some("image/gif")), "image/gif");
+        assert_eq!(pick_image_mime(Some("image/webp")), "image/webp");
+        assert_eq!(pick_image_mime(Some("image/bmp")), "image/bmp");
+        // 带 charset 参数
+        assert_eq!(pick_image_mime(Some("image/png; charset=utf-8")), "image/png");
+        // 大小写不敏感
+        assert_eq!(pick_image_mime(Some("IMAGE/PNG")), "image/png");
+        // 非图片 / 缺失 / 畸形 → 回落
+        assert_eq!(pick_image_mime(Some("application/octet-stream")), "image/png");
+        assert_eq!(pick_image_mime(Some("text/html")), "image/png");
+        assert_eq!(pick_image_mime(None), "image/png");
+        assert_eq!(pick_image_mime(Some("")), "image/png");
+    }
+
+    /// 附件预览数据必须是纯 ASCII 的 base64 文本（会经 Tauri IPC 传回前端）。
+    #[test]
+    fn attachment_payload_is_plain_base64() {
+        use base64::Engine as _;
+        let payload = FeedbackAttachmentPayload {
+            mime: "image/png".to_string(),
+            base64: base64::engine::general_purpose::STANDARD.encode([0x89, b'P', b'N', b'G']),
+        };
+        assert!(payload.base64.chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)));
+        assert!(!payload.base64.starts_with("data:"));
     }
 
     /// deviceId 只是 clientId 取不到 MAC 时的兜底，以及历史 dev- 行迁移用的稳定标识。

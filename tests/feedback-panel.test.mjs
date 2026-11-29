@@ -97,6 +97,31 @@ expect(panel.includes("MAX_ATTACHMENTS") && panel.includes("MAX_ATTACHMENT_BYTES
 expect(panel.includes("maxLength={500}"), "反馈内容应有 500 字上限");
 expect(panel.includes('rating === 0'), "未评分时不应允许提交");
 
+// ── 3.5 附件预览：不得走 file:// 本地文件协议 ──
+// Tauri WebView 不能可靠加载 file://（Windows 上 file://C:/... 还会因少一个斜杠
+// 被解析成错误主机），图片会显示成破图。下载侧须与上传侧对称走 base64。
+expect(!panel.includes("file://"), "附件预览不得使用 file:// 本地文件协议（WebView 加载不到，会显示破图）");
+expect(!panel.includes("dsh-feedback-attachments"), "附件不得落盘到本地临时目录再拼路径");
+expect(panel.includes("function base64ToObjectUrl("), "附件应把 base64 正文转成 Blob URL 供 <img> 展示");
+expect(panel.includes("URL.createObjectURL(new Blob("), "应按 base64 内容构造 Blob 并生成 Object URL");
+expect(panel.includes("URL.revokeObjectURL"), "预览图的 Object URL 应被回收，避免内存泄漏");
+expect(!cloud.includes("dsh-feedback-attachments"), "Rust 侧不应再落盘附件");
+expect(cloud.includes("struct FeedbackAttachmentPayload"), "Rust 侧应返回结构化的附件预览数据（MIME + base64）");
+expect(cloud.includes("base64::engine::general_purpose::STANDARD.encode"), "Rust 侧应把附件字节编码为 base64 回传");
+expect(!cloud.includes("data:{mime};base64"), "不应直接返回 data URL（Chrome 会拦截顶层导航到 data: URL）");
+
+// ── 3.6 截图放大：必须在应用内做灯箱，不能依赖新窗口导航 ──
+// Tauri WebView 默认阻止 target="_blank" 的新窗口导航，Blob URL 也无法交给
+// 系统程序打开 —— 外链方案点击无反应，必须在应用内实现放大预览。
+expect(!panel.includes('target="_blank"'), "附件放大不得依赖 target=\"_blank\"（Tauri WebView 会阻止新窗口导航）");
+expect(panel.includes('className="feedback-shot-lightbox"'), "应有应用内截图灯箱（放大预览）");
+expect(panel.includes("setShotPreview({ url, name: att.fileName })"), "点击缩略图应打开灯箱预览");
+expect(panel.includes('e.key === "Escape"'), "灯箱应支持 Esc 关闭");
+expect(panel.includes('className="feedback-shot-lightbox-close"'), "灯箱应有关闭按钮");
+expect(css.includes(".feedback-shot-lightbox {"), "缺少截图灯箱样式");
+expect(css.includes(".feedback-shot-lightbox-img {"), "缺少灯箱大图样式");
+expect(css.includes("cursor: zoom-in"), "缩略图应有放大光标提示");
+
 // ── 4. 详情：三态对话流 + 追评重开 ──
 for (const type of ["USER", "ADMIN", "SYSTEM"]) {
   expect(panel.includes(`chat-${type}`) || panel.includes("chat-${row.senderType}"), `详情未区分 ${type} 消息样式`);

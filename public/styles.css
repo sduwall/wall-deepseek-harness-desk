@@ -3306,13 +3306,48 @@ button:disabled {
 .feedback-shot-add:hover { border-color: var(--accent); color: var(--accent); }
 .feedback-detail-shots { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .feedback-detail-shot {
-  display: block; width: 84px; height: 84px;
+  display: block; width: 84px; height: 84px; padding: 0;
   border: 1px solid var(--separator); border-radius: 8px; overflow: hidden;
-  background: var(--control);
+  background: var(--control); cursor: zoom-in;
+  -webkit-app-region: no-drag;
 }
-.feedback-detail-shot img { width: 100%; height: 100%; object-fit: cover; }
+.feedback-detail-shot:hover { border-color: var(--accent); }
+.feedback-detail-shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .feedback-shot-loading {
   display: flex; align-items: center; justify-content: center;
   height: 100%; color: var(--muted); font-size: 10px;
+}
+
+/* 截图放大预览（应用内灯箱）：Tauri WebView 拦新窗口导航，只能在应用内放大 */
+.feedback-shot-lightbox {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; align-items: center; justify-content: center;
+  padding: 48px 32px;
+  background: color-mix(in srgb, var(--window) 82%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-app-region: no-drag;
+  cursor: zoom-out;
+}
+.feedback-shot-lightbox-img {
+  max-width: 100%; max-height: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  cursor: default;
+}
+.feedback-shot-lightbox-close {
+  position: absolute; top: 16px; right: 20px;
+  width: 34px; height: 34px; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 22px; line-height: 1;
+  color: var(--ink); background: var(--surface);
+  border: 1px solid var(--separator); border-radius: 50%;
+  cursor: pointer;
+}
+.feedback-shot-lightbox-close:hover { border-color: var(--accent); color: var(--accent); }
+.feedback-shot-lightbox-name {
+  position: absolute; left: 0; right: 0; bottom: 16px;
+  text-align: center; color: var(--muted); font-size: 12px;
+  pointer-events: none;
 }
 .feedback-followup { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--separator); }

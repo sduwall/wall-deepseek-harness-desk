@@ -599,6 +599,8 @@ const messages = {
     "feedback.modulePlaceholder": "例如：工作台 / 会话页",
     "feedback.screenshots": "问题截图",
     "feedback.uploadingShots": "提交中，正在上传截图…",
+    "feedback.shotPreview": "放大查看截图",
+    "feedback.shotClose": "关闭截图预览",
 
     "account.sessionValidUntil": "会话有效期至",
     "account.switchAccount": "切换账号",
@@ -1176,6 +1178,8 @@ const messages = {
     "feedback.modulePlaceholder": "e.g. Workspace / Chat",
     "feedback.screenshots": "Screenshots",
     "feedback.uploadingShots": "Submitting, uploading screenshots...",
+    "feedback.shotPreview": "Enlarge screenshot",
+    "feedback.shotClose": "Close screenshot preview",
 
     "account.sessionValidUntil": "Session valid until",
     "account.switchAccount": "Switch account",

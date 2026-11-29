@@ -172,8 +172,12 @@ export function FeedbackPanel() {
 
   const [detail, setDetail] = useState<FeedbackItem | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  // 已下载到本地的附件预览图（key=attachmentId, value=本地文件路径）
+  // 附件预览图（key=attachmentId, value=Blob URL）
   const [shotCache, setShotCache] = useState<Record<number, string>>({});
+  // 当前持有的 Blob URL，切换详情/卸载时统一 revoke，避免内存泄漏
+  const shotUrlsRef = useRef<string[]>([]);
+  // 放大的截图预览（应用内灯箱）
+  const [shotPreview, setShotPreview] = useState<{ url: string; name: string } | null>(null);
   const [followup, setFollowup] = useState("");
   const [sendingFollowup, setSendingFollowup] = useState(false);
 
@@ -194,6 +198,15 @@ export function FeedbackPanel() {
     }
   }, []);
 
+  // 卸载时释放预览图的 Blob URL，避免内存泄漏
+  useEffect(
+    () => () => {
+      shotUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      shotUrlsRef.current = [];
+    },
+    [],
+  );
+
   // 每次打开面板重置提交表单（fingerprint 新生成），并刷新列表
   useEffect(() => {
     if (!state.feedbackOpen) return;
@@ -213,6 +226,16 @@ export function FeedbackPanel() {
     setSubmitError(null);
     void refreshList();
   }, [state.feedbackOpen, refreshList]);
+
+  // 灯箱打开时按 Esc 关闭
+  useEffect(() => {
+    if (!shotPreview) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShotPreview(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [shotPreview]);
 
   const lowScore = rating > 0 && rating <= 2;
 
@@ -277,6 +300,21 @@ export function FeedbackPanel() {
       reader.onerror = () => reject(new Error("读取图片失败"));
       reader.readAsDataURL(file);
     });
+  }
+
+  /**
+   * base64 图片正文 → Blob URL。
+   *
+   * <p>用 Blob URL 而非 data URL：Chrome 会拦截顶层导航到 data: URL，
+   * 点击缩略图在新标签页打开大图会失败；Blob URL 无此限制。
+   */
+  function base64ToObjectUrl(mime: string, base64: string): string {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return URL.createObjectURL(new Blob([bytes], { type: mime }));
   }
 
   async function onSubmit(): Promise<void> {
@@ -349,14 +387,21 @@ export function FeedbackPanel() {
       const res = (await callRef.current("feedback_detail", { id })) as FeedbackItem;
       setDetail(res);
       setFollowup("");
-      // 逐张下载附件到本地供 <img> 预览（下载失败不阻断详情展示）
+      // 逐张下载附件供 <img> 预览（下载失败不阻断详情展示）
+      // 释放上一批预览图的 Object URL，避免内存泄漏
+      shotUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      shotUrlsRef.current = [];
       const cache: Record<number, string> = {};
       for (const att of res?.attachments ?? []) {
         try {
-          const localPath = (await callRef.current("feedback_download_attachment", {
+          const payload = (await callRef.current("feedback_download_attachment", {
             attachmentId: att.id,
-          })) as string;
-          if (localPath) cache[att.id] = `file://${localPath.replace(/\\/g, "/")}`;
+          })) as { mime?: string; base64?: string };
+          if (payload?.base64) {
+            const objectUrl = base64ToObjectUrl(payload.mime || "image/png", payload.base64);
+            shotUrlsRef.current.push(objectUrl);
+            cache[att.id] = objectUrl;
+          }
         } catch {
           // 单张图片预览失败不影响其它
         }
@@ -551,14 +596,35 @@ export function FeedbackPanel() {
             {detail.attachments && detail.attachments.length > 0 ? (
               <div className="feedback-detail-shots">
                 {detail.attachments.map((att) => (
-                  <a key={att.id} className="feedback-detail-shot"
-                    href={shotCache[att.id] || "#"} target="_blank" rel="noreferrer"
+                  // 用 button 而非外链：Tauri WebView 默认阻止新窗口导航，
+                  // 外链打不开；Blob URL 也无法交给系统程序打开，故在应用内做灯箱预览。
+                  <button key={att.id} type="button" className="feedback-detail-shot"
+                    onClick={() => {
+                      const url = shotCache[att.id];
+                      if (url) setShotPreview({ url, name: att.fileName });
+                    }}
                     title={att.fileName}>
                     {shotCache[att.id]
                       ? <img src={shotCache[att.id]} alt={att.fileName} />
                       : <span className="feedback-shot-loading">图片加载中…</span>}
-                  </a>
+                  </button>
                 ))}
+              </div>
+            ) : null}
+
+            {/* 截图放大预览（应用内灯箱）：点击缩略图打开，点遮罩或按 Esc 关闭 */}
+            {shotPreview ? (
+              <div className="feedback-shot-lightbox" role="dialog" aria-modal="true"
+                aria-label={shotPreview.name}
+                onClick={() => setShotPreview(null)}>
+                <img className="feedback-shot-lightbox-img" src={shotPreview.url} alt={shotPreview.name}
+                  onClick={(e) => e.stopPropagation()} />
+                <button type="button" className="feedback-shot-lightbox-close"
+                  onClick={() => setShotPreview(null)}
+                  aria-label={t("feedback.shotClose")}>
+                  ×
+                </button>
+                <span className="feedback-shot-lightbox-name">{shotPreview.name}</span>
               </div>
             ) : null}
 
