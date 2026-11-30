@@ -61,7 +61,12 @@ export default function WorkspacePanel() {
     }
   }
 
-  /** 回到普通 profile 模式：清空工作台隔离层，并把 profile 还回普通模式的那个。 */
+  /** 后端下发的是 64x64 PNG base64；这里只拼内联展示用的 data URL，不做顶层导航。 */
+function workspaceIconSrc(workspace: CloudWorkspace): string | null {
+  return workspace.iconBase64 ? `data:image/png;base64,${workspace.iconBase64}` : null;
+}
+
+/** 回到普通 profile 模式：清空工作台隔离层，并把 profile 还回普通模式的那个。 */
   async function doDeactivate(): Promise<void> {
     setMessage(null);
     try {
@@ -134,6 +139,7 @@ export default function WorkspacePanel() {
               // 是否就是当前正在运行的工作台。已启用的那个不能再点「启用」，
               // 应显示为「当前」并提供「禁用」（即退回普通 Profile 模式）。
               const isActive = workspace.workspaceCode === activeCode;
+              const iconSrc = workspaceIconSrc(workspace);
               return (
                 <li
                   className="workspace-row"
@@ -142,6 +148,10 @@ export default function WorkspacePanel() {
                   data-active={isActive ? "true" : undefined}
                 >
                   <div className="workspace-meta">
+                    {iconSrc ? (
+                      <img className="workspace-icon" src={iconSrc} alt="" aria-hidden="true" />
+                    ) : null}
+                    <div className="workspace-meta-body">
                     <span className="workspace-name">
                       {workspace.titleZh || workspace.workspaceCode}
                       {isActive ? (
@@ -167,6 +177,7 @@ export default function WorkspacePanel() {
                     {workspace.descZh ? (
                       <small className="workspace-desc">{workspace.descZh}</small>
                     ) : null}
+                    </div>
                   </div>
                   <div className="workspace-actions">
                     {confirming ? (

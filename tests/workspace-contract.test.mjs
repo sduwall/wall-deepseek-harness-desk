@@ -44,6 +44,19 @@ check(
   "CloudWorkspace 应含 pluginIds 白名单",
 );
 check(
+  api.includes("iconBase64: string"),
+  "CloudWorkspace 应含服务端归一化后的图标 base64",
+);
+check(
+  panel.includes("data:image/png;base64") && chip.includes("data:image/png;base64"),
+  "设置页与切换胶囊都应展示工作台图标",
+);
+check(
+  /\.workspace-icon\s*\{[^}]*width:\s*32px[^}]*height:\s*32px/s.test(styles) &&
+    /\.workspace-chip-icon\s*\{[^}]*width:\s*24px[^}]*height:\s*24px/s.test(styles),
+  "工作台图标在客户端应固定为 32x32 / 24x24",
+);
+check(
   api.includes("skills: string[]"),
   "CloudWorkspace 应含 skills 技能集",
 );

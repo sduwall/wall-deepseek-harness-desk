@@ -2519,10 +2519,27 @@ button:disabled {
 }
 .workspace-meta {
   display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.workspace-meta-body {
+  display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
   min-width: 0;
+}
+/* 工作台图标由服务端归一化为 64x64 PNG；客户端固定用 32x32 展示。 */
+.workspace-icon {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--separator);
+  background: var(--surface-muted, var(--surface));
 }
 .workspace-name {
   font-size: 13px;
@@ -2740,7 +2757,26 @@ button:disabled {
   cursor: default;
 }
 
+.workspace-chip-item-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+/* 服务端已归一化为 64x64 PNG，菜单内固定 24x24，避免不同工作台图标尺寸漂移。 */
+.workspace-chip-icon {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  object-fit: cover;
+  border-radius: 5px;
+  border: 1px solid var(--separator);
+  background: var(--surface-muted, var(--surface));
+}
 .workspace-chip-item-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -13,6 +13,11 @@ import { useHarness } from "../store";
  * 用 querySelector 而非 class（CSS module class 带 hash，不稳定）。
  * 抽出为纯函数，便于契约测试用最小 DOM 替身锁住判据。
  */
+/** 后端下发的是 64x64 PNG base64；菜单里只做内联展示，固定 24x24。 */
+function workspaceIconSrc(workspace: CloudWorkspace): string | null {
+  return workspace.iconBase64 ? `data:image/png;base64,${workspace.iconBase64}` : null;
+}
+
 export function detectConversationActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
   try {
@@ -342,6 +347,7 @@ export function WorkspaceSwitchChip() {
               const confirming = confirmingCode === workspace.workspaceCode;
               const willSwitchProfile = workspace.profileCode !== state.activeProfile;
               const isActive = workspace.workspaceCode === activeCode;
+              const iconSrc = workspaceIconSrc(workspace);
               return (
                 <div
                   className="workspace-chip-row"
@@ -361,9 +367,21 @@ export function WorkspaceSwitchChip() {
                       setConfirmingCode(workspace.workspaceCode);
                     }}
                   >
-                    <span className="workspace-chip-item-name">
-                      {workspace.titleZh || workspace.workspaceCode}
-                      {isActive ? <span className="workspace-chip-current"> · {t("workspaces.chipCurrent")}</span> : null}
+                    <span className="workspace-chip-item-main">
+                      {iconSrc ? (
+                        <img
+                          className="workspace-chip-icon"
+                          src={iconSrc}
+                          alt=""
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                      <span className="workspace-chip-item-name">
+                        {workspace.titleZh || workspace.workspaceCode}
+                        {isActive ? (
+                          <span className="workspace-chip-current"> · {t("workspaces.chipCurrent")}</span>
+                        ) : null}
+                      </span>
                     </span>
                     <small
                       className="workspace-chip-item-meta"

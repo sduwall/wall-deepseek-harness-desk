@@ -174,6 +174,8 @@ export interface CloudWorkspace {
   titleEn: string;
   descZh: string;
   descEn: string;
+  /** 64x64 PNG base64（不含 data URL 前缀）；空表示未配置图标。 */
+  iconBase64: string;
   /** 启用的 cordis 插件 id 白名单；空数组表示不裁剪（全量启用父 profile 插件）。 */
   pluginIds: string[];
   /** 该工作台可见的技能目录名；空数组表示沿用默认技能根。 */
