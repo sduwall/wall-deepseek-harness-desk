@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { CloudWorkspace } from "../lib/marketApi";
 import { useHarness } from "../store";
 import { useWorkspaceSwitch } from "../lib/useWorkspaceSwitch";
+import AssetChips from "./AssetChips";
 
 /**
  * 工作台（workspace）面板。
@@ -26,6 +27,11 @@ export default function WorkspacePanel() {
    * 因为启用工作台会连带把 Profile 切到该工作台的归属 Profile。
    */
   const [confirmingCode, setConfirmingCode] = useState<string | null>(null);
+  /**
+   * 展开的插件/技能清单：工作台卡片上的「N 个插件」「N 个技能」是入口，
+   * 点一下在卡片内展开具体规格清单（再点收起），否则用户只能看到一个数字。
+   */
+  const [assetDetail, setAssetDetail] = useState<{ code: string; kind: "plugins" | "skills" } | null>(null);
   // 当前启用的工作台码来自全局 store（与顶部胶囊共用），空串 = 普通 Profile 模式。
   const activeCode = state.activeWorkspace;
   const workspaces = state.workspaces;
@@ -163,17 +169,67 @@ function workspaceIconSrc(workspace: CloudWorkspace): string | null {
                       <span className="workspace-tag">
                         {t("workspaces.profileTag", { profile: workspace.profileCode })}
                       </span>
-                      <span className="workspace-tag">
+                      <button
+                        type="button"
+                        className="workspace-tag workspace-tag-button"
+                        aria-expanded={assetDetail?.code === workspace.workspaceCode && assetDetail.kind === "plugins"}
+                        aria-controls={`workspace-assets-${workspace.workspaceCode}`}
+                        title={t("workspaces.assetHint")}
+                        onClick={() =>
+                          setAssetDetail((prev) =>
+                            prev && prev.code === workspace.workspaceCode && prev.kind === "plugins"
+                              ? null
+                              : { code: workspace.workspaceCode, kind: "plugins" },
+                          )
+                        }
+                      >
                         {pluginCount > 0
                           ? t("workspaces.pluginCount", { count: pluginCount })
                           : t("workspaces.pluginAll")}
-                      </span>
+                      </button>
                       {skillCount > 0 ? (
-                        <span className="workspace-tag">
+                        <button
+                          type="button"
+                          className="workspace-tag workspace-tag-button"
+                          aria-expanded={assetDetail?.code === workspace.workspaceCode && assetDetail.kind === "skills"}
+                          aria-controls={`workspace-assets-${workspace.workspaceCode}`}
+                          title={t("workspaces.assetHint")}
+                          onClick={() =>
+                            setAssetDetail((prev) =>
+                              prev && prev.code === workspace.workspaceCode && prev.kind === "skills"
+                                ? null
+                                : { code: workspace.workspaceCode, kind: "skills" },
+                            )
+                          }
+                        >
                           {t("workspaces.skillCount", { count: skillCount })}
-                        </span>
+                        </button>
                       ) : null}
                     </div>
+                    {assetDetail?.code === workspace.workspaceCode ? (
+                      <div
+                        className="workspace-asset-detail"
+                        id={`workspace-assets-${workspace.workspaceCode}`}
+                      >
+                        <AssetChips
+                          label={
+                            assetDetail.kind === "plugins"
+                              ? t("workspaces.pluginsDetail")
+                              : t("workspaces.skillsDetail")
+                          }
+                          specs={
+                            assetDetail.kind === "plugins"
+                              ? workspace.pluginIds ?? []
+                              : workspace.skills ?? []
+                          }
+                          emptyText={
+                            assetDetail.kind === "plugins"
+                              ? t("workspaces.pluginsEmpty")
+                              : t("workspaces.skillsEmpty")
+                          }
+                        />
+                      </div>
+                    ) : null}
                     {workspace.descZh ? (
                       <small className="workspace-desc">{workspace.descZh}</small>
                     ) : null}

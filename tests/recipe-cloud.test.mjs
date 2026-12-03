@@ -14,6 +14,7 @@ const read = (...p) => readFileSync(join(root, ...p), "utf8");
 
 const api = read("src", "lib", "marketApi.ts");
 const panel = read("src", "components", "RecipesPanel.tsx");
+const chips = read("src", "components", "AssetChips.tsx");
 const i18n = read("src", "i18n.js");
 const css = read("public", "styles.css");
 const cloud = read("src-tauri", "src", "cloud.rs");
@@ -27,7 +28,9 @@ expect(
   api.includes('path: `${BASE}/recipe/list`'),
   "getRecipes 必须请求 capability/recipe/list",
 );
-expect(api.includes("bundles: string[]"), "云端配方类型缺少 bundles 字段");
+expect(api.includes("plugins?: string[]"), "云端配方类型缺少 plugins 字段");
+expect(api.includes("skills?: string[]"), "云端配方类型缺少 skills 字段");
+expect(!api.includes("bundles"), "云端配方类型不应再保留 bundles 字段");
 
 // ── 2. 配方广场：云端拉取 + 无内置兜底 + 失败提示 ──
 expect(panel.includes("getRecipes()"), "RecipesPanel 未从云端拉取配方");
@@ -57,18 +60,46 @@ expect(
   /isExpanded\s*\?\s*\([^)]*RecipeDetail/s.test(panel),
   "详情区应仅在展开时渲染（包名 chips 不默认平铺）",
 );
-// 包名 chips 只出现在详情组件内，列表行只显示数量徽标
-expect(panel.includes("recipes.bundleCount"), "列表行缺少包数量徽标文案");
+// 插件与技能分组展示，导入时合并为安装规格（顺序：插件在前）
+expect(panel.includes("recipes.plugins"), "详情区缺少「包含插件」分组");
+expect(panel.includes("recipes.skills"), "详情区缺少「包含技能」分组");
+expect(!panel.includes("recipe.bundles"), "RecipesPanel 不应再读 bundles");
+expect(
+  /\[\.\.\.\(recipe\.plugins \?\? \[\]\), \.\.\.\(recipe\.skills \?\? \[\]\)\]/.test(panel),
+  "导入规格应按 plugins → skills 合并",
+);
+expect(panel.includes("recipes.assetCount"), "列表行缺少插件/技能数量徽标文案");
+// 插件/技能清单必须折叠：默认只露前几条 + 「继续展示」，展开后可滚动、可筛选
+expect(panel.includes("AssetChips"), "配方详情应复用共享的插件/技能清单组件");
+expect(
+  /const ASSET_PREVIEW_LIMIT\s*=\s*\d+/.test(chips),
+  "缺少折叠阈值常量 ASSET_PREVIEW_LIMIT（上百个包不能全平铺）",
+);
+expect(chips.includes("specs.slice(0, preview)"), "折叠态未截断规格列表");
+expect(chips.includes("recipes.showAll") && chips.includes("recipes.collapse"), "缺少展开/收起文案");
+expect(chips.includes("bundle-list-scroll"), "展开态缺少可滚动容器");
+expect(chips.includes("recipes.filterPlaceholder"), "条目过多时缺少筛选框文案");
+expect(
+  /\[\.\.\.\(recipe\.plugins \?\? \[\]\), \.\.\.\(recipe\.skills \?\? \[\]\)\]/.test(panel),
+  "导入规格应按 plugins → skills 合并",
+);
+expect(
+  css.includes(".bundle-list-scroll") && /max-height/.test(css),
+  "styles.css 缺少展开清单的限高滚动样式",
+);
 expect(
   /stopPropagation\(\)/.test(panel),
   "详情区点击需阻止冒泡，避免点输入框/按钮时误折叠行",
 );
 
 // ── 3. 中英文案与样式 ──
-for (const key of ["recipes.loadFailed", "recipes.empty", "recipes.loading"]) {
+for (const key of ["recipes.loadFailed", "recipes.empty", "recipes.loading", "recipes.plugins", "recipes.skills",
+  "recipes.showAll", "recipes.collapse", "recipes.filterPlaceholder", "recipes.noMatch", "recipes.assetCount"]) {
   const count = i18n.split(`"${key}"`).length - 1;
   expect(count >= 2, `i18n 缺少中英双份文案：${key}（找到 ${count} 份）`);
 }
+expect(!i18n.includes('"recipes.bundles"'), "i18n 不应保留 recipes.bundles 文案");
+expect(!i18n.includes('"recipes.bundleCount"'), "i18n 不应保留 recipes.bundleCount 文案");
 expect(css.includes(".recipe-load-error"), "styles.css 缺少 .recipe-load-error 失败提示样式");
 
 // ── 4. Rust 白名单未放宽（配方复用现有 capability 前缀） ──

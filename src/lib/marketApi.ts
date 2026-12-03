@@ -134,7 +134,7 @@ export async function getCapabilityPushToken(): Promise<CapabilityPushToken> {
 
 /**
  * 云端配方广场条目（与后端 RecipeVO 对齐）。
- * 一个配方 = 建议 profile 名 + N 个包规格 + 中英双语文案，由管控端维护。
+ * 一个配方 = 建议 profile 名 + 插件规格 + 技能规格 + 中英双语文案，由管控端维护。
  */
 export interface CloudRecipe {
   id: number;
@@ -144,7 +144,10 @@ export interface CloudRecipe {
   descZh: string;
   descEn: string;
   suggestedProfile: string;
-  bundles: string[];
+  /** 插件安装规格（管控端按类型分开维护）。 */
+  plugins?: string[];
+  /** 技能安装规格（管控端按类型分开维护）。 */
+  skills?: string[];
   sortOrder: number;
   status: number;
   updateTime?: string;

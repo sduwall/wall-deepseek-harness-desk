@@ -11,6 +11,7 @@ pub mod dsh_profile_dump;
 mod runtime;
 mod langfuse;
 pub mod cloud;
+mod compat;
 pub mod sso;
 pub mod sync;
 pub mod update;

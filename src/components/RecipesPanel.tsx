@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useHarness } from "../store";
 import { getRecipes, type CloudRecipe } from "../lib/marketApi";
 import type { PluginInstallStatus, RecipeImportResult } from "../types";
+import AssetChips from "./AssetChips";
 
 type PluginState = "pending" | "installing" | "ok" | "fail";
 
@@ -86,6 +87,8 @@ function RecipeDetail({
 }) {
   const { t } = useHarness();
   const showLive = importing;
+  // 安装顺序固定「插件在前、技能在后」，与管控端下发的分组一致。
+  const specs = [...(recipe.plugins ?? []), ...(recipe.skills ?? [])];
   return (
     <div className="recipe-list-detail" onClick={(event) => event.stopPropagation()}>
       <div className="recipe-field">
@@ -103,21 +106,13 @@ function RecipeDetail({
           onChange={(event) => onNameChange(event.target.value.trim())}
         />
       </div>
-      <div className="recipe-field">
-        <span className="recipe-field-label">{t("recipes.bundles")}</span>
-        <div className="bundle-list">
-          {recipe.bundles.map((bundle) => (
-            <span className="bundle-chip" key={bundle}>
-              {bundle}
-            </span>
-          ))}
-        </div>
-      </div>
+      <AssetChips label={t("recipes.plugins")} specs={recipe.plugins ?? []} />
+      <AssetChips label={t("recipes.skills")} specs={recipe.skills ?? []} />
       <div className="recipe-actions">
         <button
           className="primary-button compact-button"
           id={`import-recipe-${recipe.recipeCode}`}
-          disabled={importing || name.length === 0 || recipe.bundles.length === 0}
+          disabled={importing || name.length === 0 || specs.length === 0}
           onClick={onImport}
         >
           {importing ? t("recipes.importing") : t("recipes.import")}
@@ -126,12 +121,12 @@ function RecipeDetail({
       {showLive ? (
         <div className="recipe-result recipe-result-live">
           <ul className="plugin-status-list">
-            {recipe.bundles.map((bundle, index) => {
+            {specs.map((spec, index) => {
               const done = liveProgress && liveProgress[index];
               if (done) {
                 return (
                   <PluginRow
-                    key={bundle}
+                    key={spec}
                     lang={lang}
                     name={done.name}
                     state={done.ok ? "ok" : "fail"}
@@ -142,9 +137,9 @@ function RecipeDetail({
               const isCurrent = !liveProgress || liveProgress.slice(0, index).every((p) => p);
               return (
                 <PluginRow
-                  key={bundle}
+                  key={spec}
                   lang={lang}
-                  name={bundle}
+                  name={spec}
                   state={isCurrent ? "installing" : "pending"}
                 />
               );
@@ -223,7 +218,8 @@ export function RecipesPanel() {
     // 导入中的配方自动展开，方便实时看进度。
     setExpanded(recipe.recipeCode);
     try {
-      const result = await importRecipe(name, recipe.bundles);
+      const specs = [...(recipe.plugins ?? []), ...(recipe.skills ?? [])];
+      const result = await importRecipe(name, specs, recipe.recipeCode);
       setResults((prev) => ({ ...prev, [recipe.recipeCode]: result }));
     } finally {
       setImporting(null);
@@ -255,7 +251,10 @@ export function RecipesPanel() {
       ) : null}
       {loading ? <p className="setting-note">{t("recipes.loading")}</p> : null}
       {!loading && !loadError && recipes.length === 0 ? (
-        <p className="setting-note">{t("recipes.empty")}</p>
+        <>
+          <p className="setting-note">{t("recipes.empty")}</p>
+          <p className="recipe-note">{t("recipes.emptyHint")}</p>
+        </>
       ) : null}
       <div className="recipe-list">
         {!loading &&
@@ -285,7 +284,10 @@ export function RecipesPanel() {
                     <span className="recipe-list-title-row">
                       <span className="recipe-list-title">{title}</span>
                       <span className="recipe-list-count">
-                        {t("recipes.bundleCount", { count: recipe.bundles.length })}
+                        {t("recipes.assetCount", {
+                          plugins: recipe.plugins?.length ?? 0,
+                          skills: recipe.skills?.length ?? 0,
+                        })}
                       </span>
                     </span>
                     <span className="recipe-list-desc">{description}</span>

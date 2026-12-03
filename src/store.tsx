@@ -346,7 +346,7 @@ interface StoreContextValue {
   installPlugin: (profile: string, spec: string, capCode: string) => Promise<InstallOutcome>;
   /** 从云端分发中枢下载插件 .tgz 到本机缓存目录，返回本地绝对路径（供 file: 安装）。 */
   downloadPlugin: (capCode: string, version: string, capType?: string) => Promise<string>;
-  importRecipe: (name: string, bundles: string[]) => Promise<RecipeImportResult>;
+  importRecipe: (name: string, bundles: string[], targetCode?: string) => Promise<RecipeImportResult>;
   closePanels: () => void;
   /** 打开意见反馈面板（与设置/日志等面板互斥） */
   openFeedback: () => void;
@@ -723,9 +723,11 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     return (await call("download_plugin", { capCode, version, capType, ...access })) as string;
   }
 
-  async function importRecipe(name: string, bundles: string[]): Promise<RecipeImportResult> {
+  // `targetCode`（配方码/工作台码）只用于失败时把「dsh 版本不兼容」上报管控端；
+  // 不传则退回 profile 名，保持向后兼容。
+  async function importRecipe(name: string, bundles: string[], targetCode?: string): Promise<RecipeImportResult> {
     try {
-      const result = (await call("import_recipe", { name, bundles })) as RecipeImportResult;
+      const result = (await call("import_recipe", { name, bundles, targetCode })) as RecipeImportResult;
       // 配方导入会新建 profile 目录；刷新列表让新 profile 立即出现在切换器/管理页。
       await refreshProfiles();
       if (result.error) {

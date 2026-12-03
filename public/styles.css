@@ -1872,6 +1872,77 @@ button:disabled {
   gap: 6px;
 }
 
+/* 展开后的长清单：固定高度内滚动，100 个包也不会把面板撑爆。 */
+.bundle-list-scroll {
+  max-height: 168px;
+  overflow-y: auto;
+  padding-right: 4px;
+  align-content: flex-start;
+}
+
+.asset-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.asset-head .recipe-field-label {
+  flex-direction: row;
+  align-items: center;
+}
+
+.asset-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--separator);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.asset-toggle {
+  margin-left: auto;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.asset-toggle:hover {
+  background: var(--separator);
+}
+
+.asset-search {
+  flex: 1 0 100%;
+  height: 26px;
+  padding: 0 8px;
+  color: var(--ink);
+  background: var(--window);
+  border: 1px solid var(--separator);
+  border-radius: 7px;
+  font-size: 11px;
+}
+
+.asset-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.bundle-chip-more {
+  cursor: pointer;
+  border-style: dashed;
+  color: var(--accent);
+}
+
+.bundle-chip-more:hover {
+  background: var(--separator);
+}
+
 .bundle-chip {
   padding: 3px 8px;
   border: 1px solid var(--separator);
@@ -1891,6 +1962,9 @@ button:disabled {
 .recipe-result {
   padding-top: 8px;
   border-top: 1px dashed var(--separator);
+  /* 配方可能带几十上百个包，安装进度/结果列表在块内滚动，不把面板撑长。 */
+  max-height: 240px;
+  overflow-y: auto;
 }
 
 .recipe-result-error {
@@ -2578,6 +2652,28 @@ button:disabled {
   border-radius: 999px;
   padding: 1px 7px;
   white-space: nowrap;
+}
+/* 「N 个插件 / N 个技能」可点开清单：给个悬停与展开态，让用户知道能点。 */
+.workspace-tag-button {
+  border: 1px solid transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+.workspace-tag-button:hover {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.workspace-tag-button[aria-expanded="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.workspace-asset-detail {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px dashed var(--separator);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
 }
 .workspace-desc {
   font-size: 11px;

@@ -332,6 +332,36 @@ check(
   "面板应展示插件清单来源（dump/fallback）",
 );
 
+// ===== 4g. 卡片上的「N 个插件 / N 个技能」必须能点开看清单 =====
+const assetChips = read("src/components/AssetChips.tsx");
+check(panel.includes("AssetChips"), "工作台卡片应复用共享的插件/技能清单组件");
+check(panel.includes("assetDetail"), "应记录当前展开的插件/技能清单");
+check(
+  panel.includes("workspace-tag-button") &&
+    panel.includes('title={t("workspaces.assetHint")}'),
+  "插件/技能标签应可点击并提示查看清单",
+);
+check(
+  panel.includes('setAssetDetail((prev) =>'),
+  "再次点击标签应收起清单（受控展开）",
+);
+check(
+  panel.includes("workspaces.pluginsDetail") && panel.includes("workspaces.skillsDetail"),
+  "展开清单应分别标注「启用插件 / 启用技能」",
+);
+check(
+  panel.includes("workspaces.pluginsEmpty") && panel.includes("workspaces.skillsEmpty"),
+  "空白名单时应说明「启用全部插件 / 沿用默认技能根」",
+);
+check(
+  assetChips.includes("ASSET_PREVIEW_LIMIT") && assetChips.includes("bundle-list-scroll"),
+  "清单组件应折叠 + 展开后限高滚动",
+);
+check(
+  styles.includes(".workspace-tag-button") && styles.includes(".workspace-asset-detail"),
+  "可点击标签与展开区应有对应样式",
+);
+
 // ===== 6. 文案 =====
 for (const key of [
   "workspaces.title",
@@ -350,6 +380,11 @@ for (const key of [
   "workspaces.deactivate",
   "workspaces.currentPlain",
   "workspaces.currentWorkspace",
+  "workspaces.assetHint",
+  "workspaces.pluginsDetail",
+  "workspaces.skillsDetail",
+  "workspaces.pluginsEmpty",
+  "workspaces.skillsEmpty",
 ]) {
   check(i18n.includes(`"${key}"`), `缺少文案 ${key}`);
 }

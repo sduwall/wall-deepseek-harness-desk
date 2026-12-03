@@ -2859,7 +2859,7 @@ pub(crate) async fn install_plugin(
 
             // 轮询等待，给安装设一个上限：网络慢 / pnpm 卡住时不让 UI 无限期停在
             // 「安装中…」，而是明确失败并把原因带回前端。
-            const INSTALL_TIMEOUT_SECS: u64 = 600;
+            const INSTALL_TIMEOUT_SECS: u64 = 900;
             let deadline = Instant::now() + Duration::from_secs(INSTALL_TIMEOUT_SECS);
             let status = loop {
                 match process.try_wait() {
@@ -3126,6 +3126,9 @@ pub(crate) async fn import_recipe(
     app: AppHandle,
     name: String,
     bundles: Vec<String>,
+    // 配方码：仅用于把「版本不兼容」上报回管控端（工作台导入也走这里，传工作台码）。
+    // 缺省时退回 profile 名，保证老版本前端不传也不会报参数错误。
+    target_code: Option<String>,
 ) -> RecipeImportResult {
     let Some(command) = dsh_command(&app) else {
         return RecipeImportResult {
@@ -3175,100 +3178,48 @@ pub(crate) async fn import_recipe(
     let path_env = process_path(&command.program, &app);
 
     let mut plugins: Vec<PluginInstallStatus> = Vec::new();
+    // 失败时的原始输出，用于识别「dsh 版本不兼容」并回传管控端。
+    let mut raw_failures: Vec<String> = Vec::new();
+    let report_target = target_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .unwrap_or(&name)
+        .to_string();
     for (index, bundle) in bundles.iter().enumerate() {
-        let mut child = Command::new(&command.program);
-        child
-            .arg("plugin")
-            .arg("--profile")
-            .arg(&name)
-            .arg("add")
-            .arg(bundle)
-            .current_dir(&home)
-            .env("PATH", &path_env)
-            .env("NODE_OPTIONS", &node_options)
-            .env("DSH_HOME", &dsh_home)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        apply_no_window(&mut child);
-        // 用 spawn + 独立线程并发读 stdout/stderr，避免 `output()` 因管道缓冲区
-        // 满而阻塞：dsh plugin add 编译 node-pty/koffi 等原生包时会输出大量
-        // 构建日志，超过 Windows 管道缓冲区（约 8KB）后子进程被挂起，前端就会
-        // 一直显示「安装中」。
-        match child.spawn() {
-            Ok(mut process) => {
-                let mut stdout = process.stdout.take().expect("stdout piped");
-                let mut stderr = process.stderr.take().expect("stderr piped");
-
-                let stdout_handle = std::thread::spawn(move || {
-                    let mut buf = Vec::new();
-                    let _ = Read::read_to_end(&mut stdout, &mut buf);
-                    buf
-                });
-                let stderr_handle = std::thread::spawn(move || {
-                    let mut buf = Vec::new();
-                    let _ = Read::read_to_end(&mut stderr, &mut buf);
-                    buf
-                });
-
-                let (ok, message) = match process.wait() {
-                    Ok(status) => {
-                        let stdout_bytes = stdout_handle.join().unwrap_or_default();
-                        let stderr_bytes = stderr_handle.join().unwrap_or_default();
-                        let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
-                        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
-                        let ok = status.success();
-                        let message = if ok {
-                            if stdout.is_empty() {
-                                "已安装".to_string()
-                            } else {
-                                stdout
-                            }
-                        } else {
-                            let combined = format!("{stdout} {stderr}").trim().to_string();
-                            if combined.is_empty() {
-                                "安装失败（无输出）".to_string()
-                            } else {
-                                combined
-                            }
-                        };
-                        (ok, message)
-                    }
-                    Err(error) => {
-                        let _ = process.kill();
-                        let _ = process.wait();
-                        let stdout_bytes = stdout_handle.join().unwrap_or_default();
-                        let stderr_bytes = stderr_handle.join().unwrap_or_default();
-                        let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
-                        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
-                        let combined = format!("{stdout} {stderr} {error}").trim().to_string();
-                        (
-                            false,
-                            if combined.is_empty() {
-                                "等待 dsh 进程结束失败".to_string()
-                            } else {
-                                combined
-                            },
-                        )
-                    }
-                };
-
-                if ok {
-                    report_install_event(&app, bundle, "PLUGIN", 1, &name).await;
-                }
-
-                plugins.push(PluginInstallStatus {
-                    name: bundle.clone(),
-                    ok,
-                    message,
-                });
-            }
-            Err(error) => plugins.push(PluginInstallStatus {
-                name: bundle.clone(),
-                ok: false,
-                message: format!("启动 dsh 失败：{error}"),
-            }),
+        // 单次 add 抽成 `run_plugin_add`，便于「allowBuilds 被写成占位符」时
+        // 自愈（改写为 true）后在同一轮导入里重试一次，而不是直接判失败。
+        let mut result = run_plugin_add(
+            &command.program,
+            &name,
+            bundle,
+            &home,
+            &path_env,
+            &node_options,
+            &dsh_home,
+        );
+        if !result.0 && repair_allow_builds(&profile_dir) {
+            result = run_plugin_add(
+                &command.program,
+                &name,
+                bundle,
+                &home,
+                &path_env,
+                &node_options,
+                &dsh_home,
+            );
         }
+        let (ok, message, raw) = result;
+        if ok {
+            report_install_event(&app, bundle, "PLUGIN", 1, &name).await;
+        } else {
+            raw_failures.push(raw);
+        }
+        plugins.push(PluginInstallStatus {
+            name: bundle.clone(),
+            ok,
+            message,
+        });
         // 每装完一个插件就广播进度事件，前端可逐条显示，而不是等全部完成才出结果。
         let _ = app.emit(
             "recipe-import-progress",
@@ -3283,6 +3234,10 @@ pub(crate) async fn import_recipe(
 
     let created = profile_dir.exists();
     let any_failed = plugins.iter().any(|plugin| !plugin.ok);
+    if !raw_failures.is_empty() {
+        // 只上报，不改任何配置：管控端生成建议改法，管理员批准后才生效。
+        crate::compat::report_install_compat(&app, "RECIPE", &report_target, &name, &raw_failures.join("\n")).await;
+    }
     let error = if any_failed {
         Some("部分插件安装失败，详见结果列表。".to_string())
     } else {
@@ -3293,6 +3248,132 @@ pub(crate) async fn import_recipe(
         created,
         plugins,
         error,
+    }
+}
+
+/// 修掉 `pnpm-workspace.yaml` 里 `allowBuilds` 的占位符。
+///
+/// dsh 初始化 profile 时可能写出 `allowBuilds: <包>: set this to true or false`（pnpm 11
+/// 的脚手架文案）。此时 pnpm 会跳过原生包构建脚本并报 `ERR_PNPM_IGNORED_BUILDS`、
+/// 退出码 1，配方导入被判失败。把占位符改成 `true` 是安全的——清单里只会列出确实需要
+/// 跑构建脚本的包。返回是否真的改动过文件（调用方据此决定是否值得重试一次 add）。
+fn repair_allow_builds(profile_dir: &Path) -> bool {
+    let path = profile_dir.join("pnpm-workspace.yaml");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return false;
+    };
+    if !text.contains("set this to true or false") {
+        return false;
+    }
+    fs::write(&path, text.replace("set this to true or false", "true")).is_ok()
+}
+
+/// 跑一次 `dsh plugin --profile <name> add <bundle>`，返回（是否成功，失败原因）。
+///
+/// 两个关键点：用 spawn + 独立线程并发读 stdout/stderr，避免管道缓冲区写满导致
+/// 子进程挂起（原生包构建日志量很大）；并设 600 秒上限，pnpm 卡死时不让前端
+/// 无限期停在「安装中…」。`CI=true` 让 pnpm 不等交互确认。
+fn run_plugin_add(
+    program: &Path,
+    name: &str,
+    bundle: &str,
+    home: &Path,
+    path_env: &str,
+    node_options: &str,
+    dsh_home: &Path,
+) -> (bool, String, String) {
+    let mut child = Command::new(program);
+    child
+        .arg("plugin")
+        .arg("--profile")
+        .arg(name)
+        .arg("add")
+        .arg(bundle)
+        .current_dir(home)
+        .env("PATH", path_env)
+        .env("NODE_OPTIONS", node_options)
+        .env("DSH_HOME", dsh_home)
+        .env("CI", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    apply_no_window(&mut child);
+
+    const IMPORT_TIMEOUT_SECS: u64 = 900;
+    let Ok(mut process) = child.spawn() else {
+        return (false, "启动 dsh 失败".to_string(), "启动 dsh 失败".to_string());
+    };
+    let mut stdout = process.stdout.take().expect("stdout piped");
+    let mut stderr = process.stderr.take().expect("stderr piped");
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = Read::read_to_end(&mut stdout, &mut buf);
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = Read::read_to_end(&mut stderr, &mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(IMPORT_TIMEOUT_SECS);
+    let wait_result = loop {
+        match process.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    break Err(format!(
+                        "安装超时（超过 {IMPORT_TIMEOUT_SECS} 秒未完成），已中止。"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(error) => {
+                let _ = process.kill();
+                let _ = process.wait();
+                break Err(format!("等待 dsh 进程结束失败：{error}"));
+            }
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&stdout_handle.join().unwrap_or_default())
+        .trim()
+        .to_string();
+    let stderr = String::from_utf8_lossy(&stderr_handle.join().unwrap_or_default())
+        .trim()
+        .to_string();
+
+    match wait_result {
+        Ok(status) if status.success() => (
+            true,
+            if stdout.is_empty() {
+                "已安装".to_string()
+            } else {
+                stdout
+            },
+            String::new(),
+        ),
+        Ok(_) => (
+            false,
+            describe_install_failure(&stdout, &stderr, name),
+            // 第三项是未加工的原始输出：失败原因会被压成一句中文，而「dsh 拒绝安装」
+            // 需要原始行里的插件名与运行时版本才能上报给管控端。
+            format!("{stdout}\n{stderr}"),
+        ),
+        Err(error) => {
+            let combined = format!("{stdout} {stderr} {error}").trim().to_string();
+            (
+                false,
+                if combined.is_empty() {
+                    "等待 dsh 进程结束失败".to_string()
+                } else {
+                    combined.clone()
+                },
+                combined,
+            )
+        }
     }
 }
 
