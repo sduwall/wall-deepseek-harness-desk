@@ -32,19 +32,25 @@ interface ClientContext {
   user: string;
   /** 用户租户；客户端暂无稳定来源，保留字段以便后续接入。 */
   tenant: string;
+  /**
+   * 本机稳定标识（MAC 优先、回退设备 ID，旧版 Rust 可能没有该字段）。
+   * 通知中心按它路由「只发给这台机器」的消息，也是 Centrifugo 的 notices:c:<id> 频道名。
+   */
+  clientId: string;
 }
 async function clientContext(): Promise<ClientContext> {
   try {
     const ctx = await invoke<ClientContext>("get_client_context");
-    // 兼容旧版 Rust 命令（尚无 user/tenant 字段）：用 ?? 兜底，避免展开覆盖重复键。
+    // 兼容旧版 Rust 命令（尚无 user/tenant/clientId 字段）：用 ?? 兜底，避免展开覆盖重复键。
     return {
       ...ctx,
       user: ctx.user ?? "",
       tenant: ctx.tenant ?? "",
+      clientId: ctx.clientId ?? "",
     };
   } catch {
     // 网卡枚举/状态读取失败不应阻断凭证领取；后端会忽略空值字段。
-    return { ip: "", mac: "", profile: "", workspace: "", user: "", tenant: "" };
+    return { ip: "", mac: "", profile: "", workspace: "", user: "", tenant: "", clientId: "" };
   }
 }
 
@@ -116,8 +122,9 @@ export interface CapabilityPushToken {
 }
 
 export async function getCapabilityPushToken(): Promise<CapabilityPushToken> {
-  // 上报客户端名/版本/IP/MAC/profile/工作台：后端写入 JWT 的 info claim，Centrifugo 透传到 presence，
-  // 管控端在线连接表即可显示「谁 + 哪台机器 + 哪个 profile/工作台」，便于精确管理。
+  // 上报客户端名/版本/IP/MAC/profile/工作台/clientId：后端写入 JWT 的 info claim，Centrifugo 透传到 presence，
+  // 管控端在线连接表即可显示「谁 + 哪台机器 + 哪个 profile/工作台」，便于精确管理；
+  // clientId 另用于签发 notices:c:<clientId> 的订阅权（本机定向通知）。
   const [version, ctx] = await Promise.all([clientVersion(), clientContext()]);
   return (await invoke("cloud_capability_get", {
     path: `${BASE}/push/token`,
@@ -128,6 +135,7 @@ export async function getCapabilityPushToken(): Promise<CapabilityPushToken> {
       ["clientMac", ctx.mac],
       ["clientProfile", ctx.profile],
       ["clientWorkspace", ctx.workspace],
+      ["clientId", ctx.clientId],
     ],
   })) as CapabilityPushToken;
 }

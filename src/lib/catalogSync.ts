@@ -12,6 +12,26 @@ import { listen, logDebug } from "./tauri";
 
 export const CATALOG_UPDATED_EVENT = "dsh:catalog-updated";
 export const CATALOG_OFFLINE_EVENT = "dsh:catalog-offline";
+/** 通知推送事件，detail 为 {@link NoticePushMessage}。 */
+export const NOTICE_PUSH_EVENT = "dsh:notice-push";
+
+/** 通知频道前缀（与后端 CentrifugoService.NOTICE_NAMESPACE 对齐）。 */
+const NOTICE_CHANNEL_PREFIX = "notices:";
+
+/** 通知推送消息（与后端 NoticeService.publish 的 data 对齐）。 */
+export interface NoticePushMessage {
+  type?: string;
+  id?: number;
+  title?: string;
+  content?: string;
+  category?: string;
+  level?: string;
+  clientAction?: string;
+  bizType?: string;
+  bizId?: string;
+  linkPath?: string;
+  createTime?: string;
+}
 
 /** 目录变更消息（与后端 CatalogChangeEvent 对齐）。 */
 export interface CatalogChangeMessage {
@@ -80,7 +100,10 @@ export async function refreshCatalogSnapshot(
   }
 }
 
-function parseMessages(raw: unknown): CatalogChangeMessage[] {
+type WirePub = { channel?: string; data?: unknown };
+
+/** 把 WS 帧统一拆成 [{channel, data}]，兼容 Centrifugo 三种结构（见 parseMessages 注释）。 */
+function extractPubs(raw: unknown): WirePub[] {
   let parsed: unknown;
   try {
     parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -88,15 +111,6 @@ function parseMessages(raw: unknown): CatalogChangeMessage[] {
     return [];
   }
   const frames = Array.isArray(parsed) ? parsed : [parsed];
-  // Centrifugo v6 经 WS 推来的实际帧是：
-  //   {"push":{"channel":"dsh:capability:catalog","pub":{"data":{...}}}}
-  // 即 channel 与 pub 都在顶层 push 对象里。历史上这里只取了 (frame as {pub}).pub，
-  // 对顶层 push 帧恒为 undefined，事件被静默丢弃——表现就是「下架了但客户端没通知」，
-  // 只能靠 5 分钟定时兜底才感知。这里统一兼容三种结构：
-  //   1) {push:{channel,pub:{data}}}  — 当前 Centrifugo 实际帧
-  //   2) {publication:{channel,data}} — 部分版本/HTTP 风格的 publication
-  //   3) {pub:{channel,data}}         — 早期代码假设的扁平结构
-  type WirePub = { channel?: string; data?: unknown };
   const extracted: WirePub[] = [];
   for (const frame of frames) {
     if (!frame || typeof frame !== "object") continue;
@@ -110,21 +124,38 @@ function parseMessages(raw: unknown): CatalogChangeMessage[] {
       extracted.push(f.pub);
     }
   }
-  return extracted
+  return extracted;
+}
+
+/** 把 pub.data 还原成对象（HTTP API 给对象，历史/未来可能给 JSON 字符串）。 */
+function toObjectPayload(data: unknown): unknown {
+  if (typeof data !== "string") {
+    return data && typeof data === "object" ? data : null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(data);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseMessages(raw: unknown): CatalogChangeMessage[] {
+  return extractPubs(raw)
     .filter((pub) => !activeChannel || pub.channel === activeChannel)
-    .map((pub) => {
-      // HTTP API 的 data 是 JSON 对象；兼容未来改成 JSON 字符串的情况。
-      if (typeof pub.data !== "string") {
-        return pub.data && typeof pub.data === "object" ? (pub.data as CatalogChangeMessage) : null;
-      }
-      try {
-        const data: unknown = JSON.parse(pub.data);
-        return data && typeof data === "object" ? (data as CatalogChangeMessage) : null;
-      } catch {
-        return null;
-      }
-    })
+    .map((pub) => toObjectPayload(pub.data) as CatalogChangeMessage | null)
     .filter((message): message is CatalogChangeMessage => !!message);
+}
+
+/**
+ * 解析通知推送：通知频道统一为 `notices:all` / `notices:u:<sub>` / `notices:c:<clientId>`，
+ * 与目录频道（`dsh:capability:catalog`）走同一条 WS 连接，靠频道前缀区分。
+ */
+function parseNoticeMessages(raw: unknown): NoticePushMessage[] {
+  return extractPubs(raw)
+    .filter((pub) => !!pub.channel && pub.channel.startsWith(NOTICE_CHANNEL_PREFIX))
+    .map((pub) => toObjectPayload(pub.data) as NoticePushMessage | null)
+    .filter((message): message is NoticePushMessage => !!message);
 }
 
 function handleSocketMessage(raw: unknown): void {
@@ -160,6 +191,11 @@ function handleSocketMessage(raw: unknown): void {
     }
     // 上线 / 版本变更也要刷新；离线事件则把下架项从客户端目录中剔除。
     void refreshCatalogSnapshot("push");
+  }
+  // 同一个连接上还带着通知频道：只要有通知帧就派发出去，由 noticeSync 负责去重与落库。
+  for (const notice of parseNoticeMessages(raw)) {
+    logDebug(`[catalogSync] 收到通知推送 id=${notice.id ?? "-"} category=${notice.category ?? "-"} action=${notice.clientAction ?? "-"}`);
+    window.dispatchEvent(new CustomEvent<NoticePushMessage>(NOTICE_PUSH_EVENT, { detail: notice }));
   }
 }
 

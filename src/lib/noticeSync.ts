@@ -1,17 +1,23 @@
 // 通知联动：把管控端发出的通知（全员公告 / 发给某账号 / 发给某台机器）拉到桌面端
 // 的通知中心里，与本地 Toast、目录变更通知共用同一个铃铛。
 //
-// 为什么不走 WebSocket：客户端已经有一条 Centrifugo 目录频道连接，但个人通知频道
-// 需要 token 里带 `notices#c:<clientId>` 授权（改动面更大）；轮询 /feed 60s 一次
-// 在通知这种低频场景下成本可以忽略，且断线、离线都能自然恢复。
+// 主通道是实时推送：客户端那条 Centrifugo 连接（见 catalogSync）的 token 里已经带了
+// notices:all / notices:u:<sub> / notices:c:<clientId> 三个频道，服务端 publish 后
+// 立刻经 WS 到达；轮询 /feed 保留为兜底（5 分钟一次），覆盖断线、离线、推送不可用
+// 期间漏掉的消息，两者用同一个游标，靠 noticeId 去重。
 import { useEffect, useRef } from "react";
 import { useHarness } from "../store";
 import type { NotificationCategory } from "../types";
-import { refreshCatalogSnapshot } from "./catalogSync";
+import {
+  NOTICE_PUSH_EVENT,
+  refreshCatalogSnapshot,
+  type NoticePushMessage,
+} from "./catalogSync";
 import { fetchNoticeFeed, getNoticeClientId, type CloudNotice } from "./noticeApi";
 
 const CURSOR_PREFIX = "dsh.notice.cursor.";
-const POLL_MS = 60_000;
+/** 兜底轮询间隔：实时推送正常时它几乎不会带回新消息，只在断线期间补漏。 */
+const POLL_MS = 5 * 60_000;
 
 function readCursor(clientId: string): number | null {
   const raw = localStorage.getItem(`${CURSOR_PREFIX}${clientId}`);
@@ -29,18 +35,18 @@ function writeCursor(clientId: string, cursor: number): void {
 }
 
 /** 通知类目 → 铃铛分组图标；未识别归到 system。 */
-function categoryOf(notice: CloudNotice): NotificationCategory {
-  const c = (notice.category || "").toUpperCase();
+function categoryOf(category?: string, level?: string): NotificationCategory {
+  const c = (category || "").toUpperCase();
   if (c === "RELEASE") return "update";
   if (c === "PLUGIN" || c === "CATALOG") return "catalog";
   if (c === "COMPAT") return "plugin";
-  if ((notice.level || "").toUpperCase() === "ERROR") return "error";
+  if ((level || "").toUpperCase() === "ERROR") return "error";
   return c === "SYSTEM" || c === "FEEDBACK" ? "system" : "info";
 }
 
 /** 管控端下发的客户端动作：目录刷新类直接触发一次目录拉取，其余只做文案提示。 */
-function applyClientAction(notice: CloudNotice): void {
-  const action = (notice.clientAction || "").toUpperCase();
+function applyClientAction(clientAction?: string): void {
+  const action = (clientAction || "").toUpperCase();
   if (action === "REFRESH_CATALOG" || action === "RETRY_INSTALL") {
     void refreshCatalogSnapshot("manual");
   }
@@ -60,9 +66,45 @@ export interface NoticePushInput {
   noticeId?: number;
 }
 
+/** 轮询拿到的通知 → 铃铛条目。 */
+function fromFeedRow(notice: CloudNotice): NoticePushInput {
+  const detail: Record<string, string> = {};
+  if (notice.categoryLabel) detail["类别"] = notice.categoryLabel;
+  if (notice.publisherName) detail["发布人"] = notice.publisherName;
+  if (notice.createTime) detail["发布时间"] = notice.createTime.replace("T", " ");
+  if (notice.bizType) detail["关联对象"] = `${notice.bizType}${notice.bizId ? ` #${notice.bizId}` : ""}`;
+  const hint = ACTION_HINT[(notice.clientAction || "").toUpperCase()];
+  if (hint) detail["建议操作"] = hint;
+  return {
+    title: notice.title,
+    body: notice.content || notice.title,
+    category: categoryOf(notice.category, notice.level),
+    detail: Object.keys(detail).length ? detail : undefined,
+    noticeId: notice.id,
+  };
+}
+
+/** WS 推送帧 → 铃铛条目（后端 publish 的 data 字段较少，缺省项自然省略）。 */
+function fromPushMessage(message: NoticePushMessage): NoticePushInput {
+  const detail: Record<string, string> = {};
+  if (message.createTime) detail["发布时间"] = message.createTime.replace("T", " ");
+  if (message.bizType) detail["关联对象"] = `${message.bizType}${message.bizId ? ` #${message.bizId}` : ""}`;
+  const hint = ACTION_HINT[(message.clientAction || "").toUpperCase()];
+  if (hint) detail["建议操作"] = hint;
+  const title = message.title || "系统通知";
+  return {
+    title,
+    body: message.content || title,
+    category: categoryOf(message.category, message.level),
+    detail: Object.keys(detail).length ? detail : undefined,
+    noticeId: message.id,
+  };
+}
+
 /**
- * 启动轮询，返回停止函数。首次运行只播种游标（把历史通知视为已读），
- * 避免新装客户端一上来弹出几十条旧公告。
+ * 启动通知联动，返回停止函数。
+ * 实时推送为主；首次运行先播种游标（把历史通知视为已读），避免新装客户端一上来
+ * 弹出几十条旧公告——播种由首次轮询完成，推送帧若先到则先推进游标再标记已播种。
  */
 export function startNoticeSync(push: (input: NoticePushInput) => void): () => void {
   let stopped = false;
@@ -70,6 +112,19 @@ export function startNoticeSync(push: (input: NoticePushInput) => void): () => v
   let clientId = "";
   let cursor = 0;
   let seeded = false;
+
+  /** 持久化游标：clientId 尚未取到时先拉一次再写。 */
+  function persistCursor(value: number): void {
+    if (clientId) {
+      writeCursor(clientId, value);
+      return;
+    }
+    void getNoticeClientId().then((id) => {
+      if (!id) return;
+      clientId = id;
+      writeCursor(id, Math.max(value, cursor));
+    });
+  }
 
   async function poll(): Promise<void> {
     if (stopped) return;
@@ -92,21 +147,8 @@ export function startNoticeSync(push: (input: NoticePushInput) => void): () => v
       if (seeded) {
         // 后端按 id 倒序返回，倒过来推让最新的排在最上面
         for (const notice of [...rows].reverse()) {
-          const detail: Record<string, string> = {};
-          if (notice.categoryLabel) detail["类别"] = notice.categoryLabel;
-          if (notice.publisherName) detail["发布人"] = notice.publisherName;
-          if (notice.createTime) detail["发布时间"] = notice.createTime.replace("T", " ");
-          if (notice.bizType) detail["关联对象"] = `${notice.bizType}${notice.bizId ? ` #${notice.bizId}` : ""}`;
-          const hint = ACTION_HINT[(notice.clientAction || "").toUpperCase()];
-          if (hint) detail["建议操作"] = hint;
-          push({
-            title: notice.title,
-            body: notice.content || notice.title,
-            category: categoryOf(notice),
-            detail: Object.keys(detail).length ? detail : undefined,
-            noticeId: notice.id,
-          });
-          applyClientAction(notice);
+          push(fromFeedRow(notice));
+          applyClientAction(notice.clientAction);
         }
       }
       cursor = maxId;
@@ -118,10 +160,27 @@ export function startNoticeSync(push: (input: NoticePushInput) => void): () => v
     }
   }
 
+  /** 实时通道：收到推送立刻上铃铛，并推进游标（轮询就不会再拉一次）。 */
+  function onPushEvent(event: Event): void {
+    if (stopped) return;
+    const message = (event as CustomEvent<NoticePushMessage>).detail;
+    if (!message) return;
+    if (typeof message.id === "number") {
+      if (message.id <= cursor) return;
+      cursor = message.id;
+      // 推送已到说明通道活着，首次轮询不再按「历史全已读」处理，游标之后的新消息照常弹。
+      seeded = true;
+      persistCursor(cursor);
+    }
+    push(fromPushMessage(message));
+    applyClientAction(message.clientAction);
+  }
+
   const kick = (): void => {
     void poll();
   };
 
+  window.addEventListener(NOTICE_PUSH_EVENT, onPushEvent);
   void poll();
   timer = window.setInterval(kick, POLL_MS);
   window.addEventListener("focus", kick);
@@ -130,6 +189,7 @@ export function startNoticeSync(push: (input: NoticePushInput) => void): () => v
     stopped = true;
     if (timer !== null) window.clearInterval(timer);
     window.removeEventListener("focus", kick);
+    window.removeEventListener(NOTICE_PUSH_EVENT, onPushEvent);
   };
 }
 
