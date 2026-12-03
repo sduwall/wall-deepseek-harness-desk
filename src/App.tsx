@@ -14,6 +14,7 @@ import { NotificationCenter } from "./components/NotificationCenter";
 import { WorkspaceSwitchChip } from "./components/WorkspaceSwitchChip";
 import { AccountMenuGuard } from "./components/AccountMenuGuard";
 import { FeedbackPanel } from "./components/FeedbackPanel";
+import { NoticeSyncBridge } from "./lib/noticeSync";
 
 export function App() {
   return (
@@ -21,6 +22,7 @@ export function App() {
     <main className="app-shell">
       <div className="top-right-bar">
         <NotificationCenter />
+        <NoticeSyncBridge />
         <AccountChip />
       </div>
       <WorkspaceSwitchChip />

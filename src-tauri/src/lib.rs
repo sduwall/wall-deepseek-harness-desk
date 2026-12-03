@@ -309,6 +309,8 @@ pub fn run() {
             cloud::set_telemetry_enabled,
             cloud::cloud_capability_get,
             cloud::cloud_capability_upload,
+            cloud::cloud_notice_get,
+            cloud::cloud_notice_post,
             cloud::get_client_context,
             cloud::download_plugin,
             sync::config_sync_upload,

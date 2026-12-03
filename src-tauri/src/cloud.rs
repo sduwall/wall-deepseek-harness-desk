@@ -306,6 +306,87 @@ pub(crate) async fn cloud_capability_upload(
         .map(|_| ())
 }
 
+/// 通知中心只读接口（仅允许 `/api/v1/notice/` 前缀）。
+///
+/// 客户端不持有管控端菜单权限，通知由后端按 `ALL / USER(sub) / CLIENT(clientId)`
+/// 过滤，所以这里只限制路径前缀，并统一补上 `clientId`，让「发给本机」的通知
+/// 在未登录时也能落到这台设备上。
+#[tauri::command]
+pub(crate) async fn cloud_notice_get(
+    app: AppHandle,
+    path: String,
+    query: Vec<(String, String)>,
+) -> Result<serde_json::Value, String> {
+    if !path.starts_with("/api/v1/notice/") {
+        return Err(format!("非法的通知接口路径：{path}"));
+    }
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    let mut query = query;
+    if !query.iter().any(|(k, _)| k == "clientId") {
+        query.push(("clientId".to_string(), local_client_id(&app)));
+    }
+    let q: Vec<(&str, &str)> = query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    cloud_get::<serde_json::Value>(&cfg, &path, &q).await
+}
+
+/// 通知已读回写（POST，仅允许 `/api/v1/notice/read` 前缀）。
+///
+/// 已读状态按 reader 分开存：客户端标已读不会影响用户在管控端网页上的未读，
+/// 反之亦然。接口返回 `data` 可能为 null（单条已读）或数字（全部已读条数），
+/// 因此用 `cloud_post_optional` 容忍空 data。
+#[tauri::command]
+pub(crate) async fn cloud_notice_post(
+    app: AppHandle,
+    path: String,
+    query: Vec<(String, String)>,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    if !path.starts_with("/api/v1/notice/read") {
+        return Err(format!("非法的通知回写路径：{path}"));
+    }
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    let mut query = query;
+    // 已读 reader：后端以 query 参数 clientId 区分「本机已读」与「账号网页已读」。
+    if !query.iter().any(|(k, _)| k == "clientId") {
+        query.push(("clientId".to_string(), local_client_id(&app)));
+    }
+    let q: Vec<(&str, &str)> = query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let url = build_cloud_url(&cfg.base_url, &path, &q)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let resp = client
+        .post(url.clone())
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .header("Accept", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("请求云端失败（{url}）：{e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let reason = api_message_from_body(&text)
+            .map(|m| format!("：{m}"))
+            .unwrap_or_default();
+        return Err(format!("云端返回 HTTP {status}{reason}"));
+    }
+    let api: ApiResult<serde_json::Value> = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析云端响应失败：{e}"))?;
+    // data 可能是 null（单条已读）或数字（全部已读条数），统一透传给前端。
+    Ok(unwrap_api_result(api)?.unwrap_or(serde_json::Value::Null))
+}
+
 /// 从 dsh-manager 插件分发中枢下载 `.tgz` 包到本机缓存目录，并返回本地路径。
 /// 前端随后以 `file:<path>` 规格交给 `dsh plugin add` 安装（复用已验证的 pnpm 链路）。
 ///
@@ -649,6 +730,8 @@ pub(crate) struct ClientContextView {
     pub workspace: String,
     /// 当前 SSO 登录用户名（未登录为空）；用于能力访问条件中的 USER 维度。
     pub user: String,
+    /// 本机客户端标识（MAC 优先，取不到回退设备 ID）：通知定向与已读回写的 reader。
+    pub client_id: String,
 }
 
 /// 读取本机网络身份与当前运行上下文的 Tauri 命令。
@@ -678,6 +761,7 @@ pub(crate) fn get_client_context(
         profile,
         workspace,
         user,
+        client_id: local_client_id(&app),
     }
 }
 

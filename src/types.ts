@@ -119,6 +119,8 @@ export interface AppNotification {
   read: boolean;
   /** 可选的结构化详情，点击通知展开查看。 */
   detail?: Record<string, string>;
+  /** 服务端通知 id（来自通知中心）；本地事件通知没有该字段。 */
+  noticeId?: number;
 }
 
 // Recipe plaza: a curated dsh profile + plugin stack imported with one click.

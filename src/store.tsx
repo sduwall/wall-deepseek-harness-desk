@@ -17,6 +17,11 @@ import { notificationPrefsPayload } from "./notification-prefs.js";
 import { shouldShowAppUpdateBanner } from "./update-banner.js";
 import { configSyncUpload as apiConfigSyncUpload, configSyncDownload as apiConfigSyncDownload, getDeviceId as apiGetDeviceId } from "./lib/configSyncApi";
 import { CATALOG_OFFLINE_EVENT, startCatalogSync, type CatalogChangeMessage } from "./lib/catalogSync";
+import {
+  getNoticeClientId,
+  markAllNoticesReadOnServer,
+  markNoticeReadOnServer,
+} from "./lib/noticeApi";
 import { clientAccessQuery, getWorkspaces, type CloudWorkspace } from "./lib/marketApi";
 import {
   capabilityApi,
@@ -327,6 +332,8 @@ interface StoreContextValue {
     body: string;
     category?: NotificationCategory;
     detail?: Record<string, string>;
+    /** 服务端通知 id：带上后可把已读状态回写到通知中心 */
+    noticeId?: number;
   }) => void;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
@@ -524,11 +531,15 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     body: string;
     category?: NotificationCategory;
     detail?: Record<string, string>;
+    noticeId?: number;
   }): void {
     const { title, body } = input;
     if (!body) return;
     const now = Date.now();
     const current = notificationsRef.current;
+    // 服务端同一条通知可能因轮询重叠被拉两次，按 noticeId 去重；
+    // 本地事件通知没有 noticeId，退回原来的「3 秒内同正文」去重。
+    if (input.noticeId !== undefined && current.some((n) => n.noticeId === input.noticeId)) return;
     const latest = current[0];
     if (latest && latest.body === body && now - latest.timestamp < 3000) return;
     const item: AppNotification = {
@@ -539,18 +550,35 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       timestamp: now,
       read: false,
       ...(input.detail ? { detail: input.detail } : {}),
+      ...(input.noticeId !== undefined ? { noticeId: input.noticeId } : {}),
     };
     updateNotifications([item, ...current]);
   }
 
   function markNotificationRead(id: string): void {
+    const target = notificationsRef.current.find((n) => n.id === id);
     updateNotifications(
       notificationsRef.current.map((n) => (n.id === id ? { ...n, read: true } : n)),
     );
+    // 服务端已读按 reader（本机 clientId）独立记录，失败不影响本地已读态。
+    if (target?.noticeId !== undefined) {
+      void getNoticeClientId()
+        .then((clientId) => markNoticeReadOnServer(target.noticeId as number, clientId))
+        .catch(() => {
+          /* 离线时留待下次打开通知中心再标 */
+        });
+    }
   }
 
   function markAllNotificationsRead(): void {
     updateNotifications(notificationsRef.current.map((n) => (n.read ? n : { ...n, read: true })));
+    if (notificationsRef.current.some((n) => n.noticeId !== undefined)) {
+      void getNoticeClientId()
+        .then((clientId) => markAllNoticesReadOnServer(clientId))
+        .catch(() => {
+          /* 未登录/离线：只保留本地已读 */
+        });
+    }
   }
 
   function clearNotifications(): void {
