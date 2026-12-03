@@ -14,8 +14,11 @@ import {
   type NoticePushMessage,
 } from "./catalogSync";
 import { fetchNoticeFeed, getNoticeClientId, type CloudNotice } from "./noticeApi";
+import { logDebug } from "./tauri";
 
 const CURSOR_PREFIX = "dsh.notice.cursor.";
+/** clientId 尚未取到时的兜底游标键：Rust 会在发请求前把空 clientId 补成本机标识。 */
+const CURSOR_FALLBACK = "local";
 /** 兜底轮询间隔：实时推送正常时它几乎不会带回新消息，只在断线期间补漏。 */
 const POLL_MS = 5 * 60_000;
 
@@ -113,12 +116,13 @@ export function startNoticeSync(push: (input: NoticePushInput) => void): () => v
   let cursor = 0;
   let seeded = false;
 
-  /** 持久化游标：clientId 尚未取到时先拉一次再写。 */
+  /** 持久化游标：clientId 尚未取到时先落到兜底键，取到后迁移到真实键。 */
   function persistCursor(value: number): void {
     if (clientId) {
       writeCursor(clientId, value);
       return;
     }
+    writeCursor(CURSOR_FALLBACK, value);
     void getNoticeClientId().then((id) => {
       if (!id) return;
       clientId = id;
@@ -130,8 +134,9 @@ export function startNoticeSync(push: (input: NoticePushInput) => void): () => v
     if (stopped) return;
     if (!clientId) {
       clientId = await getNoticeClientId();
-      if (!clientId) return;
-      const stored = readCursor(clientId);
+      // 取不到本机标识也照样拉：Rust 会用本机 MAC/设备 ID 兜底补 clientId，
+      // 直接 return 会让客户端永远拿不到服务端通知、点开也无法回写已读。
+      const stored = readCursor(clientId || CURSOR_FALLBACK);
       if (stored !== null) {
         cursor = stored;
         seeded = true;
@@ -153,10 +158,10 @@ export function startNoticeSync(push: (input: NoticePushInput) => void): () => v
       }
       cursor = maxId;
       seeded = true;
-      writeCursor(clientId, cursor);
+      writeCursor(clientId || CURSOR_FALLBACK, cursor);
     } catch (error) {
       // 未登录 / 云端暂时不可达是预期状态，等下一次轮询即可，不打扰用户。
-      console.debug("[noticeSync] 拉取通知失败", error);
+      logDebug(`[noticeSync] 拉取通知失败：${String(error)}`);
     }
   }
 

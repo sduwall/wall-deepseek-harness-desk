@@ -28,11 +28,13 @@ export interface CloudNotice {
   read?: boolean;
 }
 
-/** 本机 clientId（MAC 优先）。取不到返回空串，后端会退化成只按登录身份过滤。 */
+/** 本机 clientId（MAC 优先）。取不到返回空串，Rust 侧会再兜底补本机标识。 */
 export async function getNoticeClientId(): Promise<string> {
   try {
     const ctx = await invoke<{ clientId?: string; mac?: string }>("get_client_context");
-    return (ctx.clientId || ctx.mac || "").trim();
+    const value = (ctx.clientId || ctx.mac || "").trim();
+    // 老版本 Rust 命令/序列化异常时可能把 undefined/null 变成字符串，按取不到处理。
+    return value === "undefined" || value === "null" ? "" : value;
   } catch {
     return "";
   }

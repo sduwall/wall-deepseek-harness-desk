@@ -328,6 +328,9 @@ pub(crate) async fn cloud_notice_get(
     if !query.iter().any(|(k, _)| k == "clientId") {
         query.push(("clientId".to_string(), local_client_id(&app)));
     }
+    // 前端拿不到上下文时会带一个空 clientId 过来：这里兜底补本机标识，
+    // 否则后端按「没带」处理，客户端已读会被记成管控端账号，台数永远是 0。
+    fill_blank_client_id(&mut query, &app);
     let q: Vec<(&str, &str)> = query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     cloud_get::<serde_json::Value>(&cfg, &path, &q).await
 }
@@ -356,6 +359,7 @@ pub(crate) async fn cloud_notice_post(
     if !query.iter().any(|(k, _)| k == "clientId") {
         query.push(("clientId".to_string(), local_client_id(&app)));
     }
+    fill_blank_client_id(&mut query, &app);
     let q: Vec<(&str, &str)> = query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let url = build_cloud_url(&cfg.base_url, &path, &q)?;
     let client = reqwest::Client::builder()
@@ -778,6 +782,22 @@ pub(crate) fn local_client_id(app: &AppHandle) -> String {
         device_id(app)
     } else {
         mac
+    }
+}
+
+/// 把 query 里的 clientId 空值补成本机标识（空串 / "undefined" / "null" 都算空）。
+///
+/// <p>前端 `get_client_context` 偶发取不到值时会把空串带下来，此时若原样发给后端，
+/// 后端会按「没带 clientId」处理，客户端已读就被记成管控端账号——管控端「已读台数」
+/// 永远是 0。这里在 Rust 侧兜底，保证请求到达后端时 reader 一定是设备标识。
+fn fill_blank_client_id(query: &mut [(String, String)], app: &AppHandle) {
+    if let Some((_, v)) = query.iter_mut().find(|(k, _)| k == "clientId") {
+        let blank = v.trim().is_empty()
+            || v.eq_ignore_ascii_case("undefined")
+            || v.eq_ignore_ascii_case("null");
+        if blank {
+            *v = local_client_id(app);
+        }
     }
 }
 

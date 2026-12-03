@@ -7,7 +7,7 @@ import React, {
   useState,
   type ReactNode,
 } from "react";
-import { invoke, listen, webview } from "./lib/tauri";
+import { invoke, listen, logDebug, webview } from "./lib/tauri";
 import { getVersion } from "@tauri-apps/api/app";
 import { makeTranslator, resolveLang } from "./lib/i18n";
 import { storedLanguagePreference, LANG_PREF_STORAGE_KEY } from "./i18n.js";
@@ -562,10 +562,15 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     );
     // 服务端已读按 reader（本机 clientId）独立记录，失败不影响本地已读态。
     if (target?.noticeId !== undefined) {
+      const noticeId = target.noticeId as number;
       void getNoticeClientId()
-        .then((clientId) => markNoticeReadOnServer(target.noticeId as number, clientId))
-        .catch(() => {
-          /* 离线时留待下次打开通知中心再标 */
+        .then((clientId) => {
+          logDebug(`[notice] 回写已读 id=${noticeId} clientId=${clientId || "(空，由 Rust 兜底)"}`);
+          return markNoticeReadOnServer(noticeId, clientId);
+        })
+        .catch((error) => {
+          // 离线时留待下次打开通知中心再标；把原因写进日志，便于排查「管控端已读一直是 0」。
+          logDebug(`[notice] 回写已读失败 id=${noticeId}：${String(error)}`);
         });
     }
   }
