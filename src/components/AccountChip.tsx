@@ -25,7 +25,7 @@ interface SsoStatus {
  * 登录门、设置页的 SSO 操作保持同步。
  */
 export function AccountChip() {
-  const { call, t, openFeedback } = useHarness();
+  const { call, t, openFeedback, openCompatFixes } = useHarness();
   const [status, setStatus] = useState<SsoStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -123,6 +123,14 @@ export function AccountChip() {
             onClick={() => { setOpen(false); openFeedback(); }}
           >
             {t("feedback.title")}
+          </button>
+          <button
+            type="button"
+            className="account-chip-action"
+            id="account-compat-fix-button"
+            onClick={() => { setOpen(false); openCompatFixes(); }}
+          >
+            {t("compatFixMine.title")}
           </button>
           <button
             type="button"

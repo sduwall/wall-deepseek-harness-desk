@@ -80,6 +80,7 @@
     "allow-cloud-notice-post",
     "allow-compat-fix-ticket",
     "allow-compat-fix-withdraw",
+    "allow-compat-fix-mine",
     "allow-config-sync-upload",
     "allow-config-sync-download",
     "allow-get-device-id",

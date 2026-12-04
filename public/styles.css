@@ -2014,6 +2014,123 @@ button:disabled {
   border-color: var(--danger);
 }
 
+/* 我的版本修正工单：汇总列表，一行一单；状态用徽章，能撤才出现撤单按钮。 */
+.compat-mine-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin: 4px 0 8px;
+}
+
+.compat-mine-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  opacity: 0.9;
+}
+
+.compat-mine-field select {
+  font-size: 11px;
+  padding: 2px 4px;
+}
+
+.compat-mine-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.compat-mine-row {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.06));
+}
+
+.compat-mine-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 11px;
+}
+
+.compat-mine-id {
+  font-variant-numeric: tabular-nums;
+}
+
+.compat-mine-target code {
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  background: rgba(127, 127, 127, 0.12);
+}
+
+.compat-mine-meta {
+  margin: 4px 0 0;
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.compat-mine-pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 11px;
+}
+
+.compat-mine-total {
+  margin-right: auto;
+  opacity: 0.8;
+}
+
+.compat-mine-pageinfo {
+  font-variant-numeric: tabular-nums;
+}
+
+.compat-mine-empty {
+  margin: 6px 0 0;
+}
+
+.compat-fix-link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent, #1c7ed6);
+  font-size: 11px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.compat-status {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.compat-status-pending {
+  border-color: var(--warning, #f08c00);
+}
+
+.compat-status-approved,
+.compat-status-applied {
+  border-color: var(--success, #2f9e44);
+}
+
+.compat-status-rejected,
+.compat-status-apply_failed {
+  border-color: var(--danger);
+}
+
 
 .plugin-status-list {
   margin: 0;

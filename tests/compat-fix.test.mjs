@@ -17,6 +17,9 @@ const api = read("src", "lib", "compatFix.ts");
 const notice = read("src", "components", "CompatFixNotice.tsx");
 const recipes = read("src", "components", "RecipesPanel.tsx");
 const workspace = read("src", "components", "WorkspacePanel.tsx");
+const minePanel = read("src", "components", "CompatFixMinePanel.tsx");
+const app = read("src", "App.tsx");
+const accountChip = read("src", "components", "AccountChip.tsx");
 
 const problems = [];
 const expect = (condition, message) => { if (!condition) problems.push(message); };
@@ -70,7 +73,53 @@ expect(
   "工作台面板未展示工单",
 );
 
-// ── 4. 铁律：客户端不上报就不该自己写公共配置 ──
+// ── 4. 我的工单汇总：独立入口 + 分页 ──
+expect(cloudRs.includes("cloud_compat_mine"), "cloud.rs 缺少本机工单分页查询封装");
+expect(
+  /const PREFIX: &str = "\/api\/v1\/compat\/fix-request";[\s\S]{0,200}mine\/page/.test(cloudRs),
+  "本机工单查询应走 /mine/page（分页），不能一次拉全部",
+);
+expect(
+  compatRs.includes("fn compat_fix_mine"),
+  "compat.rs 缺少 compat_fix_mine 命令",
+);
+expect(
+  compatRs.includes("struct CompatFixTicketPage") && compatRs.includes("pub total: i64"),
+  "compat.rs 缺少分页结果结构（list/total/page/size）",
+);
+expect(
+  api.includes('invoke<CompatFixTicketPage>("compat_fix_mine"'),
+  "前端缺少 compat_fix_mine 调用",
+);
+expect(
+  minePanel.includes("listMyCompatFixTickets(targetPage, targetSize, targetStatus)"),
+  "汇总面板未按 page/size/status 拉数据",
+);
+expect(
+  minePanel.includes("const PAGE_SIZES = [10, 20, 50]") &&
+    minePanel.includes("DEFAULT_PAGE_SIZE = 10"),
+  "汇总面板分页应为默认 10、候选 10/20/50",
+);
+expect(
+  minePanel.includes('id="compat-mine-prev-button"') &&
+    minePanel.includes('id="compat-mine-next-button"'),
+  "汇总面板缺少上一页 / 下一页",
+);
+expect(
+  minePanel.includes("canWithdrawCompatFix(ticket)") && minePanel.includes("withdrawCompatFix(ticket.id)"),
+  "汇总面板应只给 PENDING 提供撤单按钮",
+);
+expect(app.includes("<CompatFixMinePanel />"), "App 未挂载我的工单面板");
+expect(
+  accountChip.includes("openCompatFixes()"),
+  "账号菜单缺少「我的版本修正工单」入口",
+);
+expect(
+  notice.includes("openCompatFixes") && notice.includes("compat-fix-all-"),
+  "提示条缺少「查看全部工单」入口",
+);
+
+// ── 5. 铁律：客户端不上报就不该自己写公共配置 ──
 expect(
   !/patch_config|update_recipe_versions|write_shared_config/.test(compatRs),
   "客户端 compat 模块不应直接改写公共配置（写入必须过审核）",

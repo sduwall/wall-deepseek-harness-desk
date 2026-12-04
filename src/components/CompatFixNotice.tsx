@@ -25,7 +25,7 @@ export function CompatFixNotice({
   /** 变化即重新拉一次（导入结束、切换完成、提示文案变化）。 */
   refreshKey?: unknown;
 }) {
-  const { t } = useHarness();
+  const { t, openCompatFixes } = useHarness();
   const [ticket, setTicket] = useState<CompatFixTicket | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +101,15 @@ export function CompatFixNotice({
           {busy ? t("compatFix.withdrawing") : t("compatFix.withdraw")}
         </button>
       ) : null}
+      {/* 提示条只跟着当前配方 / 当前工作台；换一个就看不到了，这里给一条通往汇总列表的路。 */}
+      <button
+        type="button"
+        className="compat-fix-link"
+        id={`compat-fix-all-${ticket.id}`}
+        onClick={openCompatFixes}
+      >
+        {t("compatFixMine.openList")}
+      </button>
       {error ? (
         <p className="compat-fix-error" role="alert">
           {t("compatFix.withdrawFailed", { error })}

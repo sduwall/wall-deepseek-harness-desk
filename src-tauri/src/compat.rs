@@ -36,6 +36,24 @@ pub(crate) struct CompatFixTicket {
     pub report_count: i64,
     #[serde(default)]
     pub affected_clients: i64,
+    /// 创建 / 最近更新时间（后端 LocalDateTime 序列化成 ISO 字符串），列表页展示用。
+    #[serde(default)]
+    pub create_time: Option<String>,
+    #[serde(default)]
+    pub update_time: Option<String>,
+}
+
+/// 本机工单分页结果（对应后端 `PageResult<CompatFixVO>`）。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub(crate) struct CompatFixTicketPage {
+    #[serde(default)]
+    pub list: Vec<CompatFixTicket>,
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    pub page: i32,
+    #[serde(default)]
+    pub size: i32,
 }
 
 /// 从 dsh 输出里解析出的一条版本拒绝记录。
@@ -290,6 +308,25 @@ pub(crate) async fn compat_fix_withdraw(
     id: i64,
 ) -> Result<CompatFixTicket, String> {
     crate::cloud::cloud_compat_withdraw(&app, id).await
+}
+
+/// 本机上报过的全部工单（分页），供「我的版本修正工单」面板用。
+///
+/// <p>`status` 传 ALL 或不传即全部状态；页码从 1 开始，`size` 会被服务端夹到 1~100。
+#[tauri::command]
+pub(crate) async fn compat_fix_mine(
+    app: AppHandle,
+    page: Option<u32>,
+    size: Option<u32>,
+    status: Option<String>,
+) -> Result<CompatFixTicketPage, String> {
+    crate::cloud::cloud_compat_mine(
+        &app,
+        page.unwrap_or(1),
+        size.unwrap_or(10),
+        status.as_deref(),
+    )
+    .await
 }
 
 #[cfg(test)]

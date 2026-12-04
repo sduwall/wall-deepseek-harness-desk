@@ -14,6 +14,7 @@ import { NotificationCenter } from "./components/NotificationCenter";
 import { WorkspaceSwitchChip } from "./components/WorkspaceSwitchChip";
 import { AccountMenuGuard } from "./components/AccountMenuGuard";
 import { FeedbackPanel } from "./components/FeedbackPanel";
+import { CompatFixMinePanel } from "./components/CompatFixMinePanel";
 import { NoticeSyncBridge } from "./lib/noticeSync";
 
 export function App() {
@@ -36,6 +37,7 @@ export function App() {
 
       <LogsPanel />
       <FeedbackPanel />
+      <CompatFixMinePanel />
       <SettingsPanel />
       <RecipesPanel />
       <PluginCenterPanel />

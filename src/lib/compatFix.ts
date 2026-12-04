@@ -26,6 +26,17 @@ export interface CompatFixTicket {
   runtimeVersion: string;
   reportCount: number;
   affectedClients: number;
+  /** 创建 / 最近更新时间（后端 ISO 字符串），列表页展示用。 */
+  createTime?: string | null;
+  updateTime?: string | null;
+}
+
+/** 本机工单分页结果（与后端 `PageResult` 一致）。 */
+export interface CompatFixTicketPage {
+  list: CompatFixTicket[];
+  total: number;
+  page: number;
+  size: number;
 }
 
 /**
@@ -60,3 +71,32 @@ export async function withdrawCompatFix(id: number): Promise<CompatFixTicket> {
 export function canWithdrawCompatFix(ticket: CompatFixTicket | null): boolean {
   return !!ticket && ticket.status === "PENDING";
 }
+
+/**
+ * 本机上报过的工单（分页）。
+ *
+ * <p>「本机」按 clientId 认：同一张工单可能由多台设备合并而来，本机报过就能看到进度。
+ * `status` 传 `"ALL"` 或不传表示全部状态；页码从 1 开始。
+ */
+export async function listMyCompatFixTickets(
+  page: number,
+  size: number,
+  status?: string,
+): Promise<CompatFixTicketPage> {
+  return invoke<CompatFixTicketPage>("compat_fix_mine", {
+    page,
+    size,
+    status: status && status !== "ALL" ? status : null,
+  });
+}
+
+/** 工单状态的可读名（列表筛选与徽章共用）。 */
+export const COMPAT_FIX_STATUS_LABELS: Record<string, string> = {
+  PENDING: "待审核",
+  APPROVED: "已批准",
+  APPLIED: "已生效",
+  APPLY_FAILED: "生效失败",
+  REJECTED: "已驳回",
+  WITHDRAWN: "已撤回",
+  EXPIRED: "已过期",
+};

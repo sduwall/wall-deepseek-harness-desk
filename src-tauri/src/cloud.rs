@@ -423,6 +423,42 @@ pub(crate) async fn cloud_compat_ticket(
     .flatten()
 }
 
+/// 本机上报过的版本修正工单（分页，仅允许 `/api/v1/compat/fix-request` 前缀）。
+///
+/// <p>客户端「我的版本修正工单」面板的数据源。`clientId` 走 query，服务端按
+/// `tbl_compat_fix_reporter` 认「本机参与上报过哪些单」，所以合并工单也能看到。
+pub(crate) async fn cloud_compat_mine(
+    app: &AppHandle,
+    page: u32,
+    size: u32,
+    status: Option<&str>,
+) -> Result<crate::compat::CompatFixTicketPage, String> {
+    const PREFIX: &str = "/api/v1/compat/fix-request";
+    let path = format!("{PREFIX}/mine/page");
+    if !path.starts_with(PREFIX) {
+        return Err(format!("非法的版本修正接口路径：{path}"));
+    }
+    let cfg = load_cloud_config(app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置，无法查询工单。".to_string());
+    }
+    let client_id = local_client_id(app);
+    let page_s = page.max(1).to_string();
+    let size_s = size.clamp(1, 100).to_string();
+    let status_s = status.unwrap_or("").trim().to_string();
+    let mut query: Vec<(&str, &str)> = vec![
+        ("clientId", client_id.as_str()),
+        ("page", page_s.as_str()),
+        ("size", size_s.as_str()),
+    ];
+    if !status_s.is_empty() && !"ALL".eq_ignore_ascii_case(&status_s) {
+        query.push(("status", status_s.as_str()));
+    }
+    cloud_get_optional::<crate::compat::CompatFixTicketPage>(&cfg, &path, &query)
+        .await?
+        .ok_or_else(|| "云端没有返回工单数据".to_string())
+}
+
 /// 版本修正工单撤单（仅允许 `/api/v1/compat/fix-request` 前缀）。
 ///
 /// 只有 PENDING 能撤（服务端状态机校验）；撤单后管理员待办里不再出现这张单。

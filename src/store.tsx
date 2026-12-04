@@ -148,6 +148,8 @@ interface StoreState {
   settingsOpen: boolean;
   /** 意见反馈面板（提交表单 + 我的反馈 + 聊天记录） */
   feedbackOpen: boolean;
+  /** 我的版本修正工单面板（本机上报过的工单汇总，分页 + 撤单） */
+  compatFixOpen: boolean;
   recipesOpen: boolean;
   pluginCenterOpen: boolean;
   pluginCenterTab: "installed" | "market";
@@ -273,6 +275,7 @@ function createInitialState(): StoreState {
     logsOpen: false,
     settingsOpen: false,
     feedbackOpen: false,
+    compatFixOpen: false,
     recipesOpen: false,
     pluginCenterOpen: false,
     pluginCenterTab: "installed",
@@ -357,6 +360,8 @@ interface StoreContextValue {
   closePanels: () => void;
   /** 打开意见反馈面板（与设置/日志等面板互斥） */
   openFeedback: () => void;
+  /** 打开「我的版本修正工单」面板（本机上报过的工单汇总，分页 + 撤单） */
+  openCompatFixes: () => void;
   clearLogs: () => Promise<void>;
   closeOnboarding: () => void;
   replayOnboarding: () => void;
@@ -595,6 +600,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       notificationCenterOpen: true,
       logsOpen: false,
       settingsOpen: false,
+      compatFixOpen: false,
       recipesOpen: false,
       pluginCenterOpen: false,
       capabilityOpen: false,
@@ -694,11 +700,16 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   function closePanels(): void {
-    patch({ logsOpen: false, settingsOpen: false, feedbackOpen: false, recipesOpen: false, pluginCenterOpen: false, capabilityOpen: false });
+    patch({ logsOpen: false, settingsOpen: false, feedbackOpen: false, compatFixOpen: false, recipesOpen: false, pluginCenterOpen: false, capabilityOpen: false });
   }
 
   function openFeedback(): void {
-    patch({ feedbackOpen: true, settingsOpen: false, logsOpen: false, recipesOpen: false, pluginCenterOpen: false, capabilityOpen: false });
+    patch({ feedbackOpen: true, settingsOpen: false, logsOpen: false, compatFixOpen: false, recipesOpen: false, pluginCenterOpen: false, capabilityOpen: false });
+  }
+
+  // 我的版本修正工单：独立入口，列出本机上报过的全部工单（分页），可直接撤单。
+  function openCompatFixes(): void {
+    patch({ compatFixOpen: true, settingsOpen: false, logsOpen: false, feedbackOpen: false, recipesOpen: false, pluginCenterOpen: false, capabilityOpen: false, notificationCenterOpen: false });
   }
 
   function closeOnboarding(): void {
@@ -712,27 +723,27 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   function openLogs(): void {
-    patch({ logsOpen: true, settingsTab: stateRef.current.settingsTab });
+    patch({ logsOpen: true, compatFixOpen: false, settingsTab: stateRef.current.settingsTab });
     void loadLogs();
   }
 
   function openRecipes(): void {
-    patch({ recipesOpen: true });
+    patch({ recipesOpen: true, compatFixOpen: false });
   }
 
   // C3 能力生态分析：打开分析看板面板。
   function openCapabilityAnalytics(): void {
-    patch({ capabilityOpen: true });
+    patch({ capabilityOpen: true, compatFixOpen: false });
   }
 
   // 插件中心：原「插件管理」与「插件市场」融合为一个面板，两个 tab 共享已装列表。
   // 保留 openMarket / openPlugins 两个旧入口，分别定位到对应 tab。
   function openMarket(): void {
-    patch({ pluginCenterOpen: true, pluginCenterTab: "market" });
+    patch({ pluginCenterOpen: true, pluginCenterTab: "market", compatFixOpen: false });
   }
 
   function selectPluginCenterTab(tab: "installed" | "market"): void {
-    patch({ pluginCenterOpen: true, pluginCenterTab: tab });
+    patch({ pluginCenterOpen: true, pluginCenterTab: tab, compatFixOpen: false });
   }
 
   // C3 收尾：把市场目录项安装到指定 profile（底层 dsh plugin --profile <name> add <spec>）。
@@ -2103,6 +2114,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     importRecipe,
     closePanels,
     openFeedback,
+    openCompatFixes,
     clearLogs,
     closeOnboarding,
     replayOnboarding,

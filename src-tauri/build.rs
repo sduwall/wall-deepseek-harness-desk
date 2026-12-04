@@ -86,6 +86,7 @@ fn main() {
             "cloud_notice_post",
             "compat_fix_ticket",
             "compat_fix_withdraw",
+            "compat_fix_mine",
             "config_sync_upload",
             "config_sync_download",
             "get_device_id",

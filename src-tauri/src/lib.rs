@@ -313,6 +313,7 @@ pub fn run() {
             cloud::cloud_notice_post,
             compat::compat_fix_ticket,
             compat::compat_fix_withdraw,
+            compat::compat_fix_mine,
             cloud::get_client_context,
             cloud::download_plugin,
             sync::config_sync_upload,
