@@ -384,6 +384,12 @@ button:disabled {
   -webkit-app-region: no-drag;
 }
 
+/* 全屏面板打开时收起右上角常驻栏：面板标题栏右侧就是「刷新 / ×」，
+   常驻栏浮在同一角会形成两层按钮叠着，看起来像交叉。 */
+.app-shell.panel-open .top-right-bar {
+  display: none;
+}
+
 /* ── 主界面账号入口（右上角胶囊 + 下拉菜单） ── */
 /* 点别处关闭菜单的透明遮罩：铺满全屏，位于胶囊/菜单之下（z-index 1 < 2），
    但整个 top-right-bar 在 z-index 16，故能盖住 iframe(1) 接收其区域点击。 */

@@ -79,6 +79,12 @@ expect(app.includes('className="top-right-bar"'), "通知中心与账号胶囊�
 expect(css.includes(".notification-popover"), "缺少通知下拉面板样式");
 expect(css.includes(".notification-badge"), "缺少未读徽标样式");
 expect(css.includes(".top-right-bar"), "缺少右上角容器样式");
+// 全屏面板打开时右上角常驻栏必须让位，否则会和面板的「刷新 / ×」叠在同一角落
+expect(app.includes('panel-open'), "App.tsx 未在面板打开时给根容器加 panel-open");
+expect(
+  css.includes(".app-shell.panel-open .top-right-bar"),
+  "缺少「面板打开时收起右上角常驻栏」的样式",
+);
 
 // ── 5. i18n 中英文案齐全 ──
 for (const key of [
