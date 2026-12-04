@@ -1175,6 +1175,45 @@ fn cleanup_stale_dsh_locks(app: &AppHandle, logs: &Arc<Mutex<VecDeque<HarnessLog
     }
 }
 
+/// 工作台生效后启动 dsh，若 stderr 里出现「跳过 / 拒绝插件包」的版本不兼容信号，
+/// 就把这台设备的现状回报给管控端（WORKSPACE 工单，管理员审核通过后才改公共配置）。
+///
+/// 只在「当前启用了工作台」时上报：普通 profile 模式没有工作台码可归属，它的不兼容
+/// 已由配方导入链路（`import_recipe` → `compat::report_install_compat`）覆盖。
+///
+/// best-effort：上报失败只写调试日志，绝不能影响启动流程本身。
+fn spawn_workspace_compat_report(app: &AppHandle, state: &HarnessState, profile: &str) {
+    let workspace = state
+        .active_workspace
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    if workspace.trim().is_empty() {
+        return;
+    }
+    // 本次启动的 stderr 已在 spawn 前清空、由读取线程累积，这里拿到的就是这一轮的输出。
+    let stderr = state
+        .last_stderr
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    if stderr.trim().is_empty() {
+        return;
+    }
+    let app = app.clone();
+    let profile = profile.to_string();
+    tauri::async_runtime::spawn(async move {
+        if let Some(ticket) =
+            crate::compat::report_workspace_incompatibility(&app, &stderr, &profile, &workspace).await
+        {
+            let _ = crate::util::log_debug(format!(
+                "[compat] 工作台 {workspace} 版本不兼容已上报：工单 #{}（{}）",
+                ticket.id, ticket.status
+            ));
+        }
+    });
+}
+
 pub(crate) async fn start_harness_inner(
     app: &AppHandle,
     state: &HarnessState,
@@ -1465,6 +1504,8 @@ pub(crate) async fn start_harness_inner(
                 return Err(message);
             }
             let message = "dsh 启动后立即退出，请查看日志获取详细信息。".to_string();
+            // 工作台场景：多半是工作台配的插件包与本机 dsh 版本不兼容，回报给管控端。
+            spawn_workspace_compat_report(app, state, &profile);
             set_last_error(state, Some(message.clone()));
             emit_log(app, &state.logs, "desk", &message);
             return Err(message);
@@ -1541,6 +1582,9 @@ pub(crate) async fn start_harness_inner(
 
         if ready {
             emit_log(app, &state.logs, "desk", format!("Harness 已就绪：{url}"));
+            // 服务能起来，但工作台的某些插件包可能已被 dsh 跳过（stderr 里有
+            // `skipping profile bundle`）：对用户是「插件没生效」，对管控端是区间配错。
+            spawn_workspace_compat_report(app, state, &profile);
             return Ok(snapshot(state));
         }
 

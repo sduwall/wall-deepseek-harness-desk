@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-compat-fix-ticket"
+description = "Enables the compat_fix_ticket command without any pre-configured scope."
+commands.allow = ["compat_fix_ticket"]
+
+[[permission]]
+identifier = "deny-compat-fix-ticket"
+description = "Denies the compat_fix_ticket command without any pre-configured scope."
+commands.deny = ["compat_fix_ticket"]

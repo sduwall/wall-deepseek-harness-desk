@@ -391,6 +391,88 @@ pub(crate) async fn cloud_notice_post(
     Ok(unwrap_api_result(api)?.unwrap_or(serde_json::Value::Null))
 }
 
+/// 版本修正工单只读查询（仅允许 `/api/v1/compat/fix-request` 前缀）。
+///
+/// 客户端段接口不做 OIDC 鉴权（按 clientId 认设备），用于在配方导入结果 / 工作台
+/// 面板里显示「已上报 · 待审核 / 已生效 / 已驳回」，并拿到 id 供撤单使用。
+pub(crate) async fn cloud_compat_ticket(
+    app: &AppHandle,
+    target_type: &str,
+    target_code: &str,
+) -> Option<crate::compat::CompatFixTicket> {
+    const PREFIX: &str = "/api/v1/compat/fix-request";
+    let target_code = target_code.trim();
+    if target_code.is_empty() {
+        return None;
+    }
+    let path = format!("{PREFIX}/mine");
+    if !path.starts_with(PREFIX) {
+        return None;
+    }
+    let cfg = load_cloud_config(app);
+    if cfg.base_url.trim().is_empty() {
+        return None;
+    }
+    cloud_get_optional::<crate::compat::CompatFixTicket>(
+        &cfg,
+        &path,
+        &[("targetType", target_type), ("targetCode", target_code)],
+    )
+    .await
+    .ok()
+    .flatten()
+}
+
+/// 版本修正工单撤单（仅允许 `/api/v1/compat/fix-request` 前缀）。
+///
+/// 只有 PENDING 能撤（服务端状态机校验）；撤单后管理员待办里不再出现这张单。
+/// `clientId` 走 query，与后端 `withdraw(id, clientId)` 的签名对齐，留作轨迹里的操作者。
+pub(crate) async fn cloud_compat_withdraw(
+    app: &AppHandle,
+    id: i64,
+) -> Result<crate::compat::CompatFixTicket, String> {
+    const PREFIX: &str = "/api/v1/compat/fix-request";
+    if id <= 0 {
+        return Err("工单 id 不合法".to_string());
+    }
+    let cfg = load_cloud_config(app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置，无法撤回。".to_string());
+    }
+    let path = format!("{PREFIX}/{id}/withdraw");
+    if !path.starts_with(PREFIX) {
+        return Err(format!("非法的版本修正接口路径：{path}"));
+    }
+    let client_id = local_client_id(app);
+    let url = build_cloud_url(&cfg.base_url, &path, &[("clientId", client_id.as_str())])?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let resp = client
+        .post(url.clone())
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .header("Accept", "application/json")
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(|e| format!("请求云端失败（{url}）：{e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let reason = api_message_from_body(&text)
+            .map(|m| format!("：{m}"))
+            .unwrap_or_default();
+        return Err(format!("云端返回 HTTP {status}{reason}"));
+    }
+    let api: ApiResult<crate::compat::CompatFixTicket> = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析云端响应失败：{e}"))?;
+    unwrap_api_result(api)?.ok_or_else(|| "云端返回数据为空".to_string())
+}
+
 /// 从 dsh-manager 插件分发中枢下载 `.tgz` 包到本机缓存目录，并返回本地路径。
 /// 前端随后以 `file:<path>` 规格交给 `dsh plugin add` 安装（复用已验证的 pnpm 链路）。
 ///

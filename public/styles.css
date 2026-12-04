@@ -1973,6 +1973,48 @@ button:disabled {
   font-size: 11px;
 }
 
+/* 版本修正工单提示条：待审核是「已上报、等人点头」，所以用中性信息色而不是报错色。 */
+.compat-fix-notice {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, rgba(127, 127, 127, 0.06));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.compat-fix-text {
+  margin: 0;
+  flex: 1 1 240px;
+}
+
+.compat-fix-meta,
+.compat-fix-error {
+  margin: 0;
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.compat-fix-error {
+  color: var(--danger);
+  opacity: 1;
+}
+
+.compat-fix-applied {
+  border-color: var(--success, #2f9e44);
+}
+
+.compat-fix-rejected,
+.compat-fix-apply_failed {
+  border-color: var(--danger);
+}
+
+
 .plugin-status-list {
   margin: 0;
   padding: 0;

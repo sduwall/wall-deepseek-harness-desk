@@ -131,6 +131,20 @@ const messages = {
     "toast.recipeImported": "配方「{name}」已导入，包含 {count} 个插件。",
     "toast.recipePartialFail": "配方已导入，但部分插件安装失败。",
 
+    // 版本修正工单（客户端只上报 / 查询 / 撤回，写入要管理员审核）
+    "compatFix.pending": "已提交版本修正工单 #{id}，等待管理员审核；通过后才会改配方 / 工作台配置。",
+    "compatFix.approved": "版本修正工单 #{id} 已批准，正在生效…",
+    "compatFix.applied": "版本修正工单 #{id} 已生效：公共配置已按建议改写，重新导入或切换工作台即可。",
+    "compatFix.applyFailed": "版本修正工单 #{id} 生效失败，管理员可重试；可先在管控端看失败原因。",
+    "compatFix.rejected": "版本修正工单 #{id} 被驳回（未改任何配置），原因见管控端轨迹。",
+    "compatFix.withdrawn": "版本修正工单 #{id} 已撤回。",
+    "compatFix.expired": "版本修正工单 #{id} 已过期作废；问题仍在可重新导入触发上报。",
+    "compatFix.unknown": "版本修正工单 #{id}（{status}）",
+    "compatFix.reporters": "{count} 台设备上报了同一问题",
+    "compatFix.withdraw": "撤回工单",
+    "compatFix.withdrawing": "撤回中…",
+    "compatFix.withdrawFailed": "撤回失败：{error}",
+
     // Capability analytics (C3)
     "capability.title": "能力生态分析",
     "capability.closeTitle": "关闭能力生态分析",
@@ -729,6 +743,20 @@ const messages = {
     "recipes.tipTitle": "Tip",
     "toast.recipeImported": "Recipe \u201c{name}\u201d imported with {count} plugins.",
     "toast.recipePartialFail": "Recipe imported, but some plugins failed to install.",
+
+    // Version-fix tickets (client only reports / queries / withdraws; writes need review)
+    "compatFix.pending": "Version-fix ticket #{id} submitted; waiting for an admin to review it before any shared config changes.",
+    "compatFix.approved": "Version-fix ticket #{id} approved, applying…",
+    "compatFix.applied": "Version-fix ticket #{id} applied: shared config was updated. Re-import or re-activate the workspace.",
+    "compatFix.applyFailed": "Version-fix ticket #{id} failed to apply; an admin can retry. Check the console for the reason.",
+    "compatFix.rejected": "Version-fix ticket #{id} was rejected (nothing changed); see the console trail for the reason.",
+    "compatFix.withdrawn": "Version-fix ticket #{id} withdrawn.",
+    "compatFix.expired": "Version-fix ticket #{id} expired; re-import to report the problem again.",
+    "compatFix.unknown": "Version-fix ticket #{id} ({status})",
+    "compatFix.reporters": "{count} devices reported the same problem",
+    "compatFix.withdraw": "Withdraw ticket",
+    "compatFix.withdrawing": "Withdrawing…",
+    "compatFix.withdrawFailed": "Withdraw failed: {error}",
 
     // Capability analytics (C3)
     "capability.title": "Capability Analytics",

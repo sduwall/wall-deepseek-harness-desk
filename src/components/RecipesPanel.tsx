@@ -3,6 +3,7 @@ import { useHarness } from "../store";
 import { getRecipes, type CloudRecipe } from "../lib/marketApi";
 import type { PluginInstallStatus, RecipeImportResult } from "../types";
 import AssetChips from "./AssetChips";
+import { CompatFixNotice } from "./CompatFixNotice";
 
 type PluginState = "pending" | "installing" | "ok" | "fail";
 
@@ -164,6 +165,10 @@ function RecipeDetail({
             </ul>
           )}
         </div>
+      ) : null}
+      {/* 安装失败时 dsh 的版本拒绝已由 Rust 侧上报成工单；这里显示状态并提供撤单。 */}
+      {!importing && result ? (
+        <CompatFixNotice targetType="RECIPE" targetCode={recipe.recipeCode} refreshKey={result} />
       ) : null}
     </div>
   );

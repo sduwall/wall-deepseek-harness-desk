@@ -3,6 +3,7 @@ import type { CloudWorkspace } from "../lib/marketApi";
 import { useHarness } from "../store";
 import { useWorkspaceSwitch } from "../lib/useWorkspaceSwitch";
 import AssetChips from "./AssetChips";
+import { CompatFixNotice } from "./CompatFixNotice";
 
 /**
  * 工作台（workspace）面板。
@@ -124,6 +125,11 @@ function workspaceIconSrc(workspace: CloudWorkspace): string | null {
         </div>
 
         {message ? <p className="setting-note workspace-message">{message}</p> : null}
+
+        {/* 当前工作台生效后 dsh 若跳过了不兼容的插件包，Rust 侧已上报工单；这里显示状态 + 撤单。 */}
+        {activeCode ? (
+          <CompatFixNotice targetType="WORKSPACE" targetCode={activeCode} refreshKey={message} />
+        ) : null}
 
         {loadError ? (
           <p className="setting-note workspace-error">{t("workspaces.loadFailed")}</p>
