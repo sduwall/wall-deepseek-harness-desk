@@ -52,7 +52,7 @@ export function WorkspaceSwitchChip() {
   const overlayOpen =
     state.logsOpen || state.settingsOpen || state.recipesOpen ||
     state.pluginCenterOpen || state.capabilityOpen || state.onboardingOpen ||
-    state.feedbackOpen;
+    state.feedbackOpen || state.compatFixOpen;
   const [open, setOpen] = useState(false);
   const [confirmingCode, setConfirmingCode] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);

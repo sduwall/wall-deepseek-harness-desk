@@ -69,13 +69,16 @@ export function CompatFixMinePanel() {
       setTickets(list);
       setTotal(count);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const raw = e instanceof Error ? e.message : String(e);
+      // 后端没更新到带 /mine/page 的版本时会返回「服务内部错误」（NoResourceFound），
+      // 这句话对用户没有信息量，换成「后端还是旧版本」的直接提示。
+      setError(raw.includes("服务内部错误") ? t("compatFixMine.serverOutdated") : raw);
       setTickets([]);
       setTotal(0);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (!state.compatFixOpen) return;
@@ -131,6 +134,7 @@ export function CompatFixMinePanel() {
         </div>
       </div>
 
+      <div className="compat-mine-body">
       <div className="compat-mine-toolbar">
         <label className="compat-mine-field">
           <span>{t("compatFixMine.statusFilter")}</span>
@@ -241,6 +245,7 @@ export function CompatFixMinePanel() {
         >
           {t("compatFixMine.next")}
         </button>
+      </div>
       </div>
     </section>
   );

@@ -18,6 +18,7 @@ const notice = read("src", "components", "CompatFixNotice.tsx");
 const recipes = read("src", "components", "RecipesPanel.tsx");
 const workspace = read("src", "components", "WorkspacePanel.tsx");
 const minePanel = read("src", "components", "CompatFixMinePanel.tsx");
+const switchChip = read("src", "components", "WorkspaceSwitchChip.tsx");
 const app = read("src", "App.tsx");
 const accountChip = read("src", "components", "AccountChip.tsx");
 
@@ -117,6 +118,16 @@ expect(
 expect(
   notice.includes("openCompatFixes") && notice.includes("compat-fix-all-"),
   "提示条缺少「查看全部工单」入口",
+);
+// 面板盖住 iframe 时工作台切换胶囊必须一起隐藏，否则会悬浮在面板上方（实测踩到过）。
+expect(
+  switchChip.includes("state.compatFixOpen"),
+  "工作台切换胶囊未把工单面板算进「覆盖层打开」，会悬在面板上空",
+);
+// 面板正文需要左右留白，否则文字贴到窗口边缘（实测踩到过）。
+expect(
+  minePanel.includes('className="compat-mine-body"'),
+  "工单面板正文缺少 padding 容器",
 );
 
 // ── 5. 铁律：客户端不上报就不该自己写公共配置 ──

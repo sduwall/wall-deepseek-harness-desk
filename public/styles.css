@@ -2015,11 +2015,20 @@ button:disabled {
 }
 
 /* 我的版本修正工单：汇总列表，一行一单；状态用徽章，能撤才出现撤单按钮。 */
+.compat-mine-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 22px 22px;
+}
+
 .compat-mine-toolbar {
   display: flex;
   flex-wrap: wrap;
   gap: 10px 16px;
-  margin: 4px 0 8px;
+  margin: 0 0 10px;
 }
 
 .compat-mine-field {
@@ -2081,7 +2090,9 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--separator, var(--border));
   font-size: 11px;
 }
 
