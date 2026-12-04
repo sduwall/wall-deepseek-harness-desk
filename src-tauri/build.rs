@@ -82,6 +82,8 @@ fn main() {
             "cloud_capability_get",
             "cloud_capability_upload",
             "get_client_context",
+            "cloud_notice_get",
+            "cloud_notice_post",
             "config_sync_upload",
             "config_sync_download",
             "get_device_id",

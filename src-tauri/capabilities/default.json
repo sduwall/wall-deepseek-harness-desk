@@ -76,6 +76,8 @@
     "allow-cloud-capability-get",
     "allow-cloud-capability-upload",
     "allow-get-client-context",
+    "allow-cloud-notice-get",
+    "allow-cloud-notice-post",
     "allow-config-sync-upload",
     "allow-config-sync-download",
     "allow-get-device-id",
