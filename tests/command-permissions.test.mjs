@@ -53,4 +53,36 @@ for (const permission of allowed) {
   );
 }
 
-console.log(`✓ ${registered.length} tauri commands are declared in build.rs and permitted in capabilities`);
+// 3. 前端写死的命令名必须真实存在。上面的检查只覆盖"Rust 侧登记 → ACL 放行"，
+//    抓不到"前端 invoke 了一个 Rust 根本没注册的名字"（或改名后前端没跟上）。
+//    这种错误同样在运行时表现为 not allowed / Command not found，且常被 catch 吞掉。
+const walk = (dir) =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.name === "node_modules" || entry.name.startsWith(".")) return [];
+    const fullPath = join(dir, entry.name);
+    if (entry.isDirectory()) return walk(fullPath);
+    return /\.(ts|tsx|js|jsx)$/.test(entry.name) ? [fullPath] : [];
+  });
+
+const frontendFiles = walk(join(root, "src"));
+const usedCommands = new Map();
+for (const file of frontendFiles) {
+  const source = readFileSync(file, "utf8");
+  // 同时覆盖 invoke("x") 与 store 里的通用分发器 call("x")。
+  for (const match of source.matchAll(/(?:invoke|\bcall)\s*(?:<[^>]*>)?\s*\(\s*["'`]([a-z][a-z0-9_]*)["'`]/g)) {
+    if (!usedCommands.has(match[1])) usedCommands.set(match[1], new Set());
+    usedCommands.get(match[1]).add(file.slice(root.length + 1));
+  }
+}
+
+for (const [command, files] of usedCommands) {
+  assert.ok(
+    registered.includes(command),
+    `frontend invokes "${command}" (${[...files].join(", ")}) but it is not registered in generate_handler`,
+  );
+}
+
+console.log(
+  `✓ ${registered.length} tauri commands are declared in build.rs and permitted in capabilities` +
+    `; ${usedCommands.size} frontend command names all registered`,
+);
