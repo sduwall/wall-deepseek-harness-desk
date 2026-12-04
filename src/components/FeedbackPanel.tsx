@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useHarness } from "../store";
+import { usePageSize } from "../lib/usePageSizePolicy";
+import { Pager } from "./Pager";
 
 /**
  * 意见反馈面板：提交 → 我的反馈 → 聊天记录详情，形成双向闭环。
@@ -163,6 +165,9 @@ export function FeedbackPanel() {
   // 我的反馈
   const [items, setItems] = useState<FeedbackItem[]>([]);
   const [total, setTotal] = useState(0);
+  const [listPage, setListPage] = useState(1);
+  // 分页档位走客户端统一机制（与工单、能力面板同一套：管控端配置 + 本地兜底）。
+  const { size: listSize, setSize: setListSize, policy: listPolicy } = usePageSize(state.feedbackOpen);
   const [loadingList, setLoadingList] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   // 待上传截图（提交成功后随反馈 ID 一起上传；File 对象不序列化）
@@ -202,17 +207,39 @@ export function FeedbackPanel() {
     setFollowup("");
   }
 
-  const refreshList = useCallback(async () => {
+  // 分页参数放进 ref，避免 refreshList 依赖 page/size 后每次翻页都重建、
+  // 连带触发「打开面板」那个 effect 把提交表单重置掉。
+  const listQueryRef = useRef({ page: 1, size: listSize });
+  listQueryRef.current = { page: listPage, size: listSize };
+  const listSeqRef = useRef(0);
+
+  const refreshList = useCallback(async (targetPage?: number) => {
+    const page = Math.max(1, targetPage ?? listQueryRef.current.page);
+    // 请求序号：面板刚打开时旧页请求可能还在路上，只认最后一次的结果。
+    const seq = ++listSeqRef.current;
     setLoadingList(true);
     setListError(null);
     try {
-      const res = (await callRef.current("feedback_list", { page: 1, size: 50 })) as PageResult<FeedbackItem>;
-      setItems(res?.list ?? []);
-      setTotal(res?.total ?? 0);
+      const res = (await callRef.current("feedback_list", {
+        page,
+        size: listQueryRef.current.size,
+      })) as PageResult<FeedbackItem>;
+      if (seq !== listSeqRef.current) return;
+      const list = res?.list ?? [];
+      const count = Number(res?.total ?? 0);
+      // 提交/翻页后当前页可能被抽空：自动回退一页，不把用户留在空白页。
+      if (list.length === 0 && count > 0 && page > 1) {
+        setTotal(count);
+        setListPage(page - 1);
+        return;
+      }
+      setItems(list);
+      setTotal(count);
     } catch (e) {
+      if (seq !== listSeqRef.current) return;
       setListError(String(e));
     } finally {
-      setLoadingList(false);
+      if (seq === listSeqRef.current) setLoadingList(false);
     }
   }, []);
 
@@ -251,8 +278,15 @@ export function FeedbackPanel() {
     setFingerprint(generateFingerprint());
     setSubmitMsg(null);
     setSubmitError(null);
-    void refreshList();
-  }, [state.feedbackOpen, refreshList]);
+    // 每次打开都从第 1 页看起
+    setListPage(1);
+  }, [state.feedbackOpen]);
+
+  // 打开面板或翻页/改档位时拉当前页（表单重置只在上面的 effect 里做一次）。
+  useEffect(() => {
+    if (!state.feedbackOpen) return;
+    void refreshList(listPage);
+  }, [state.feedbackOpen, listPage, listSize, refreshList]);
 
   // 灯箱打开时按 Esc 关闭
   useEffect(() => {
@@ -404,7 +438,9 @@ export function FeedbackPanel() {
       setPickedFiles([]);
       setPickedPreviews([]);
       setFingerprint(generateFingerprint());
-      await refreshList();
+      // 新提交的排在最前：回第 1 页再看
+      setListPage(1);
+      await refreshList(1);
     } catch (e) {
       setSubmitError(String(e));
     } finally {
@@ -731,6 +767,19 @@ export function FeedbackPanel() {
                 ))}
               </ul>
             )}
+            <Pager
+              idPrefix="feedback"
+              page={listPage}
+              size={listSize}
+              total={total}
+              policy={listPolicy}
+              disabled={loadingList || items.length === 0}
+              onPageChange={setListPage}
+              onSizeChange={(next) => {
+                setListSize(next);
+                setListPage(1);
+              }}
+            />
           </div>
         )}
       </div>

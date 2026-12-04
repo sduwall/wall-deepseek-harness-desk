@@ -459,6 +459,21 @@ pub(crate) async fn cloud_compat_mine(
         .ok_or_else(|| "云端没有返回工单数据".to_string())
 }
 
+/// 客户端界面策略（分页档位），路径只允许 `/api/v1/client/ui-policy`。
+///
+/// <p>分页候选档位由管控端「通用配置」维护，客户端只读；失败返回 `None`，由前端退回本地默认。
+pub(crate) async fn cloud_ui_policy(app: &AppHandle) -> Option<crate::ui_policy::UiPolicy> {
+    const PATH: &str = "/api/v1/client/ui-policy";
+    let cfg = load_cloud_config(app);
+    if cfg.base_url.trim().is_empty() {
+        return None;
+    }
+    cloud_get_optional::<crate::ui_policy::UiPolicy>(&cfg, PATH, &[])
+        .await
+        .ok()
+        .flatten()
+}
+
 /// 版本修正工单撤单（仅允许 `/api/v1/compat/fix-request` 前缀）。
 ///
 /// 只有 PENDING 能撤（服务端状态机校验）；撤单后管理员待办里不再出现这张单。

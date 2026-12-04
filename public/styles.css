@@ -2086,9 +2086,11 @@ button:disabled {
   opacity: 0.75;
 }
 
-.compat-mine-pager {
+/* 统一分页条：工单汇总、能力明细、我的反馈共用（档位来自管控端配置） */
+.pager {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 10px;
   padding-top: 8px;
@@ -2096,13 +2098,27 @@ button:disabled {
   font-size: 11px;
 }
 
-.compat-mine-total {
+.pager-total {
   margin-right: auto;
   opacity: 0.8;
 }
 
-.compat-mine-pageinfo {
+.pager-size-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0.9;
+}
+
+.pager-size-field select {
+  padding: 2px 4px;
+  font-size: 11px;
+}
+
+.pager-info {
   font-variant-numeric: tabular-nums;
+  min-width: 72px;
+  text-align: center;
 }
 
 .compat-mine-empty {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ui-policy"
+description = "Enables the ui_policy command without any pre-configured scope."
+commands.allow = ["ui_policy"]
+
+[[permission]]
+identifier = "deny-ui-policy"
+description = "Denies the ui_policy command without any pre-configured scope."
+commands.deny = ["ui_policy"]

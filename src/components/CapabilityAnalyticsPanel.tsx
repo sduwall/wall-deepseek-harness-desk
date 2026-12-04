@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useHarness } from "../store";
 import { LazyErrorBoundary } from "./LazyErrorBoundary";
+import { usePageSize } from "../lib/usePageSizePolicy";
+import { Pager } from "./Pager";
 import {
   capabilityApi,
   ALL_PROFILES,
@@ -20,8 +22,6 @@ import {
 } from "../lib/capabilityApi";
 
 const RANGES = [7, 30, 90];
-/** 能力明细分页大小（与后端 size 上限一致，翻页只重拉明细）。 */
-const PAGE_SIZE = 10;
 
 /**
  * recharts 走懒加载（标准实践）：图表实现隔离在独立模块，
@@ -122,6 +122,8 @@ export function CapabilityAnalyticsPanel() {
   const [sortBy, setSortBy] = useState<DetailSortBy>("useRatio");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [page, setPage] = useState(1);
+  // 分页档位与其它面板共用同一套机制（管控端配置下发 + 本地兜底）。
+  const { size: pageSize, setSize: setPageSize, policy: pagePolicy } = usePageSize(state.capabilityOpen);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
@@ -131,7 +133,6 @@ export function CapabilityAnalyticsPanel() {
     tenantId: tenantId || undefined,
     ...(profileFilter === ALL_PROFILES ? {} : { profile: profileFilter }),
   };
-  const totalPages = Math.max(1, Math.ceil((detail?.total ?? 0) / PAGE_SIZE));
 
   // 打开时拉一次租户下拉，同时预取图表 chunk（recharts 体积大，
   // 后台预取让趋势图在数据到达时无需等待加载）。
@@ -200,7 +201,7 @@ export function CapabilityAnalyticsPanel() {
     setDetailLoading(true);
     setDetailError(null);
     void capabilityApi
-      .getDetail(page, PAGE_SIZE, filter, { sortBy, sortDir })
+      .getDetail(page, pageSize, filter, { sortBy, sortDir })
       .then((dt) => {
         if (cancelled) return;
         setDetail(dt);
@@ -216,7 +217,7 @@ export function CapabilityAnalyticsPanel() {
     return () => {
       cancelled = true;
     };
-  }, [state.capabilityOpen, type, rangeDays, tenantId, profileFilter, sortBy, sortDir, page]);
+  }, [state.capabilityOpen, type, rangeDays, tenantId, profileFilter, sortBy, sortDir, page, pageSize]);
 
   if (!state.capabilityOpen) return null;
 
@@ -541,27 +542,19 @@ export function CapabilityAnalyticsPanel() {
               <p className="setting-note">{t("capability.empty")}</p>
             )}
             {detail && detail.list.length > 0 && (
-              <div className="cap-pager">
-                <button
-                  className="toolbar-button"
-                  type="button"
-                  disabled={detailLoading || page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  {t("capability.pagePrev")}
-                </button>
-                <span className="cap-detail-meta">
-                  {t("capability.pageInfo", { page, pages: totalPages })}
-                </span>
-                <button
-                  className="toolbar-button"
-                  type="button"
-                  disabled={detailLoading || page >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                >
-                  {t("capability.pageNext")}
-                </button>
-              </div>
+              <Pager
+                idPrefix="cap-detail"
+                page={page}
+                size={pageSize}
+                total={detail.total ?? 0}
+                policy={pagePolicy}
+                disabled={detailLoading}
+                onPageChange={setPage}
+                onSizeChange={(next) => {
+                  setPageSize(next);
+                  setPage(1);
+                }}
+              />
             )}
           </div>
         </>

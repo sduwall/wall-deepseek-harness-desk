@@ -12,6 +12,7 @@ mod runtime;
 mod langfuse;
 pub mod cloud;
 mod compat;
+mod ui_policy;
 pub mod sso;
 pub mod sync;
 pub mod update;
@@ -314,6 +315,7 @@ pub fn run() {
             compat::compat_fix_ticket,
             compat::compat_fix_withdraw,
             compat::compat_fix_mine,
+            ui_policy::ui_policy,
             cloud::get_client_context,
             cloud::download_plugin,
             sync::config_sync_upload,

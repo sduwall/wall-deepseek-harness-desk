@@ -6,6 +6,8 @@ import {
   withdrawCompatFix,
   type CompatFixTicket,
 } from "../lib/compatFix";
+import { usePageSize } from "../lib/usePageSizePolicy";
+import { Pager } from "./Pager";
 
 /**
  * 我的版本修正工单（独立入口）。
@@ -30,11 +32,6 @@ const STATUS_FILTERS = [
   "EXPIRED",
 ] as const;
 
-/** 每页条数候选：与管控端口径一致，默认 10，最大 50（工单是低频对象，没必要更多）。 */
-const PAGE_SIZES = [10, 20, 50] as const;
-
-const DEFAULT_PAGE_SIZE = 10;
-
 /** 后端 LocalDateTime 是 ISO 字符串；解析失败就原样显示，别让整行变成 Invalid Date。 */
 function formatTime(raw?: string | null): string {
   if (!raw) return "";
@@ -45,7 +42,8 @@ function formatTime(raw?: string | null): string {
 export function CompatFixMinePanel() {
   const { state, t, closePanels } = useHarness();
   const [page, setPage] = useState(1);
-  const [size, setSize] = useState<number>(DEFAULT_PAGE_SIZE);
+  // 分页档位走客户端统一机制（管控端配置 + 本地兜底），与其它分页面板一致。
+  const { size, setSize, policy } = usePageSize(state.compatFixOpen);
   const [status, setStatus] = useState<string>("ALL");
   const [tickets, setTickets] = useState<CompatFixTicket[]>([]);
   const [total, setTotal] = useState(0);
@@ -103,8 +101,6 @@ export function CompatFixMinePanel() {
 
   if (!state.compatFixOpen) return null;
 
-  const pages = Math.max(1, Math.ceil(total / Math.max(1, size)));
-
   return (
     <section className="panel compat-mine-panel" id="compat-mine-panel" aria-label={t("compatFixMine.title")}>
       <div className="panel-heading">
@@ -149,23 +145,6 @@ export function CompatFixMinePanel() {
             {STATUS_FILTERS.map((value) => (
               <option key={value} value={value}>
                 {value === "ALL" ? t("compatFixMine.statusAll") : t(`compatFix.status.${value}`)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="compat-mine-field">
-          <span>{t("compatFixMine.pageSize")}</span>
-          <select
-            id="compat-mine-size-select"
-            value={size}
-            onChange={(e) => {
-              setSize(Number(e.target.value));
-              setPage(1);
-            }}
-          >
-            {PAGE_SIZES.map((value) => (
-              <option key={value} value={value}>
-                {value}
               </option>
             ))}
           </select>
@@ -224,28 +203,19 @@ export function CompatFixMinePanel() {
         </ul>
       )}
 
-      <div className="compat-mine-pager">
-        <span className="compat-mine-total">{t("compatFixMine.total", { total })}</span>
-        <button
-          type="button"
-          className="toolbar-button compact-button"
-          id="compat-mine-prev-button"
-          disabled={loading || page <= 1}
-          onClick={() => setPage((p) => Math.max(1, p - 1))}
-        >
-          {t("compatFixMine.prev")}
-        </button>
-        <span className="compat-mine-pageinfo">{t("compatFixMine.pageInfo", { page, pages })}</span>
-        <button
-          type="button"
-          className="toolbar-button compact-button"
-          id="compat-mine-next-button"
-          disabled={loading || page >= pages}
-          onClick={() => setPage((p) => Math.min(pages, p + 1))}
-        >
-          {t("compatFixMine.next")}
-        </button>
-      </div>
+      <Pager
+        idPrefix="compat-mine"
+        page={page}
+        size={size}
+        total={total}
+        policy={policy}
+        disabled={loading}
+        onPageChange={setPage}
+        onSizeChange={(next) => {
+          setSize(next);
+          setPage(1);
+        }}
+      />
       </div>
     </section>
   );

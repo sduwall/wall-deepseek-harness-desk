@@ -19,6 +19,11 @@ const recipes = read("src", "components", "RecipesPanel.tsx");
 const workspace = read("src", "components", "WorkspacePanel.tsx");
 const minePanel = read("src", "components", "CompatFixMinePanel.tsx");
 const switchChip = read("src", "components", "WorkspaceSwitchChip.tsx");
+const uiPolicy = read("src", "lib", "uiPolicy.ts");
+const pager = read("src", "components", "Pager.tsx");
+const pageSizeHook = read("src", "lib", "usePageSizePolicy.ts");
+const capabilityPanel = read("src", "components", "CapabilityAnalyticsPanel.tsx");
+const feedbackPanel = read("src", "components", "FeedbackPanel.tsx");
 const app = read("src", "App.tsx");
 const accountChip = read("src", "components", "AccountChip.tsx");
 
@@ -97,14 +102,26 @@ expect(
   "汇总面板未按 page/size/status 拉数据",
 );
 expect(
-  minePanel.includes("const PAGE_SIZES = [10, 20, 50]") &&
-    minePanel.includes("DEFAULT_PAGE_SIZE = 10"),
-  "汇总面板分页应为默认 10、候选 10/20/50",
+  uiPolicy.includes("LOCAL_PAGE_SIZES = [10, 20, 50]") &&
+    uiPolicy.includes("LOCAL_DEFAULT_PAGE_SIZE = 10"),
+  "分页本地兜底应为候选 10/20/50、默认 10（云端配置可覆盖）",
 );
+// 统一分页机制：三个分页面板都必须走 usePageSize + 同一个 Pager，不许各自写死档位。
+for (const [name, src] of [
+  ["工单汇总", minePanel],
+  ["能力明细", capabilityPanel],
+  ["我的反馈", feedbackPanel],
+]) {
+  expect(src.includes("usePageSize("), `${name}面板未接入统一分页档位`);
+  expect(src.includes("<Pager"), `${name}面板未使用统一分页条`);
+  expect(!/PAGE_SIZE\s*=\s*\d+/.test(src), `${name}面板仍硬编码分页大小`);
+}
+expect(!/size:\s*50/.test(feedbackPanel), "我的反馈仍在用固定 size 拉数据");
 expect(
-  minePanel.includes('id="compat-mine-prev-button"') &&
-    minePanel.includes('id="compat-mine-next-button"'),
-  "汇总面板缺少上一页 / 下一页",
+  minePanel.includes('idPrefix="compat-mine"') &&
+    pager.includes("${idPrefix}-prev-button") &&
+    pager.includes("${idPrefix}-next-button"),
+  "统一分页条缺少上一页 / 下一页",
 );
 expect(
   minePanel.includes("canWithdrawCompatFix(ticket)") && minePanel.includes("withdrawCompatFix(ticket.id)"),
@@ -130,7 +147,33 @@ expect(
   "工单面板正文缺少 padding 容器",
 );
 
-// ── 5. 铁律：客户端不上报就不该自己写公共配置 ──
+// ── 5. 分页档位从管控端拿，拿不到退回本地 ──
+expect(
+  cloudRs.includes("cloud_ui_policy") && cloudRs.includes('"/api/v1/client/ui-policy"'),
+  "cloud.rs 缺少分页口径读取（/api/v1/client/ui-policy）",
+);
+expect(uiPolicy.includes('invoke<unknown>("ui_policy")'), "uiPolicy.ts 缺少 ui_policy 命令调用");
+expect(
+  uiPolicy.includes("LOCAL_PAGE_SIZES = [10, 20, 50]") &&
+    uiPolicy.includes("LOCAL_DEFAULT_PAGE_SIZE = 10"),
+  "本地兜底档位应为 10/20/50、默认 10",
+);
+expect(
+  /catch \{[\s\S]{0,80}return LOCAL_PAGE_POLICY/.test(uiPolicy),
+  "读不到管控端配置时必须降级到本地兜底",
+);
+expect(
+  minePanel.includes("usePageSize(") &&
+    pageSizeHook.includes("loadPageSizePolicy()") &&
+    pager.includes("policy.options"),
+  "面板分页档位未接管控端策略（应走 usePageSize 读 policy.options）",
+);
+expect(
+  !minePanel.includes("PAGE_SIZES"),
+  "面板不应再写死分页档位",
+);
+
+// ── 6. 铁律：客户端不上报就不该自己写公共配置 ──
 expect(
   !/patch_config|update_recipe_versions|write_shared_config/.test(compatRs),
   "客户端 compat 模块不应直接改写公共配置（写入必须过审核）",

@@ -87,6 +87,7 @@ fn main() {
             "compat_fix_ticket",
             "compat_fix_withdraw",
             "compat_fix_mine",
+            "ui_policy",
             "config_sync_upload",
             "config_sync_download",
             "get_device_id",
