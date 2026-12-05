@@ -40,6 +40,9 @@ const ENTRY_SESSION_TELEMETRY_LANGFUSE: &str = "session-telemetry-langfuse";
 /// * `session-persistence-jsonl` 被禁用 → 会话根本不落盘，root 重定向形同虚设，
 ///   工作台之间不再有「各自独立会话」可言；
 /// * `webserver` 被禁用 → 桌面端 iframe 连不上后端，客户端直接不可用；
+/// * `web-startup` / `web` 被禁用 → `webserver` 拿不到 `webStartup` 服务、
+///   `web-runtime` 又缺 `webServer`/`webStartup`，启动直接停在
+///   「required plugin did not activate」，工作台切换必然失败；
 /// * `session-telemetry-langfuse` 被禁用 → 工作台模式下 Langfuse trace 静默丢失，
 ///   而遥测后端不在业务白名单里，必然会被误裁。
 ///
@@ -49,6 +52,8 @@ const INFRASTRUCTURE_ENTRY_IDS: &[&str] = &[
     ENTRY_SESSION_PERSISTENCE,
     ENTRY_SESSION_TELEMETRY_LANGFUSE,
     "webserver",
+    "web-startup",
+    "web",
     "web-runtime",
     "api-remotes",
     "web-token",
@@ -163,7 +168,18 @@ pub fn build_patch_yaml_with_dump(
     lines.push("# 在父 profile 的所有 patch 层之后应用：按 id 裁剪启用插件，并重定向技能与会话存储根。".to_string());
 
     let mut disabled: Vec<String> = Vec::new();
-    if !allowed_plugin_ids.is_empty() {
+    // 白名单与 profile 真实 entry id 完全对不上（管控端配置过期、profile 换过、
+    // 写的是包名而不是 entry id）时不做裁剪：此时「按白名单裁剪」会把这个 profile
+    // 的插件全禁掉（连 web shell 一起），工作台一启动就只剩一个 404 的空壳。
+    // 宁可退回「不裁剪 + 只隔离会话/技能」，也不要物化出一个打不开的工作台。
+    let whitelist_hits = allowed_plugin_ids
+        .iter()
+        .any(|a| known_plugin_ids.iter().any(|k| k.trim() == a.trim()));
+    if !allowed_plugin_ids.is_empty() && !whitelist_hits {
+        lines.push("# 注意：管控端下发的插件白名单与当前 profile 的 entry id 无一匹配，".to_string());
+        lines.push("# 已按「不裁剪」处理（否则会把 web shell 也禁掉，工作台无法启动）。".to_string());
+    }
+    if !allowed_plugin_ids.is_empty() && whitelist_hits {
         for id in known_plugin_ids {
             let trimmed = id.trim();
             if trimmed.is_empty() || allowed_plugin_ids.iter().any(|a| a.trim() == trimmed) {
@@ -215,7 +231,8 @@ pub fn build_patch_yaml_with_dump(
     lines.push(format!("    root: \"{}\"", yaml_escape(&sessions_dir.to_string_lossy())));
 
     // preset 重写：禁用 preset 内嵌插件 + 覆盖 preset 内的技能根。
-    if let Some(dump) = profile_dump {
+    // 白名单与 profile 完全对不上时同样跳过，否则 preset 内的 agent 能力会被清空。
+    if let Some(dump) = profile_dump.filter(|_| whitelist_hits || allowed_plugin_ids.is_empty()) {
         for preset_id in dsh_profile_dump::list_preset_ids(dump) {
             if let Some(mut text) = dsh_profile_dump::build_preset_rewrite_with(
                 dump,
@@ -707,10 +724,67 @@ mod tests {
         assert!(yaml.contains("root:"), "{yaml}");
     }
 
+    /// web 启动链路（`web` → `web-startup` → `webserver` → `web-runtime`）是强依赖链：
+    /// 禁用 `web-startup` 会让 `webserver` 一直等 `webStartup`，最终
+    /// 「required plugin did not activate」，工作台切换必然失败。
+    /// 这两类 entry 白名单里通常没有（它们是宿主基础设施），必须恒定启用。
+    #[test]
+    fn web_startup_chain_entries_are_never_disabled() {
+        let dir = PathBuf::from("/tmp/ws");
+        let known = vec![
+            "web".to_string(),
+            "web-startup".to_string(),
+            "webserver".to_string(),
+            "web-runtime".to_string(),
+            "tool-bash".to_string(),
+            "ui-chat".to_string(),
+        ];
+        // 白名单只有业务插件，web 链路一个都不在其中。
+        let allowed = vec!["tool-bash".to_string()];
+        let (yaml, disabled) = build_patch_yaml(&dir, &allowed, &known, &[]);
+        assert_eq!(
+            disabled,
+            vec!["ui-chat".to_string()],
+            "只应裁剪业务插件，web 启动链路必须留存：{yaml}"
+        );
+        for id in ["web", "web-startup", "webserver", "web-runtime"] {
+            assert!(
+                !yaml.contains(&format!("- id: {id}\n  disabled")),
+                "web 链路 entry {id} 不得被禁用：{yaml}"
+            );
+        }
+    }
+
+    /// 白名单与 profile 的 entry id 完全对不上（管控端配置过期 / 写的是包名）时，
+    /// 按白名单裁剪会把整个 profile 的插件全禁掉——连 web shell 一起，工作台启动后
+    /// 只剩 404 空壳。此时必须退回「不裁剪」，只保留会话/技能隔离。
+    #[test]
+    fn unmatched_whitelist_disables_nothing() {
+        let dir = PathBuf::from("/tmp/ws");
+        let known = vec![
+            "web".to_string(),
+            "web-startup".to_string(),
+            "ui-chat".to_string(),
+            "tool-bash".to_string(),
+        ];
+        // 管控端存的是包名（或别的 profile 的 id），一个都命中不了。
+        let allowed = vec![
+            "@sduwall/dsh-wall-mdb-manager".to_string(),
+            "web-app".to_string(),
+        ];
+        let (yaml, disabled) = build_patch_yaml(&dir, &allowed, &known, &[]);
+        assert!(
+            disabled.is_empty(),
+            "对不上白名单时不应禁用任何插件：{disabled:?}\n{yaml}"
+        );
+        assert!(!yaml.contains("disabled: true"), "{yaml}");
+        // 会话隔离仍然生效。
+        assert!(yaml.contains("root:"), "{yaml}");
+    }
+
     /// 白名单裁剪只作用于业务插件：不在白名单的业务插件必被禁用。
     #[test]
-    fn business_plugins_outside_whitelist_are_disabled() {
-        let dir = PathBuf::from("/tmp/ws");
+    fn business_plugins_outside_whitelist_are_disabled() {        let dir = PathBuf::from("/tmp/ws");
         let known = vec![
             "session-persistence-jsonl".to_string(),
             "webserver".to_string(),

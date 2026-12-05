@@ -107,9 +107,20 @@ const PAGE_RECYCLE_CHECK_MS = 30 * 1000;
 
 const INTERACTION_EVENTS = ["mousedown", "mousemove", "keydown", "wheel", "touchstart", "pointerdown"];
 
+// 启动期一过性失败（dsh 起来又秒退、上一轮端口还没释放、依赖装到一半等）先小步
+// 自动重试，重试期间界面保持「启动中」。只有全部尝试都失败才切到致命错误页，
+// 避免刚好撞上一次抖动就把「Wall Harness 无法启动」摊到用户脸上。
+const STARTUP_ATTEMPTS = 3;
+const STARTUP_RETRY_BASE_MS = 1500;
+
 interface StoreState {
   phase: Phase;
   status: HarnessStatus | null;
+  /**
+   * 启动期自动重试进度：非空表示上一轮启动尝试失败、正在进行第 attempt 次退避重试。
+   * 期间 phase 保持 starting（不切 error），避免把一过性故障渲染成「无法启动」。
+   */
+  startupRetry: { attempt: number; total: number; error: string } | null;
   runtime: RuntimeStatus | null;
   logs: HarnessLog[];
   busy: boolean;
@@ -238,6 +249,7 @@ function createInitialState(): StoreState {
   return {
     phase: "idle",
     status: null,
+    startupRetry: null,
     runtime: null,
     logs: [],
     busy: false,
@@ -899,25 +911,54 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  /**
+   * 带重试的启动：一过性失败先退避重试，重试期间状态停在 starting 并记录进度，
+   * 由启动卡片提示「第 n/N 次重试」；全部失败才把错误抛给调用方切成 error。
+   */
+  async function startWithRetry(run: () => Promise<HarnessStatus>): Promise<HarnessStatus> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const status = await run();
+        if (!status.running) throw new Error(status.error || t("startup.failedToStart"));
+        patch({ startupRetry: null });
+        return status;
+      } catch (error) {
+        const message = errorMessage(error);
+        if (attempt >= STARTUP_ATTEMPTS) {
+          patch({ startupRetry: null });
+          throw error;
+        }
+        patch({
+          phase: "starting",
+          status: { running: false, error: message },
+          startupRetry: { attempt, total: STARTUP_ATTEMPTS, error: message },
+        });
+        await new Promise((resolve) => {
+          window.setTimeout(resolve, STARTUP_RETRY_BASE_MS * attempt);
+        });
+      }
+    }
+  }
+
   async function startHarness(): Promise<void> {
     const s = stateRef.current;
     if (s.busy || s.status?.running) return;
-    patch({ phase: "starting", busy: true, busyOperation: "start", status: { running: false } });
+    patch({ phase: "starting", busy: true, busyOperation: "start", status: { running: false }, startupRetry: null });
     try {
       if (!s.runtime?.available) {
         const runtime = (await call("install_runtime")) as RuntimeStatus;
         patch({ runtime });
       }
       await call("set_safe_mode", { enabled: s.safeMode }).catch(() => {});
-      const status = (await call("start_harness")) as HarnessStatus;
-      if (!status.running) throw new Error(status.error || t("startup.failedToStart"));
-      patch({ status, phase: "running" });
+      const status = await startWithRetry(() => call("start_harness") as Promise<HarnessStatus>);
+      patch({ status, phase: "running", startupRetry: null });
       setToast(t("toast.harnessStarted"));
       void notifyUser(t("notify.appTitle"), t("toast.harnessStarted"));
     } catch (error) {
       patch({
         status: { running: false, error: errorMessage(error) },
         phase: "error",
+        startupRetry: null,
       });
       setToast(errorMessage(error), true);
     } finally {
@@ -931,16 +972,15 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   async function restartHarness(): Promise<void> {
     const s = stateRef.current;
     if (s.busy) return;
-    patch({ phase: "starting", busy: true, busyOperation: "start", status: { running: false } });
+    patch({ phase: "starting", busy: true, busyOperation: "start", status: { running: false }, startupRetry: null });
     try {
       await call("set_safe_mode", { enabled: s.safeMode }).catch(() => {});
-      const status = (await call("restart_harness")) as HarnessStatus;
-      if (!status.running) throw new Error(status.error || t("startup.failedToStart"));
-      patch({ status, phase: "running" });
+      const status = await startWithRetry(() => call("restart_harness") as Promise<HarnessStatus>);
+      patch({ status, phase: "running", startupRetry: null });
       setToast(t("toast.harnessRestarted"));
       void notifyUser(t("notify.appTitle"), t("toast.harnessRestarted"));
     } catch (error) {
-      patch({ status: { running: false, error: errorMessage(error) }, phase: "error" });
+      patch({ status: { running: false, error: errorMessage(error) }, phase: "error", startupRetry: null });
       setToast(errorMessage(error), true);
     } finally {
       patch({ busy: false, busyOperation: null });

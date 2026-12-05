@@ -29,6 +29,14 @@ export function StartupView() {
     message = state.status?.port
       ? t("startup.message.starting", { port: state.status.port })
       : t("startup.message.preparing");
+    // 启动失败但还在自动重试：留在启动卡片里说明进度，不切致命错误页。
+    if (state.startupRetry) {
+      message = t("startup.message.retrying", {
+        attempt: state.startupRetry.attempt + 1,
+        total: state.startupRetry.total,
+        error: state.startupRetry.error,
+      });
+    }
   } else if (running) {
     title = t("startup.title.running");
     message = "";
