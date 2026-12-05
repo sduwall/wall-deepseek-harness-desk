@@ -73,6 +73,7 @@
     "allow-feedback-upload-attachment",
     "allow-feedback-download-attachment",
     "allow-set-telemetry-enabled",
+    "allow-set-session-report-enabled",
     "allow-cloud-capability-get",
     "allow-cloud-capability-upload",
     "allow-get-client-context",

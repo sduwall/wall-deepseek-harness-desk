@@ -308,6 +308,7 @@ pub fn run() {
             cloud::feedback_upload_attachment,
             cloud::feedback_download_attachment,
             cloud::set_telemetry_enabled,
+            cloud::set_session_report_enabled,
             cloud::cloud_capability_get,
             cloud::cloud_capability_upload,
             cloud::cloud_notice_get,

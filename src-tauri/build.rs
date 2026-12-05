@@ -79,6 +79,7 @@ fn main() {
             "feedback_upload_attachment",
             "feedback_download_attachment",
             "set_telemetry_enabled",
+            "set_session_report_enabled",
             "cloud_capability_get",
             "cloud_capability_upload",
             "get_client_context",

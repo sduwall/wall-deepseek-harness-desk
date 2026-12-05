@@ -32,6 +32,15 @@ pub(crate) struct CloudConfig {
     /// 是否向云端上报匿名使用遥测（启动/心跳/崩溃）。默认开启，可在设置中关闭。
     #[serde(default = "default_true")]
     pub telemetry_enabled: bool,
+    /// 是否上报「会话在线」（LOGIN / HEARTBEAT / CLOSE）到 dsh-manager。默认开启。
+    ///
+    /// <p>与 `telemetry_enabled` 刻意拆开：会话上报进的是自建管控端的在线台账
+    /// （按 MAC 归台、算在线时长），`/api/v1/track` 埋点进的是产品数据分析；
+    /// 两者的开关诉求完全不同。典型场景是「已经在 DSH 里装了 dsh-client-info 插件，
+    /// 由插件按 dsh 生命周期上报」——此时必须单独关掉客户端这一路，
+    /// 否则同一台机器会同时出现两条在线会话，且埋点链路不该被牵连。
+    #[serde(default = "default_true")]
+    pub session_report_enabled: bool,
     /// 上报能力事件时携带的用户 ID（留空则由本机用户名 + clientId 自动生成）。
     #[serde(default)]
     pub user_id: String,
@@ -54,6 +63,7 @@ impl Default for CloudConfig {
             base_url: DEFAULT_BASE_URL.to_string(),
             token: String::new(),
             telemetry_enabled: true,
+            session_report_enabled: true,
             user_id: String::new(),
             user_name: String::new(),
         }
@@ -66,6 +76,8 @@ pub(crate) struct CloudConfigView {
     pub base_url: String,
     pub token: String,
     pub telemetry_enabled: bool,
+    /// 会话上报（LOGIN / HEARTBEAT / CLOSE）开关，与埋点开关相互独立。
+    pub session_report_enabled: bool,
     /// 配置里显式填写的用户 ID / 名称（空串表示走自动采集）。
     pub user_id: String,
     pub user_name: String,
@@ -201,6 +213,7 @@ fn cloud_config_view(cfg: &CloudConfig) -> CloudConfigView {
         // 令牌由 OIDC 登录态托管，视图里不回传任何凭据（旧前端的 token 输入框已移除）。
         token: String::new(),
         telemetry_enabled: cfg.telemetry_enabled,
+        session_report_enabled: cfg.session_report_enabled,
         user_id: cfg.user_id.clone(),
         user_name: cfg.user_name.clone(),
         detected_user_name: local_user_name(),
@@ -240,6 +253,21 @@ pub(crate) fn save_cloud_config(app: AppHandle, base_url: String) -> Result<Clou
 pub(crate) fn set_telemetry_enabled(app: AppHandle, enabled: bool) -> Result<CloudConfigView, String> {
     let mut cfg = load_cloud_config(&app);
     cfg.telemetry_enabled = enabled;
+    write_cloud_config(&app, &cfg)?;
+    Ok(cloud_config_view(&cfg))
+}
+
+/// 设置「会话上报」开关并落盘。
+///
+/// <p>只影响 LOGIN / HEARTBEAT / CLOSE 这条会话链路，`/api/v1/track` 埋点由
+/// `set_telemetry_enabled` 单独控制——两者拆开就是为了「关掉在线台账但不丢埋点」。
+#[tauri::command]
+pub(crate) fn set_session_report_enabled(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<CloudConfigView, String> {
+    let mut cfg = load_cloud_config(&app);
+    cfg.session_report_enabled = enabled;
     write_cloud_config(&app, &cfg)?;
     Ok(cloud_config_view(&cfg))
 }
@@ -1115,7 +1143,8 @@ pub(crate) async fn cloud_session_report(
     exception_info: Option<String>,
 ) -> Result<(), String> {
     let cfg = load_cloud_config(app);
-    if !cfg.telemetry_enabled || cfg.base_url.trim().is_empty() {
+    // 只受「会话上报」开关约束：埋点开关不该顺手把在线台账也关掉。
+    if !cfg.session_report_enabled || cfg.base_url.trim().is_empty() {
         return Ok(());
     }
     // 与能力上报同源：SSO 登录态的 sub / 展示名（未登录时回退本机采集）
@@ -1193,11 +1222,21 @@ pub(crate) async fn cloud_track_config(app: &AppHandle) -> Result<TrackConfigVie
     cloud_get::<TrackConfigView>(&cfg, "/api/v1/track/config", &[("appId", APP_ID)]).await
 }
 
-/// 启动遥测会话：LOGIN 上报 + 启动埋点 + 心跳（每 5 分钟 HEARTBEAT）。
+/// 启动遥测会话：会话上报（LOGIN + 每 5 分钟 HEARTBEAT）与启动埋点。
+///
+/// <p>两条链路各自看自己的开关，互不牵连：
+/// - 会话上报 `session_report_enabled` → `/api/v1/client/session/report`（在线台账）
+/// - 匿名遥测 `telemetry_enabled` → `/api/v1/track`（产品埋点）
+///
+/// <p>这正是「装了 dsh-client-info 插件后只关客户端会话上报」能成立的前提：
+/// 关掉的那一路不发 LOGIN/HEARTBEAT，另一路的 `app_launch` 照常上报。
 /// 在 Tauri 异步运行时中 spawn，失败仅记录。
 pub(crate) async fn run_telemetry_session(app: AppHandle) {
     let cfg = load_cloud_config(&app);
-    if !cfg.telemetry_enabled || cfg.base_url.trim().is_empty() {
+    let base_ok = !cfg.base_url.trim().is_empty();
+    let session_on = cfg.session_report_enabled && base_ok;
+    let track_on = cfg.telemetry_enabled && base_ok;
+    if !session_on && !track_on {
         return;
     }
     let version = env!("CARGO_PKG_VERSION").to_string();
@@ -1206,21 +1245,29 @@ pub(crate) async fn run_telemetry_session(app: AppHandle) {
         .app_start_time
         .load(std::sync::atomic::Ordering::Relaxed);
 
-    let _ = cloud_session_report(&app, "LOGIN", &version, login_time, None, None, None).await;
-    let _ = cloud_track(
-        &app,
-        &[TrackEventInput {
-            entry_key: "app_launch".to_string(),
-            message_id: new_message_id(),
-            extra: Default::default(),
-        }],
-    )
-    .await;
-    if let Ok(view) = cloud_track_config(&app).await {
-        eprintln!(
-            "[cloud] track config: enabled={:?} sample_rate={}",
-            view.enabled, view.sample_rate
-        );
+    if session_on {
+        let _ = cloud_session_report(&app, "LOGIN", &version, login_time, None, None, None).await;
+    }
+    if track_on {
+        let _ = cloud_track(
+            &app,
+            &[TrackEventInput {
+                entry_key: "app_launch".to_string(),
+                message_id: new_message_id(),
+                extra: Default::default(),
+            }],
+        )
+        .await;
+        if let Ok(view) = cloud_track_config(&app).await {
+            eprintln!(
+                "[cloud] track config: enabled={:?} sample_rate={}",
+                view.enabled, view.sample_rate
+            );
+        }
+    }
+    // 只开了埋点、没开会话上报时，不需要心跳定时器。
+    if !session_on {
+        return;
     }
 
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));

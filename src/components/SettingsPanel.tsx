@@ -7,6 +7,8 @@ interface CloudConfigView {
   baseUrl: string;
   token: string;
   telemetryEnabled?: boolean;
+  /** 会话上报（LOGIN / HEARTBEAT / CLOSE）开关，与匿名遥测相互独立 */
+  sessionReportEnabled?: boolean;
   /** 显式配置的用户 ID / 名称；空串表示走本机用户名自动采集 */
   userId?: string;
   userName?: string;
@@ -717,6 +719,7 @@ function CloudTab() {
   const [busy, setBusy] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const [telemetryEnabled, setTelemetryEnabled] = useState(false);
+  const [sessionReportEnabled, setSessionReportEnabled] = useState(true);
   const [deviceId, setDeviceId] = useState<string>("");
   const [lastSyncAt, setLastSyncAt] = useState<string>("");
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
@@ -781,6 +784,7 @@ function CloudTab() {
             const cfg = (await call("get_cloud_config")) as CloudConfigView;
             setBaseUrl(cfg.baseUrl);
             setTelemetryEnabled(Boolean(cfg.telemetryEnabled));
+            setSessionReportEnabled(cfg.sessionReportEnabled !== false);
           } catch {
             /* 忽略：使用默认空值 */
           }
@@ -959,6 +963,30 @@ function CloudTab() {
               }
             />
           </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("cloud.sessionReport")}</strong>
+              <small>{t("cloud.sessionReportDesc")}</small>
+            </span>
+            <input
+              type="checkbox"
+              id="cloud-session-report-toggle"
+              checked={sessionReportEnabled}
+              onChange={(e) =>
+                void (async () => {
+                  try {
+                    const cfg = (await call("set_session_report_enabled", {
+                      enabled: e.target.checked,
+                    })) as CloudConfigView;
+                    setSessionReportEnabled(cfg.sessionReportEnabled !== false);
+                  } catch {
+                    /* 忽略：开关状态保持本地值 */
+                  }
+                })()
+              }
+            />
+          </label>
+          <p className="setting-note">{t("cloud.sessionReportHint")}</p>
         </div>
 
         <div className="settings-section-heading">统一身份认证</div>
