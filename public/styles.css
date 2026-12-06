@@ -3144,6 +3144,23 @@ button:disabled {
   gap: 8px;
   padding: 14px 16px;
 }
+
+/* 发布说明分组内的提示 / 错误：不能用 .setting-note（负上边距 + 分组 overflow:hidden
+   会把首行裁掉一半），这里用独立内边距，长文本可完整换行。 */
+.cloud-release-error,
+.cloud-release-empty {
+  margin: 0;
+  padding: 13px 16px;
+  font-size: 12px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+.cloud-release-error {
+  color: var(--danger);
+}
+.cloud-release-empty {
+  color: var(--muted);
+}
 .cloud-release-head {
   display: flex;
   align-items: center;

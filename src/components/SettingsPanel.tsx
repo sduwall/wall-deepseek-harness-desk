@@ -289,16 +289,26 @@ function UpdatesTab() {
   }, [source?.mirror]);
   const [cloudRelease, setCloudRelease] = useState<ReleaseNote | null>(null);
   const [cloudReleaseErr, setCloudReleaseErr] = useState<string | null>(null);
+  // 发布说明来自管控端：访客模式下没有身份，先在 UI 层挡掉，
+  // 否则用户看到的是一条被包装成「加载失败」的噪音（之前还被卡片裁掉一半）。
+  const session = useSession();
+  const guest = session.mode === "guest";
   useEffect(() => {
-    (async () => {
+    if (guest) {
+      setCloudRelease(null);
+      setCloudReleaseErr(null);
+      return;
+    }
+    void (async () => {
       try {
         const note = (await call("cloud_release_latest")) as ReleaseNote;
         setCloudRelease(note);
+        setCloudReleaseErr(null);
       } catch (error) {
         setCloudReleaseErr(String(error));
       }
     })();
-  }, [call]);
+  }, [call, guest]);
   return (
     <section className="settings-page" data-settings-page="updates" role="tabpanel">
       <div className="settings-list">
@@ -358,36 +368,42 @@ function UpdatesTab() {
         )}
         <div className="settings-section-heading">{t("cloud.section.release")}</div>
         <p className="setting-note">{t("cloud.releaseDesc")}</p>
-        <div className="settings-group">
-          {cloudReleaseErr ? (
-            <p className="setting-note" style={{ color: "var(--danger)" }}>
-              {t("cloud.releaseLoadFail", { msg: cloudReleaseErr })}
-            </p>
-          ) : cloudRelease && cloudRelease.version ? (
-            <div className="setting-row stacked cloud-release-card" id="cloud-release-card">
-              <div className="cloud-release-head">
-                <strong>{cloudRelease.version}</strong>
-                {cloudRelease.latest ? <span className="profile-manage-badge">{t("cloud.releaseLatest")}</span> : null}
-                {cloudRelease.newFlag ? <span className="profile-manage-badge">{t("cloud.releaseNew")}</span> : null}
-                {cloudRelease.releaseDate ? (
-                  <small>{t("cloud.releaseDate")}：{cloudRelease.releaseDate}</small>
+        {guest ? (
+          <GuestNotice note="发布说明由 dsh-manager 管控端下发，访客模式下不加载；登录账号后自动显示最新版本说明。" />
+        ) : (
+          <div className="settings-group">
+            {cloudReleaseErr ? (
+              // 独立错误块：不用 .setting-note（它带负上边距，放在 overflow:hidden 的
+              // 分组里会把首行裁掉一半），错误再长也能完整换行显示。
+              <p className="cloud-release-error" id="cloud-release-error">
+                {t("cloud.releaseLoadFail", { msg: cloudReleaseErr })}
+              </p>
+            ) : cloudRelease && cloudRelease.version ? (
+              <div className="setting-row stacked cloud-release-card" id="cloud-release-card">
+                <div className="cloud-release-head">
+                  <strong>{cloudRelease.version}</strong>
+                  {cloudRelease.latest ? <span className="profile-manage-badge">{t("cloud.releaseLatest")}</span> : null}
+                  {cloudRelease.newFlag ? <span className="profile-manage-badge">{t("cloud.releaseNew")}</span> : null}
+                  {cloudRelease.releaseDate ? (
+                    <small>{t("cloud.releaseDate")}：{cloudRelease.releaseDate}</small>
+                  ) : null}
+                </div>
+                {cloudRelease.title ? <div className="cloud-release-title">{cloudRelease.title}</div> : null}
+                {cloudRelease.contentHtml ? (
+                  <div
+                    className="cloud-release-notes"
+                    id="cloud-release-notes"
+                    dangerouslySetInnerHTML={{ __html: cloudRelease.contentHtml }}
+                  />
+                ) : cloudRelease.contentMd ? (
+                  <pre className="cloud-release-notes">{cloudRelease.contentMd}</pre>
                 ) : null}
               </div>
-              {cloudRelease.title ? <div className="cloud-release-title">{cloudRelease.title}</div> : null}
-              {cloudRelease.contentHtml ? (
-                <div
-                  className="cloud-release-notes"
-                  id="cloud-release-notes"
-                  dangerouslySetInnerHTML={{ __html: cloudRelease.contentHtml }}
-                />
-              ) : cloudRelease.contentMd ? (
-                <pre className="cloud-release-notes">{cloudRelease.contentMd}</pre>
-              ) : null}
-            </div>
-          ) : (
-            <p className="setting-note">{t("cloud.releaseEmpty")}</p>
-          )}
-        </div>
+            ) : (
+              <p className="cloud-release-empty">{t("cloud.releaseEmpty")}</p>
+            )}
+          </div>
+        )}
         <div className="settings-section-heading">{t("updates.section.app")}</div>
         <div className="settings-group">
           <div className="setting-row stacked update-setting-row">
