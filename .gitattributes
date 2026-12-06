@@ -1,0 +1,29 @@
+# 仓库内文本一律 LF。
+# Windows 上曾出现同一个文件里 CRLF/LF 混用，导致 diff 整文件飘红、
+# 且脚本（.sh）在 Linux/macOS 上带 \r 跑不起来。
+* text=auto eol=lf
+
+# 二进制：不要做换行转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.icns binary
+*.dll binary
+*.lib binary
+*.exe binary
+
+# 文本类显式声明，避免被自动探测判成二进制
+*.rs   text eol=lf
+*.ts   text eol=lf
+*.tsx  text eol=lf
+*.js   text eol=lf
+*.mjs  text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.css  text eol=lf
+*.html text eol=lf
+*.svg  text eol=lf
+*.sh   text eol=lf
+*.md   text eol=lf
+*.yml  text eol=lf
