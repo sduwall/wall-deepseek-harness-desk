@@ -82,6 +82,25 @@ pub(crate) fn outbound_http_client(
 }
 
 
+/// 下载大文件（Node.js 安装包、更新包）专用客户端。
+///
+/// 不能用 `outbound_http_client` 那种「整个请求 300 秒」的总超时：它把响应体
+/// 读取也算在内，几十 MB 的包在慢速链路上必然先被它掐断，而且 reqwest 会把它
+/// 报成 `error decoding response body`（body 阶段超时），看日志完全看不出是超时。
+/// 这里只限制「建连」和「两次收到数据之间的间隔」（由调用方逐块计时），
+/// 只要数据还在流动就一直下完。
+pub(crate) fn download_http_client(user_agent: &str) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .user_agent(user_agent)
+        .http1_only();
+    if std::env::var("WHD_TEST_ACCEPT_INVALID_TLS").is_ok() {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    builder.build()
+}
+
+
 // ---------------------------------------------------------------------------
 // 客户端出网代理配置（设置 → 高级 → 客户端代理）
 // ---------------------------------------------------------------------------

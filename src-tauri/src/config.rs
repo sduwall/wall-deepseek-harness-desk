@@ -281,3 +281,13 @@ pub(crate) const PROXY_NO_PROXY: &str = "localhost,127.0.0.1,::1";
 
 pub(crate) const NPM_METADATA_URL: &str = "https://registry.npmjs.org/@deepseek-ai%2fdsh";
 
+/// Node.js 安装包的下载源，按顺序尝试（第一个成功后即停）。
+///
+/// 官方 `nodejs.org` 在国内经常只有 100 KB/s 上下，38 MB 的安装包要跑六七分钟，
+/// 期间长连接被中途掐断就会整体失败；npmmirror 是官方 dist 的完整镜像，
+/// 同一份文件实测能到 6 MB/s，所以放第一位，官方地址作为镜像不可用时的兜底。
+pub(crate) const NODE_DIST_MIRRORS: [&str; 2] = [
+    "https://cdn.npmmirror.com/binaries/node",
+    "https://nodejs.org/dist",
+];
+

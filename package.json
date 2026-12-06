@@ -33,6 +33,7 @@
     "test:runtime-mode": "node tests/runtime-mode.test.mjs",
     "test:dsh-compat": "node tests/dsh-compat.test.mjs",
     "test:install-proxy": "node tests/install-proxy-contract.test.mjs",
+    "test:download": "node tests/node-download-resilience.test.mjs",
     "test:recipe-cloud": "node tests/recipe-cloud.test.mjs",
     "test:catalog-push": "node tests/catalog-push.test.mjs",
     "test:notification-center": "node tests/notification-center.test.mjs",
