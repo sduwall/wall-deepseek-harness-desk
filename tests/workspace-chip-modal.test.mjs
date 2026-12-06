@@ -108,10 +108,24 @@ check(
   chip.includes("if (overlayOpen || frameModalOpen || conversationActive) return null"),
   "模态打开或对话已开始时胶囊应整块隐藏",
 );
-check(
-  /const overlayOpen =\s*state\.logsOpen \|\| state\.settingsOpen \|\| state\.recipesOpen \|\|\s*state\.pluginCenterOpen \|\| state\.capabilityOpen \|\| state\.onboardingOpen \|\|\s*state\.feedbackOpen;/.test(chip),
-  "overlayOpen 必须包含 feedbackOpen：意见反馈面板打开时也要隐藏工作台胶囊",
-);
+// overlayOpen 的写法会随面板增减而换行/增项，这里取表达式本身再逐项判断，
+// 不再用一条锁死折行的正则（曾经因为多了一行 state.compatFixOpen 就误报）。
+const overlayExpr = (chip.split("const overlayOpen =")[1] ?? "").split(";")[0];
+const overlayLayers = [
+  ["logsOpen", "日志面板"],
+  ["settingsOpen", "设置面板"],
+  ["recipesOpen", "配方面板"],
+  ["pluginCenterOpen", "插件中心"],
+  ["capabilityOpen", "能力分析"],
+  ["onboardingOpen", "新手引导"],
+  ["feedbackOpen", "意见反馈面板"],
+];
+for (const [field, label] of overlayLayers) {
+  check(
+    overlayExpr.includes(`state.${field}`),
+    `overlayOpen 必须包含 ${field}：${label}打开时也要隐藏工作台胶囊`,
+  );
+}
 // 对话态判据：组件应同时查两个稳定标记，且纯函数导出便于测试同口径。
 check(
   chip.includes('doc.querySelector("[data-message-bubble]")'),

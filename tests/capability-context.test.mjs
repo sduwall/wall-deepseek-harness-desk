@@ -146,8 +146,17 @@ expect(cloud.includes("fn compose_user") && cloud.includes("format!(\"{user_name
 expect(cloud.includes('obj.entry("userId")') && cloud.includes('obj.entry("userName")'),
   "能力上报未统一注入用户信息");
 expect(cloud.includes("pub detected_user_name: String"), "设置页拿不到自动识别的用户名提示");
-expect(dsh.includes('"profile": profile') && dsh.includes('report_install_event(&app, &cap_code, "PLUGIN", 1, &name)'),
-  "安装/卸载事件未带当前 Profile");
+// report_install_event 的形参从 (app, code, action, name) 扩成
+// (app, code, kind, source, action, profile)：判据改为「函数收 profile 入参 + body 里
+// 真的上报 profile + 至少有一条 install(Action=1) 事件」，而不是锁死某一行调用签名，
+// 否则以后再加参数又会误报。
+const installEventCalls = dsh.match(/report_install_event\(&app,[\s\S]{0,140}?\)\.await;/g) ?? [];
+expect(
+  dsh.includes('"profile": profile') &&
+    /fn report_install_event\(\s*app: &AppHandle,[\s\S]{0,320}?profile: &str,/.test(dsh) &&
+    installEventCalls.some((call) => /\b1,\s*&/.test(call)),
+  "安装/卸载事件未带当前 Profile",
+);
 // OIDC 一次性切换后：用户信息来自统一登录，手填用户 ID / 名称 / 共享令牌的入口全部移除。
 // 登录交互改为「客户端内直登」：设置页与启动登录门都提交账号口令换令牌，不再打开系统浏览器。
 expect(settings.includes('call("sso_get_status")')

@@ -51,8 +51,49 @@ check(
 // 2. 插件 fork：适配 0.2.2 + 多租户 metadata
 const pkg = JSON.parse(read(join(plugins, "package.json")));
 check(pkg.name === "@sduwall/dsh-langfuse", "插件必须改为 @sduwall 命名空间");
-check(pkg.peerDependencies["@deepseek-ai/dsh-session-telemetry"] === ">=0.1.7-rc.2", "peer 必须覆盖 0.2.2-rc.5");
-check(pkg.dsh?.compatibility?.staticallyVerifiedVersions?.includes("0.2.2-rc.5"), "必须声明 0.2.2-rc.5 已验证");
+// peer 区间只能判断「是否覆盖 0.2.2-rc.5」，不能锁死成某一个字符串：
+// 插件升级适配到 `>=0.2.2-rc.5 <0.3.0` 后，旧断言（`>=0.1.7-rc.2`）就会误报，
+// 而它想守住的东西（客户端在用的 0.2.2-rc.5 被覆盖）其实一直是满足的。
+const compareVersion = (left, right) => {
+  const split = (value) => {
+    const [core, pre = ""] = value.trim().split("-");
+    return { core: core.split(".").map((part) => Number(part) || 0), pre };
+  };
+  const a = split(left);
+  const b = split(right);
+  for (let index = 0; index < 3; index += 1) {
+    const diff = (a.core[index] ?? 0) - (b.core[index] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  if (!a.pre && !b.pre) return 0;
+  if (!a.pre) return 1;
+  if (!b.pre) return -1;
+  return a.pre.localeCompare(b.pre, undefined, { numeric: true });
+};
+const peerRange = pkg.peerDependencies["@deepseek-ai/dsh-session-telemetry"] || "";
+const peerMin = peerRange.match(/>=\s*([0-9][^\s]*)/)?.[1];
+const peerMax = peerRange.match(/<\s*([0-9][^\s]*)/)?.[1];
+check(
+  Boolean(peerMin) && compareVersion(peerMin, "0.2.2-rc.5") <= 0,
+  `peer 必须覆盖 0.2.2-rc.5（当前 peer 区间 ${peerRange || "缺失"}）`,
+);
+check(
+  !peerMax || compareVersion(peerMax, "0.2.2-rc.5") > 0,
+  `peer 上界必须包含 0.2.2-rc.5（当前 peer 区间 ${peerRange}）`,
+);
+// 兼容声明现在用的是 dsh.compatibility.verifiedDshVersions（原 staticallyVerifiedVersions
+// 已随插件改版更名）。守的不变量是：声明了基线版本，且基线出现在已验证清单里。
+const compat = pkg.dsh?.compatibility || {};
+const verifiedVersions = compat.verifiedDshVersions || compat.staticallyVerifiedVersions || [];
+check(Boolean(compat.baselineDsh), "必须声明 compatibility.baselineDsh");
+check(
+  verifiedVersions.includes(compat.baselineDsh),
+  `基线版本 ${compat.baselineDsh || "(未声明)"} 必须出现在已验证清单里`,
+);
+check(
+  verifiedVersions.includes("0.2.2-rc.5"),
+  `插件必须声明本轮客户端在用的 0.2.2-rc.5 已验证（当前 ${JSON.stringify(verifiedVersions)}）`,
+);
 
 const patch = read(join(plugins, "cordis.patch.yml"));
 check(patch.includes("name: '@sduwall/dsh-langfuse'"), "patch 模块名必须匹配包名，否则运行时加载失败");
