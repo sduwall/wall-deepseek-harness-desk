@@ -19,6 +19,9 @@ export interface HarnessStatus {
 /** dsh 来源：bundled=应用安装托管 / system=系统 PATH / custom=DSH_BIN 指定 */
 export type RuntimeSource = "bundled" | "system" | "custom";
 
+/** 运行 dsh 时用哪一份：auto=内置优先（未装回退系统）/ bundled=只用内置 / system=只用系统环境。 */
+export type RuntimeMode = "auto" | "bundled" | "system";
+
 export interface RuntimeStatus {
   available?: boolean;
   installing?: boolean;

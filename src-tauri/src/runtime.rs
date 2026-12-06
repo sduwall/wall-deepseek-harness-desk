@@ -635,23 +635,39 @@ pub(crate) async fn install_runtime_inner(app: &AppHandle, state: &HarnessState)
 }
 
 
-// ============ 运行时来源偏好（设置页「优先使用内置运行时」开关）============
+// ============ 运行时来源偏好（设置页「运行时来源」三选一）============
 
 /// 偏好文件名：与 update.json 同级，单独存放，避免互相覆盖。
 const RUNTIME_PREFERENCE_FILE: &str = "runtime-preference.json";
 
-/// 运行时来源偏好在后端的结构。缺省 prefer_bundled=false（保持历史行为：
-/// 允许 DSH_BIN / 系统 PATH 的 dsh 参与查找）。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+/// 运行时来源偏好在后端的结构。
+///
+/// `mode` 是用户真正选择的来源；`prefer_bundled` 只保留给旧配置（历史版本
+/// 只有一个布尔开关）——读到 `prefer_bundled: true` 且没有 `mode` 时按
+/// `bundled` 处理，写入时两者始终保持一致。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub(crate) struct RuntimePreference {
     #[serde(default)]
     pub(crate) prefer_bundled: bool,
+    #[serde(default)]
+    pub(crate) mode: RuntimeMode,
 }
 
-impl Default for RuntimePreference {
-    fn default() -> Self {
+impl RuntimePreference {
+    /// 旧配置迁移：只有 prefer_bundled=true 时等价于 bundled。
+    fn effective_mode(&self) -> RuntimeMode {
+        if self.mode == RuntimeMode::Auto && self.prefer_bundled {
+            RuntimeMode::Bundled
+        } else {
+            self.mode
+        }
+    }
+
+    /// 由模式生成一份自洽的偏好（prefer_bundled 是 mode 的派生）。
+    fn from_mode(mode: RuntimeMode) -> RuntimePreference {
         RuntimePreference {
-            prefer_bundled: false,
+            prefer_bundled: mode == RuntimeMode::Bundled,
+            mode,
         }
     }
 }
@@ -680,9 +696,9 @@ pub(crate) fn load_runtime_preference(app: &AppHandle) -> RuntimePreference {
     }
 }
 
-/// 判断是否应强制只用内置 dsh（供 dsh_command 过滤候选）。
-pub(crate) fn prefer_bundled_runtime(app: &AppHandle) -> bool {
-    load_runtime_preference(app).prefer_bundled
+/// 用户选择的运行时来源（供 dsh_command 过滤候选）。
+pub(crate) fn runtime_mode(app: &AppHandle) -> RuntimeMode {
+    load_runtime_preference(app).effective_mode()
 }
 
 /// 写入偏好并立即返回最新值。
@@ -696,15 +712,31 @@ fn save_runtime_preference(app: &AppHandle, pref: &RuntimePreference) -> Result<
 
 #[tauri::command]
 pub fn get_runtime_preference(app: AppHandle) -> RuntimePreference {
-    load_runtime_preference(&app)
+    let pref = load_runtime_preference(&app);
+    RuntimePreference::from_mode(pref.effective_mode())
 }
 
+/// 写入运行时来源。`mode` 是新的三选一（auto / bundled / system）；
+/// `preferBundled` 仅为兼容旧前端，`mode` 缺省时才生效。
 #[tauri::command]
 pub fn set_runtime_preference(
     app: AppHandle,
-    prefer_bundled: bool,
+    mode: Option<String>,
+    prefer_bundled: Option<bool>,
 ) -> Result<RuntimePreference, String> {
-    let pref = RuntimePreference { prefer_bundled };
+    let next = match mode.as_deref() {
+        Some("bundled") => RuntimeMode::Bundled,
+        Some("system") => RuntimeMode::System,
+        Some("auto") | Some("") | None => {
+            if mode.is_none() && prefer_bundled.unwrap_or(false) {
+                RuntimeMode::Bundled
+            } else {
+                RuntimeMode::Auto
+            }
+        }
+        Some(other) => return Err(format!("未知的运行时来源：{other}")),
+    };
+    let pref = RuntimePreference::from_mode(next);
     save_runtime_preference(&app, &pref)?;
     Ok(pref)
 }

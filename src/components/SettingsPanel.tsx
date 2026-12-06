@@ -4,6 +4,7 @@ import { formatLoginError } from "../lib/ssoErrors";
 import { useSession } from "../lib/session";
 import WorkspacePanel from "./WorkspacePanel";
 import { GuestNotice } from "./GuestNotice";
+import type { RuntimeMode } from "../types";
 
 interface CloudConfigView {
   baseUrl: string;
@@ -505,8 +506,8 @@ function UpdatesTab() {
           <p className="setting-note update-source-note" id="dsh-source-note">
             {bundledInstalled
               ? en
-                ? `The active dsh comes from ${sourceTag} (${effectiveVersion || "unknown version"}); bundled dsh ${bundledVersion} is installed. Tick "Prefer the bundled runtime" in Advanced to switch to it.`
-                : `当前生效的是${sourceTag}的 dsh（${effectiveVersion || "版本未知"}），内置 dsh ${bundledVersion} 已安装。到「高级」页勾选「优先使用内置运行时」即可切换。`
+                ? `The active dsh comes from ${sourceTag} (${effectiveVersion || "unknown version"}); bundled dsh ${bundledVersion} is installed. Pick "Bundled dsh" under Advanced → Runtime source to switch.`
+                : `当前生效的是${sourceTag}的 dsh（${effectiveVersion || "版本未知"}），内置 dsh ${bundledVersion} 已安装。到「高级 → 运行时来源」选「内置 dsh」即可切换。`
               : en
                 ? `The active dsh comes from ${sourceTag || "elsewhere"} (${effectiveVersion || "unknown version"}); the bundled dsh is not installed. "Install bundled dsh" below downloads Node.js + dsh and never touches the one you are using.`
                 : `当前生效的是${sourceTag || "外部"}的 dsh（${effectiveVersion || "版本未知"}），内置 dsh 尚未安装。点下面的「安装内置 dsh」会下载 Node.js + dsh，不会改动现在用的这一份。`}
@@ -1393,7 +1394,7 @@ function LangfuseTab() {
 }
 
 function AdvancedTab() {
-  const { state, t, installRuntime, refreshRuntime, openRuntimeDirectory, openLogsDirectory, setMemorySaver, setMemorySaverUnfocus, setMemorySaverRecycle, setNotifyEnabled, setNotifyTask, setNotifyInteraction, setPreferBundled } =
+  const { state, t, installRuntime, refreshRuntime, openRuntimeDirectory, openLogsDirectory, setMemorySaver, setMemorySaverUnfocus, setMemorySaverRecycle, setNotifyEnabled, setNotifyTask, setNotifyInteraction, setRuntimeMode } =
     useHarness();
   return (
     <section className="settings-page" data-settings-page="advanced" role="tabpanel">
@@ -1427,15 +1428,19 @@ function AdvancedTab() {
           </div>
           <label className="setting-row">
             <span>
-              <strong>{t("advanced.preferBundled")}</strong>
-              <small>{t("advanced.preferBundledDesc")}</small>
+              <strong>{t("advanced.runtimeMode")}</strong>
+              <small>{t("advanced.runtimeModeDesc")}</small>
             </span>
-            <input
-              type="checkbox"
-              id="prefer-bundled-toggle"
-              checked={state.preferBundled}
-              onChange={(e) => void setPreferBundled(e.target.checked)}
-            />
+            <select
+              id="runtime-mode-select"
+              value={state.runtimeMode}
+              disabled={state.busy}
+              onChange={(e) => void setRuntimeMode(e.target.value as RuntimeMode)}
+            >
+              <option value="auto">{t("advanced.runtimeMode.auto")}</option>
+              <option value="bundled">{t("advanced.runtimeMode.bundled")}</option>
+              <option value="system">{t("advanced.runtimeMode.system")}</option>
+            </select>
           </label>
           <div className="setting-row stacked">
             <span>

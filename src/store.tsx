@@ -43,6 +43,7 @@ import type {
   Phase,
   ProgressView,
   RuntimeStatus,
+  RuntimeMode,
   ToastView,
   UpdateKind,
   UpdateSourceView,
@@ -73,7 +74,7 @@ const EXPORT_PREFS_KEYS = [
   THEME_STORAGE_KEY,
   LANG_PREF_STORAGE_KEY,
   "safeMode",
-  "preferBundled",
+  "runtimeMode",
   "launchAtLogin",
   "restoreLastWindow",
   "showDockIcon",
@@ -171,8 +172,8 @@ interface StoreState {
   pluginCenterTab: "installed" | "market";
   capabilityOpen: boolean;
   safeMode: boolean;
-  /** 优先使用内置运行时：开启后 dsh 只从应用托管目录查找，忽略 DSH_BIN 与系统 PATH。 */
-  preferBundled: boolean;
+  /** 运行 dsh 时用哪一份：auto（内置优先）/ bundled（只用内置）/ system（只用系统环境）。 */
+  runtimeMode: RuntimeMode;
   onboardingOpen: boolean;
   recipeProgress: Record<string, PluginInstallStatus[]>;
   profiles: string[];
@@ -221,6 +222,12 @@ function boolPref(key: string, fallback: boolean): boolean {
   const value = localStorage.getItem(key);
   if (value === null) return fallback;
   return value !== "false";
+}
+
+/// 运行时来源收敛：以后端 / localStorage / 旧备份里读到的任意值，非法一律当 auto。
+/// 旧版本只有 preferBundled 布尔，调用方负责先把它翻译成 "bundled"。
+function normalizeRuntimeMode(value: unknown): RuntimeMode {
+  return value === "bundled" || value === "system" ? value : "auto";
 }
 
 function storedZoom(): number {
@@ -300,7 +307,7 @@ function createInitialState(): StoreState {
     safeMode: boolPref("safeMode", false),
     // 初值以后端 runtime-preference.json 为准（initialize 时会拉取并对齐），
     // 这里先用 localStorage 兜底，避免首帧闪烁。
-    preferBundled: boolPref("preferBundled", false),
+    runtimeMode: normalizeRuntimeMode(localStorage.getItem("runtimeMode")),
     // 欢迎页随版本与本机状态变化，默认每次启动都展示；只有用户勾选「以后不再显示」
     // 才彻底静默（设置页随时可手动打开）。
     onboardingOpen: localStorage.getItem(ONBOARDING_OPT_OUT_KEY) !== "true",
@@ -396,7 +403,7 @@ interface StoreContextValue {
   setAutoCheckInterval: (value: string) => void;
   setSafeMode: (enabled: boolean) => void;
   /** 切换「优先使用内置运行时」：持久化到后端并立即刷新运行时状态。 */
-  setPreferBundled: (enabled: boolean) => Promise<void>;
+  setRuntimeMode: (mode: RuntimeMode) => Promise<void>;
   profiles: string[];
   /** 当前生效的 profile：工作台启用时为工作台的归属 profile。 */
   activeProfile: string;
@@ -970,7 +977,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     if (s.busy || s.status?.running) return;
     patch({ phase: "starting", busy: true, busyOperation: "start", status: { running: false }, startupRetry: null });
     try {
-      if (!s.runtime?.available) {
+      // 只有「自动 / 内置」模式才在启动时自动补装内置运行时；用户明确选了
+      // 「系统 dsh」时不能偷偷给他装一份内置的进去（那会违背选择）。
+      if (!s.runtime?.available && s.runtimeMode !== "system") {
         const runtime = (await call("install_runtime")) as RuntimeStatus;
         patch({ runtime });
       }
@@ -1415,14 +1424,23 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     void call("set_safe_mode", { enabled }).catch((error) => setToast(errorMessage(error), true));
   }
 
-  // 切换「优先使用内置运行时」：写后端偏好文件，再刷新运行时状态，
-  // 让启动页与设置页立刻反映新的 dsh 来源。
-  async function setPreferBundled(enabled: boolean): Promise<void> {
+  // 切换运行时来源（内置 / 系统 / 自动）：写后端偏好文件，刷新运行时状态，
+  // 让启动页与设置页立刻反映新的 dsh 来源；Harness 正在跑就重启，否则它还会
+  // 用旧的那份 dsh 跑着，用户会以为切换没生效。
+  async function setRuntimeMode(mode: RuntimeMode): Promise<void> {
+    if (stateRef.current.busy) return;
     try {
-      await call("set_runtime_preference", { preferBundled: enabled });
-      patch({ preferBundled: enabled });
-      localStorage.setItem("preferBundled", String(enabled));
+      const pref = (await call("set_runtime_preference", { mode })) as { mode?: RuntimeMode };
+      const applied = normalizeRuntimeMode(pref?.mode ?? mode);
+      patch({ runtimeMode: applied });
+      localStorage.setItem("runtimeMode", applied);
       await refreshRuntime();
+      if (stateRef.current.status?.running) {
+        await restartHarness();
+        setToast(t("toast.runtimeModeRestart"));
+      } else {
+        setToast(t("toast.runtimeModeChanged"));
+      }
     } catch (error) {
       setToast(errorMessage(error), true);
     }
@@ -1720,8 +1738,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     const importedProfile = prefs["plainProfile"] ?? prefs["activeProfile"];
     if (importedProfile) await setActiveProfile(importedProfile as string);
     if (prefs["safeMode"] !== undefined) setSafeMode(prefs["safeMode"] === "true");
-    if (prefs["preferBundled"] !== undefined) {
-      await setPreferBundled(prefs["preferBundled"] === "true").catch(() => {});
+    // 旧备份只有偏好布尔值的按 bundled 处理，新键优先。
+    const importedMode = prefs["runtimeMode"] ?? (prefs["preferBundled"] === "true" ? "bundled" : undefined);
+    if (importedMode !== undefined) {
+      await setRuntimeMode(normalizeRuntimeMode(importedMode as string)).catch(() => {});
     }
     // 恢复会把 profile 配置写回磁盘；刷新列表让恢复的 profile 立即出现在切换器。
     await refreshProfiles();
@@ -2109,10 +2129,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       // 运行时来源偏好的权威值在后端 runtime-preference.json，这里拉取对齐，
       // 避免 localStorage 兜底值与后端不一致导致启动页来源显示错误。
       try {
-        const pref = (await call("get_runtime_preference")) as { prefer_bundled?: boolean };
-        const preferBundled = pref?.prefer_bundled === true;
-        patch({ preferBundled });
-        localStorage.setItem("preferBundled", String(preferBundled));
+        const pref = (await call("get_runtime_preference")) as { mode?: RuntimeMode };
+        const runtimeMode = normalizeRuntimeMode(pref?.mode);
+        patch({ runtimeMode });
+        localStorage.setItem("runtimeMode", runtimeMode);
       } catch {
         /* 后端不可用时保留 localStorage 兜底值，不阻塞启动 */
       }
@@ -2213,7 +2233,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     setMemorySaverUnfocus,
     setMemorySaverRecycle,
     setSafeMode,
-    setPreferBundled,
+    setRuntimeMode,
     profiles: state.profiles,
     activeProfile: state.activeProfile,
     plainProfile: state.plainProfile,

@@ -183,6 +183,24 @@ pub(crate) enum RuntimeSource {
 }
 
 
+/// 运行 dsh 时用哪一份（设置页「运行时来源」三选一）。
+///
+/// 和 `RuntimeSource` 的区别：那是「当前实际生效的是谁」的探测结果，
+/// 这是「用户要求用谁」的偏好。之前只有一个 `prefer_bundled` 布尔，
+/// 关掉就变成「内置优先、没有才回退系统」，用户想明确指定系统那份时没有入口。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RuntimeMode {
+    /// 内置优先；未安装内置时回退 DSH_BIN / 系统 PATH（历史行为）。
+    #[default]
+    Auto,
+    /// 只用应用托管的内置 dsh；没有就提示安装，绝不偷偷换用系统那份。
+    Bundled,
+    /// 只用系统环境里的 dsh（DSH_BIN → PATH），忽略内置那份。
+    System,
+}
+
+
 #[derive(Serialize, Clone, Debug)]
 pub(crate) struct DshUpdateStatus {
     pub(crate) managed: bool,

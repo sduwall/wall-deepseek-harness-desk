@@ -252,26 +252,40 @@ pub fn dsh_candidates(app: Option<&AppHandle>) -> Vec<PathBuf> {
 
 
 pub(crate) fn dsh_command(app: &AppHandle) -> Option<DshCommand> {
-    // 「优先使用内置运行时」开启时，只允许应用托管的 dsh 参与，忽略 DSH_BIN
-    // 与系统 PATH。此时若未安装内置 dsh，返回 None，让上层提示安装而不是
-    // 静默回退到系统 dsh（回退会违背用户选择，且界面会显示错误的来源）。
-    let candidates = if prefer_bundled_runtime(app) {
-        managed_dsh_version_paths(Some(app))
+    // 三种来源模式：
+    // - bundled：只用应用托管的那份。没装就返回 None，让上层提示安装，
+    //   绝不静默回退到系统 dsh（回退会违背用户选择，且界面会显示错误的来源）；
+    // - system：只用系统环境里的 dsh（DSH_BIN → PATH），忽略内置那份；
+    // - auto：内置优先，没有才回退（历史行为）。
+    let candidates = match runtime_mode(app) {
+        RuntimeMode::Bundled => managed_dsh_version_paths(Some(app))
             .into_iter()
             .flat_map(|(_, version_dir)| {
                 managed_dsh_names()
                     .into_iter()
                     .map(move |name| version_dir.join("node_modules/.bin").join(name))
             })
-            .collect::<Vec<_>>()
-    } else {
-        dsh_candidates(Some(app))
+            .collect::<Vec<_>>(),
+        RuntimeMode::System => dsh_candidates(Some(app))
+            .into_iter()
+            .filter(|candidate| !is_managed_candidate(app, candidate))
+            .collect::<Vec<_>>(),
+        RuntimeMode::Auto => dsh_candidates(Some(app)),
     };
 
     candidates
         .into_iter()
         .find(|candidate| is_executable(candidate))
         .map(|program| DshCommand { program })
+}
+
+
+/// 该候选是否落在应用托管的 runtime 目录内（用于「只用系统 dsh」时剔除内置）。
+fn is_managed_candidate(app: &AppHandle, candidate: &Path) -> bool {
+    let normalized = normalize_path(candidate);
+    managed_dsh_version_paths(Some(app))
+        .into_iter()
+        .any(|(_, version_dir)| normalized.starts_with(normalize_path(&version_dir)))
 }
 
 
@@ -1233,10 +1247,17 @@ pub(crate) async fn start_harness_inner(
     set_exit_code(state, None);
 
     let Some(command) = dsh_command(app) else {
-        let message = if prefer_bundled_runtime(app) {
-            "已开启「优先使用内置运行时」，但未找到内置 dsh。请在设置中执行“安装运行时”，或关闭该开关后使用系统 dsh。"
-        } else {
-            "未找到 dsh 可执行文件。请先点击“安装并启动”，或设置 DSH_BIN 环境变量。"
+        // 按用户选择的来源给出各自的补救路径，避免「明明装了系统 dsh 却说找不到」。
+        let message = match runtime_mode(app) {
+            RuntimeMode::Bundled => {
+                "运行时来源选的是「内置 dsh」，但内置还没安装。请到 设置 → 更新 点「安装内置 dsh」，或把运行时来源改回「自动 / 系统 dsh」。"
+            }
+            RuntimeMode::System => {
+                "运行时来源选的是「系统 dsh」，但 PATH / DSH_BIN 里没找到 dsh。请安装系统 dsh、设置 DSH_BIN，或把运行时来源改回「自动 / 内置 dsh」。"
+            }
+            RuntimeMode::Auto => {
+                "未找到 dsh 可执行文件。请先点击“安装并启动”，或设置 DSH_BIN 环境变量。"
+            }
         };
         set_last_error(state, Some(message.to_string()));
         emit_log(app, &state.logs, "desk", message);
