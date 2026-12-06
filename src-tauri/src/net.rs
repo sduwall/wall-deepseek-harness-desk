@@ -42,7 +42,7 @@ pub fn macos_proxy_url_from_scutil(output: &str, scheme: &str) -> Option<String>
 
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_system_proxy_output() -> Option<String> {
-    let output = Command::new("/usr/sbin/scutil")
+    let output = hidden_command("/usr/sbin/scutil")
         .arg("--proxy")
         .output()
         .ok()?;

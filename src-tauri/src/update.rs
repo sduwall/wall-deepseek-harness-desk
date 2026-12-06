@@ -755,7 +755,7 @@ pub(crate) fn launch_macos_replacement(
     let current_app = current_app_bundle().ok_or("当前 App 不是可自动替换的 macOS 应用包。")?;
     let extraction = update_root.join("extracted");
     fs::create_dir_all(&extraction).map_err(|error| format!("创建更新目录失败：{error}"))?;
-    let output = Command::new("/usr/bin/tar")
+    let output = hidden_command("/usr/bin/tar")
         .args(["-xzf"])
         .arg(archive)
         .args(["-C"])
@@ -773,7 +773,7 @@ pub(crate) fn launch_macos_replacement(
     if updated_version != expected_version {
         return Err("更新包版本与 Release 不一致。".to_string());
     }
-    let signature = Command::new("/usr/bin/codesign")
+    let signature = hidden_command("/usr/bin/codesign")
         .args(["--verify", "--deep", "--strict"])
         .arg(&updated_app)
         .output()
@@ -792,7 +792,7 @@ pub(crate) fn launch_macos_replacement(
         updated = shell_quote(&updated_app),
     );
     fs::write(&script, contents).map_err(|error| format!("准备 App 替换程序失败：{error}"))?;
-    let output = Command::new("/bin/sh")
+    let output = hidden_command("/bin/sh")
         .arg(&script)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -839,13 +839,13 @@ fn install_downloaded_app_update(
     #[cfg(target_os = "windows")]
     {
         if file_name.to_ascii_lowercase().ends_with(".msi") {
-            Command::new("msiexec.exe")
+            hidden_command("msiexec.exe")
                 .args(["/i"])
                 .arg(archive)
                 .spawn()
                 .map_err(|error| format!("启动 Windows 安装程序失败：{error}"))?;
         } else {
-            Command::new(archive)
+            hidden_command(archive)
                 .spawn()
                 .map_err(|error| format!("启动 Windows 安装程序失败：{error}"))?;
         }
@@ -868,7 +868,7 @@ fn install_downloaded_app_update(
             permissions.set_mode(permissions.mode() | 0o755);
             fs::set_permissions(archive, permissions)
                 .map_err(|error| format!("设置 AppImage 权限失败：{error}"))?;
-            Command::new(archive)
+            hidden_command(archive)
                 .spawn()
                 .map_err(|error| format!("启动 AppImage 失败：{error}"))?;
             emit_update_progress(app, "新版本 AppImage 已启动。", Some(1.0), true, None);

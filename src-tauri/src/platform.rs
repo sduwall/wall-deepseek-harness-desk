@@ -72,7 +72,7 @@ pub(crate) fn macos_login_launcher(executable: &Path) -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_launchctl_uid() -> Option<String> {
-    let output = Command::new("/usr/bin/id").arg("-u").output().ok()?;
+    let output = hidden_command("/usr/bin/id").arg("-u").output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -87,7 +87,7 @@ pub(crate) fn macos_launchctl_uid() -> Option<String> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_launchctl_run(args: &[&str]) {
-    let _ = Command::new("/bin/launchctl")
+    let _ = hidden_command("/bin/launchctl")
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -106,7 +106,7 @@ pub(crate) fn macos_launchctl_load(plist: &Path) {
     let plist_arg = plist.to_string_lossy().into_owned();
     if let Some(domain) = macos_launchctl_uid() {
         macos_launchctl_run(&["bootout", &format!("{domain}/{label}")]);
-        if Command::new("/bin/launchctl")
+        if hidden_command("/bin/launchctl")
             .args(["bootstrap", &domain, &plist_arg])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -180,7 +180,7 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
     {
         let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
         if enabled {
-            let mut reg_cmd = Command::new("reg.exe");
+            let mut reg_cmd = hidden_command("reg.exe");
             reg_cmd
                 .args([
                     "ADD",
@@ -204,7 +204,7 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
                 return Err("设置登录启动失败。".to_string());
             }
         } else {
-            let mut reg_cmd = Command::new("reg.exe");
+            let mut reg_cmd = hidden_command("reg.exe");
             reg_cmd
                 .args(["DELETE", key, "/V", "DeepSeekHarnessDesk", "/F"])
                 .stdin(Stdio::null())

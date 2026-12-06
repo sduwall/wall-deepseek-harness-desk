@@ -73,6 +73,27 @@ pub(crate) fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
+/// 所有子进程的统一入口，替代 `Command::new`。
+///
+/// 本应用是 Windows 上的 GUI 进程（没有控制台）。这种进程去拉起任何控制台程序
+/// ——`powershell`/`tasklist`/`taskkill`/`node`/`dsh`——系统都会给子进程**新分配
+/// 一个可见的黑框控制台窗口**，命令一结束窗口就消失。于是"客户端启动时闪一下黑框"
+/// 几乎全部来自启动链路上的探测命令（进程枚举、版本探测、harness 保活检查）。
+///
+/// `CREATE_NO_WINDOW` 让子进程照常运行但不建控制台窗口。放在创建处而不是每个
+/// `spawn`/`output` 前手动加，是为了避免新写的调用点漏掉——漏一个就闪一次黑框。
+pub(crate) fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut command = hidden_command(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 /// Quote a path for a POSIX shell single-quoted string.
@@ -197,7 +218,7 @@ pub(crate) fn shell_quote(value: &Path) -> String {
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_app_version(app: &Path) -> Option<String> {
     let info = app.join("Contents/Info.plist");
-    let output = Command::new("/usr/bin/plutil")
+    let output = hidden_command("/usr/bin/plutil")
         .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
         .arg(info)
         .output()

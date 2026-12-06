@@ -36,7 +36,8 @@
 //! 「条件禁用，状态未知」，但**不影响 id 收集**——我们要的是 id 全集。
 
 use std::collections::BTreeSet;
-use std::process::Command;
+
+use crate::util::hidden_command;
 
 /// profile 的真实 entry 清单。
 #[derive(Debug, Clone, Default)]
@@ -195,7 +196,7 @@ pub fn profile_entry_inventory(profile: &str) -> Result<ProfileEntryInventory, S
         return Err("profile 不能为空".to_string());
     }
     let program = locate_dsh().ok_or_else(|| "未找到 dsh 可执行文件".to_string())?;
-    let output = Command::new(&program)
+    let output = hidden_command(&program)
         .args(["--profile", profile.trim(), "--dump-config"])
         .output()
         .map_err(|e| format!("执行 dsh --dump-config 失败：{e}"))?;

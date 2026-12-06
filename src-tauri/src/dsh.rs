@@ -47,7 +47,7 @@ pub(crate) fn write_webserver_port_patch(app: &AppHandle, port: u16) -> Option<P
 /// 透传成未知参数导致 web app 解析失败退出）。启动一次约几百毫秒，仅在
 /// 需要非默认端口时调用。
 pub(crate) fn dsh_supports_patch_for_command(command: &DshCommand) -> bool {
-    let mut probe = Command::new(&command.program);
+    let mut probe = hidden_command(&command.program);
     probe.arg("--help");
     apply_no_window(&mut probe);
     probe
@@ -371,7 +371,7 @@ pub(crate) fn dsh_supports_no_open_for_command(command: &DshCommand, app: &AppHa
 /// once and parsing the trailing token. Returns `None` on any failure (bad
 /// exit, unparsable output) so the caller can keep the safe default.
 pub(crate) fn dsh_probe_version(program: &Path) -> Option<String> {
-    let mut probe = Command::new(program);
+    let mut probe = hidden_command(program);
     probe.arg("--version");
     apply_no_window(&mut probe);
     let output = probe.output().ok()?;
@@ -445,7 +445,7 @@ pub fn is_managed_harness_command(
 #[cfg(target_os = "windows")]
 fn list_processes() -> Vec<(u32, u32, String)> {
     let script = "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object { $c = if ($_.CommandLine) { $_.CommandLine } else { '' }; \"$($_.ProcessId)|$($_.ParentProcessId)|$c\" }";
-    let Ok(out) = Command::new("powershell")
+    let Ok(out) = hidden_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
     else {
@@ -465,7 +465,7 @@ fn list_processes() -> Vec<(u32, u32, String)> {
 
 #[cfg(not(target_os = "windows"))]
 fn list_processes() -> Vec<(u32, u32, String)> {
-    let Ok(out) = Command::new("/bin/ps")
+    let Ok(out) = hidden_command("/bin/ps")
         .args(["-axo", "pid=,ppid=,command="])
         .output()
     else {
@@ -565,7 +565,7 @@ pub(crate) fn descendant_pids(root_pid: u32) -> Vec<u32> {
 #[allow(dead_code)] // only consumed by the Unix terminate implementation
 pub(crate) fn process_is_alive(pid: u32) -> bool {
     // tasklist CSV format includes the quoted PID: ...,"<pid>",...
-    Command::new("tasklist")
+    hidden_command("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
         .output()
         .map(|out| {
@@ -578,7 +578,7 @@ pub(crate) fn process_is_alive(pid: u32) -> bool {
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn process_is_alive(pid: u32) -> bool {
-    Command::new("/bin/kill")
+    hidden_command("/bin/kill")
         .args(["-0", &pid.to_string()])
         .status()
         .map(|status| status.success())
@@ -590,7 +590,7 @@ pub(crate) fn process_is_alive(pid: u32) -> bool {
 // the target process and all of its descendants in a single call.
 #[cfg(target_os = "windows")]
 pub(crate) fn terminate_dsh_web_process(pid: u32) {
-    let _ = Command::new("taskkill")
+    let _ = hidden_command("taskkill")
         .args(["/F", "/T", "/PID", &pid.to_string()])
         .status();
 }
@@ -603,11 +603,11 @@ pub(crate) fn terminate_dsh_web_process(pid: u32) {
     // fetched via ps only target the dsh subtree (and its node workers).
     let descendants = descendant_pids(pid);
     for descendant in &descendants {
-        let _ = Command::new("/bin/kill")
+        let _ = hidden_command("/bin/kill")
             .args(["-TERM", &descendant.to_string()])
             .status();
     }
-    let _ = Command::new("/bin/kill")
+    let _ = hidden_command("/bin/kill")
         .args(["-TERM", &pid.to_string()])
         .status();
 
@@ -617,11 +617,11 @@ pub(crate) fn terminate_dsh_web_process(pid: u32) {
     }
     if process_is_alive(pid) {
         for descendant in &descendants {
-            let _ = Command::new("/bin/kill")
+            let _ = hidden_command("/bin/kill")
                 .args(["-KILL", &descendant.to_string()])
                 .status();
         }
-        let _ = Command::new("/bin/kill")
+        let _ = hidden_command("/bin/kill")
             .args(["-KILL", &pid.to_string()])
             .status();
     }
@@ -717,11 +717,11 @@ pub(crate) fn spawn_dsh_with_patches(
         let node_exe = dsh_root.join("node.exe");
         let managed_node = managed_node_bin_directories(Some(app)).first().map(|dir| dir.join("node.exe"));
         let node = if node_exe.exists() { node_exe } else { managed_node.unwrap_or_else(|| PathBuf::from("node")) };
-        let mut process = Command::new(&node);
+        let mut process = hidden_command(&node);
         process.arg(&bin_js);
         process
     } else {
-        Command::new(&command.program)
+        hidden_command(&command.program)
     };
 
     // Cap the Harness backend's V8 heap so a long-lived session cannot balloon
@@ -771,16 +771,16 @@ pub(crate) fn open_external_url(url: &str) -> Result<(), String> {
         return Err("只允许打开 HTTPS 更新地址。".to_string());
     }
     #[cfg(target_os = "macos")]
-    let result = Command::new("open").arg(url).status();
+    let result = hidden_command("open").arg(url).status();
     #[cfg(target_os = "windows")]
     let result = {
-        let mut open_cmd = Command::new("cmd");
+        let mut open_cmd = hidden_command("cmd");
         open_cmd.args(["/C", "start", "", url]);
         apply_no_window(&mut open_cmd);
         open_cmd.status()
     };
     #[cfg(target_os = "linux")]
-    let result = Command::new("xdg-open").arg(url).status();
+    let result = hidden_command("xdg-open").arg(url).status();
     result
         .map_err(|error| format!("打开链接失败：{error}"))?
         .success()
@@ -1092,14 +1092,14 @@ pub(crate) fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
             state.intentional_stop_pid.store(u64::from(pid), Ordering::Release);
             #[cfg(windows)]
             {
-                let mut kill = Command::new("taskkill");
+                let mut kill = hidden_command("taskkill");
                 kill.args(["/PID", &child.id().to_string(), "/T", "/F"]);
                 apply_no_window(&mut kill);
                 let _ = kill.status();
             }
             #[cfg(unix)]
             {
-                let _ = Command::new("/bin/kill")
+                let _ = hidden_command("/bin/kill")
                     .args(["-TERM", &format!("-{}", child.id())])
                     .status();
             }
@@ -2113,11 +2113,11 @@ pub(crate) fn set_language(app: AppHandle, state: State<'_, HarnessState>, langu
 pub(crate) fn open_directory(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|error| format!("创建目录失败：{error}"))?;
     #[cfg(target_os = "macos")]
-    let result = Command::new("open").arg(path).status();
+    let result = hidden_command("open").arg(path).status();
     #[cfg(target_os = "windows")]
-    let result = Command::new("explorer.exe").arg(path).status();
+    let result = hidden_command("explorer.exe").arg(path).status();
     #[cfg(target_os = "linux")]
-    let result = Command::new("xdg-open").arg(path).status();
+    let result = hidden_command("xdg-open").arg(path).status();
     result
         .map_err(|error| format!("打开目录失败：{error}"))?
         .success()
@@ -2769,7 +2769,7 @@ pub(crate) async fn uninstall_plugin(
         .unwrap_or_else(|_| "--max-old-space-size=1024".to_string());
     let path_env = process_path(&command.program, &app);
 
-    let mut child = Command::new(&command.program);
+    let mut child = hidden_command(&command.program);
     child
         .arg("plugin")
         .arg("--profile")
@@ -2866,7 +2866,7 @@ pub(crate) async fn install_plugin(
         .unwrap_or_else(|_| "--max-old-space-size=1024".to_string());
     let path_env = process_path(&command.program, &app);
 
-    let mut child = Command::new(&command.program);
+    let mut child = hidden_command(&command.program);
     child
         .arg("plugin")
         .arg("--profile")
@@ -3326,7 +3326,7 @@ fn run_plugin_add(
     node_options: &str,
     dsh_home: &Path,
 ) -> (bool, String, String) {
-    let mut child = Command::new(program);
+    let mut child = hidden_command(program);
     child
         .arg("plugin")
         .arg("--profile")

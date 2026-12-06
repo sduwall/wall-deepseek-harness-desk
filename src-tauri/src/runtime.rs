@@ -156,7 +156,7 @@ fn find_node_in_search_path(search_path: &str) -> Option<PathBuf> {
 
 /// 运行 `<node> --version`，解析形如 `v24.19.0` 的输出为 `24.19.0`。
 fn probe_node_version(node: &Path) -> Option<String> {
-    let mut command = Command::new(node);
+    let mut command = hidden_command(node);
     command.arg("--version");
     apply_no_window(&mut command);
     let output = command.output().ok()?;
@@ -335,7 +335,7 @@ pub(crate) fn extract_node_archive(
             shell_literal(archive),
             shell_literal(extraction_directory),
         );
-        let mut expand = Command::new("powershell.exe");
+        let mut expand = hidden_command("powershell.exe");
         expand.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
         apply_no_window(&mut expand);
         expand
@@ -347,7 +347,7 @@ pub(crate) fn extract_node_archive(
         } else {
             "-xzf"
         };
-        Command::new("tar")
+        hidden_command("tar")
             .args([
                 flag,
                 &archive.to_string_lossy(),
@@ -441,12 +441,12 @@ pub(crate) fn install_dsh_package(
         format!("{DSH_PACKAGE}@{version}"),
     ];
     let mut command = if cfg!(target_os = "windows") {
-        let mut command = Command::new("cmd.exe");
+        let mut command = hidden_command("cmd.exe");
         command.args(["/D", "/S", "/C", &windows_command_line(&npm, &args)]);
         apply_no_window(&mut command);
         command
     } else {
-        let mut command = Command::new(&npm);
+        let mut command = hidden_command(&npm);
         command.args(&args);
         command
     };
