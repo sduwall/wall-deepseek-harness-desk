@@ -65,6 +65,20 @@ const TABS = [
   { id: "about", labelKey: "tabs.about", glyph: "M10 10m-7 0a7 7 0M10 9.1v4.2M10 6.5h.01" },
 ] as const;
 
+/**
+ * dsh 来源标签（内置 / 系统 PATH / DSH_BIN）。
+ *
+ * 更新页的「当前版本」取的是**当前生效**的 dsh 版本，它可能是系统 PATH 里那份。
+ * 如果把版本号直接摆在「内置 dsh」标题下而不标来源，用户会以为自己装的是内置 dsh
+ * （截图里就出现过：标题写着内置，版本却是系统 dsh 的 0.2.2-rc.5）。
+ */
+function dshSourceTag(source: string | undefined, en: boolean): string {
+  if (source === "bundled") return en ? "bundled" : "内置";
+  if (source === "system") return en ? "system PATH" : "系统 PATH";
+  if (source === "custom") return "DSH_BIN";
+  return "";
+}
+
 function TabButton({ id, labelKey, glyph }: (typeof TABS)[number]) {
   const { state, t, selectSettingsTab } = useHarness();
   const active = state.settingsTab === id;
@@ -280,6 +294,13 @@ function UpdatesTab() {
       ? t("updates.source.release")
       : t("updates.source.none");
   const dsh = state.dshUpdate;
+  // 「当前版本」取的是当前生效的 dsh，来源可能是系统 PATH / DSH_BIN —— 必须标出来，
+  // 否则用户会把系统 dsh 的版本当成内置版本。
+  const en = state.lang === "en";
+  const runtimeSource = state.runtime?.source;
+  const sourceTag = dshSourceTag(runtimeSource, en);
+  const effectiveVersion = dsh?.current_version || state.runtime?.version || "";
+  const usingNonBundled = state.runtime?.available === true && runtimeSource !== "bundled";
   const appAvailable = app?.available === true;
   const dshAvailable = dsh?.available === true;
   const source = state.updateSource;
@@ -475,12 +496,22 @@ function UpdatesTab() {
         <p className="setting-note">{t("updates.note")}</p>
 
         <div className="settings-section-heading">{t("updates.section.dsh")}</div>
+        {usingNonBundled ? (
+          <p className="setting-note update-source-note" id="dsh-source-note">
+            {en
+              ? `The active dsh comes from ${sourceTag || "elsewhere"} (${effectiveVersion || "unknown version"}); the bundled dsh is not installed. Checks and installs below only affect the bundled copy and never modify that one.`
+              : `当前生效的是${sourceTag || "外部"}的 dsh（${effectiveVersion || "版本未知"}），内置 dsh 尚未安装。下面只检查与安装内置 dsh，不会改动这一份。`}
+          </p>
+        ) : null}
         <div className="settings-group">
           <div className="setting-row stacked update-setting-row">
             <div className="setting-info-grid">
               <span>
-                <span>{t("updates.currentVersion")}</span>
-                <strong>{dsh?.current_version || state.runtime?.version || t("common.notInstalled")}</strong>
+                <span>{en ? "Effective version" : "当前生效版本"}</span>
+                <strong title={effectiveVersion || undefined}>
+                  {effectiveVersion || t("common.notInstalled")}
+                  {sourceTag ? <em className="dsh-source-tag" id="dsh-current-source">{sourceTag}</em> : null}
+                </strong>
               </span>
               <span>
                 <span>{t("updates.latestVersion")}</span>
@@ -543,7 +574,12 @@ function HarnessTab() {
               </span>
               <span>
                 <span>{t("harness.version")}</span>
-                <strong>{state.runtime?.version || "—"}</strong>
+                <strong>
+                  {state.runtime?.version || "—"}
+                  {dshSourceTag(state.runtime?.source, state.lang === "en") ? (
+                    <em className="dsh-source-tag">{dshSourceTag(state.runtime?.source, state.lang === "en")}</em>
+                  ) : null}
+                </strong>
               </span>
               <span>
                 PID<strong>{state.status?.pid ? String(state.status.pid) : "—"}</strong>

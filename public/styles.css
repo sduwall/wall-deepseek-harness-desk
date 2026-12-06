@@ -1545,6 +1545,34 @@ button:disabled {
   line-height: 1.6;
 }
 
+/* 「当前生效的 dsh 不是内置的」提示：放在区块标题与卡片之间，不能沿用 setting-note
+   的负上边距（会被卡片压住），故单独给一套间距。 */
+.update-source-note {
+  margin: 0 3px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--separator-light);
+  border-left: 3px solid var(--orange, #b8720d);
+  border-radius: 7px;
+  color: var(--ink);
+  background: color-mix(in srgb, #b8720d 8%, transparent);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* dsh 版本后面的来源徽标：内置 / 系统 PATH / DSH_BIN。 */
+.dsh-source-tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 15%, transparent);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 550;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
 #runtime-install-status.active {
   color: var(--green);
 }
