@@ -117,62 +117,35 @@ pub(crate) fn managed_node_root(app: Option<&AppHandle>) -> Option<PathBuf> {
 }
 
 
-/// Expose the managed `dsh` CLI to the user's shell.
+/// 清掉老版本写在用户 PATH 里的 dsh 包装脚本（不再往 PATH 里塞东西）。
 ///
-/// The dsh launcher script starts with `#!/usr/bin/env node`, so running it
-/// directly from a terminal requires a system Node.js that may be missing or
-/// a different version than the one the App manages. This writes a small
-/// wrapper into `~/.local/bin/dsh` (which is on the default PATH for most
-/// Unix shells) that invokes the bundled runtime Node against the newest
-/// managed dsh package, so `dsh` works in the terminal without extra setup.
+/// 以前这里会往 `~/.local/bin/dsh` 写一个 `#!/bin/sh exec <内置 node> <内置 dsh>`
+/// 的包装，让终端直接能用内置 dsh。问题是这样一来客户端替用户做了决定：包装脚本
+/// 在 PATH 里会**盖住**用户自己装的全局 dsh，用户既看不出来也没法选。
 ///
-/// No-op when the dsh in use comes from `DSH_BIN` or the system PATH (it is
-/// already reachable), or on Windows.
-pub(crate) fn link_dsh_to_path(app: &AppHandle) {
+/// 现在内置 dsh 只落在应用自己的 runtime 目录里，用哪一份由「运行时来源」决定，
+/// 客户端绝不改写用户的 PATH。这个函数只负责一件收尾的事：把历史遗留的包装脚本
+/// 删掉，否则它还会继续盖住全局 dsh。只删我们自己生成的那种（带 runtime 路径 +
+/// `exec … "$@"` 特征的脚本），用户自己的同名文件不动。
+pub(crate) fn unlink_dsh_from_path(app: &AppHandle) {
+    let _ = app;
     #[cfg(unix)]
     {
-        // Only create the wrapper when the active dsh is one we manage; a
-        // user-provided dsh (DSH_BIN / system PATH) is already reachable.
-        let Some((_, dsh_root)) = managed_dsh_version_paths(Some(app))
-            .into_iter()
-            .find(|(_, path)| is_executable(&dsh_executable(path)))
-        else {
-            return;
-        };
-        let Some(node_root) = managed_node_root(Some(app)) else {
-            return;
-        };
-        let node = node_executable(&node_root);
-        let script = dsh_executable(&dsh_root);
-
         let Some(home) = home_directory() else {
             return;
         };
-        let bin_dir = home.join(".local/bin");
-        if !bin_dir.is_dir() && fs::create_dir_all(&bin_dir).is_err() {
-            return;
+        for bin_dir in [home.join(".local/bin"), home.join("bin")] {
+            let target = bin_dir.join("dsh");
+            let Ok(content) = fs::read_to_string(&target) else {
+                continue;
+            };
+            let ours = content.starts_with("#!/bin/sh\nexec ")
+                && content.contains("/runtime/")
+                && content.trim_end().ends_with("\"$@\"");
+            if ours {
+                let _ = fs::remove_file(&target);
+            }
         }
-
-        let wrapper = format!(
-            "#!/bin/sh\nexec {} {} \"$@\"\n",
-            shell_single_quote(&node.to_string_lossy()),
-            shell_single_quote(&script.to_string_lossy()),
-        );
-        let target = bin_dir.join("dsh");
-        let temp = bin_dir.join(".dsh-wrapper.tmp");
-        if fs::write(&temp, wrapper).is_err() {
-            return;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o755));
-        }
-        let _ = fs::rename(&temp, &target);
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = app;
     }
 }
 
@@ -1263,7 +1236,8 @@ pub(crate) async fn start_harness_inner(
         emit_log(app, &state.logs, "desk", message);
         return Err(message.to_string());
     };
-    link_dsh_to_path(app);
+    // 老版本会往 ~/.local/bin 塞 dsh 包装脚本，顺手清掉，别让它盖住用户的全局 dsh。
+    unlink_dsh_from_path(app);
 
     let reaped_processes = reap_existing_dsh_web_processes(app);
     if !reaped_processes.is_empty() {

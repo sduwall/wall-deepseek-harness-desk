@@ -100,6 +100,8 @@
     "allow-log-debug-message",
     "allow-get-runtime-preference",
     "allow-set-runtime-preference",
+    "allow-get-proxy-config",
+    "allow-set-proxy-config",
     "allow-get-langfuse-config",
     "allow-set-langfuse-config"
   ]

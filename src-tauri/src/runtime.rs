@@ -419,13 +419,23 @@ pub(crate) fn install_dsh_package(
     dsh_staging: &Path,
     version: &str,
 ) -> Result<(), String> {
-    let npm = if cfg!(target_os = "windows") {
-        node_root.join("npm.cmd")
+    // 直接用内置 Node 跑 npm 的 JS 入口，不经过 npm.cmd / cmd.exe。
+    //
+    // 踩过的坑：此前在 Windows 上用 `cmd /D /S /C "…npm.cmd"` 调 npm，而 std 会把
+    // 内层引号转义成 `\"`，cmd 不认反斜杠转义，于是把它当成一个名字里带引号的
+    // 命令去执行 —— 日志里就是 `\"C:\…\npm.cmd\" 不是内部或外部命令`，安装 5% 就挂。
+    // 走 node + npm-cli.js 没有 shell 层，参数按 argv 直传，路径带空格也不会出问题。
+    let node = node_executable(node_root);
+    let npm_cli = if cfg!(target_os = "windows") {
+        node_root.join("node_modules/npm/bin/npm-cli.js")
     } else {
-        node_root.join("bin/npm")
+        node_root.join("lib/node_modules/npm/bin/npm-cli.js")
     };
-    if !is_executable(&npm) {
-        return Err("Node.js 安装完成，但没有找到 npm。".to_string());
+    if !is_executable(&node) {
+        return Err("Node.js 安装完成，但没有找到 node 可执行文件。".to_string());
+    }
+    if !npm_cli.is_file() {
+        return Err("Node.js 安装完成，但没有找到 npm（npm-cli.js 缺失）。".to_string());
     }
 
     // Keep the bundled runtime independent from the user's global npm cache.
@@ -435,6 +445,7 @@ pub(crate) fn install_dsh_package(
     fs::create_dir_all(&npm_cache).map_err(|error| format!("创建 npm 缓存目录失败：{error}"))?;
 
     let args = vec![
+        npm_cli.to_string_lossy().into_owned(),
         "install".to_string(),
         "--prefix".to_string(),
         dsh_staging.to_string_lossy().into_owned(),
@@ -442,18 +453,15 @@ pub(crate) fn install_dsh_package(
         "--no-fund".to_string(),
         "--no-update-notifier".to_string(),
         "--no-package-lock".to_string(),
+        // npm 11.6+ 默认不再执行依赖的 install 脚本，dsh 的原生依赖（node-pty、
+        // koffi）靠 postinstall/prebuild 备好二进制，不放行的话装完能 --version、
+        // 实际起终端/子进程时才炸。这里装的是我们自己钉住版本的 dsh，恢复
+        // npm 的旧行为（脚本照跑）才是正确语义。
+        "--dangerously-allow-all-scripts".to_string(),
         format!("{DSH_PACKAGE}@{version}"),
     ];
-    let mut command = if cfg!(target_os = "windows") {
-        let mut command = hidden_command("cmd.exe");
-        command.args(["/D", "/S", "/C", &windows_command_line(&npm, &args)]);
-        apply_no_window(&mut command);
-        command
-    } else {
-        let mut command = hidden_command(&npm);
-        command.args(&args);
-        command
-    };
+    let mut command = hidden_command(&node);
+    command.args(&args);
     let output = command
         .current_dir(dsh_staging)
         .env("PATH", runtime_node_path(node_root))
@@ -653,7 +661,9 @@ pub(crate) async fn install_runtime_inner(app: &AppHandle, state: &HarnessState)
     state.runtime_installing.store(false, Ordering::Release);
     match result {
         Ok(()) => {
-            link_dsh_to_path(app);
+            // 内置 dsh 只留在应用自己的 runtime 目录，不写用户 PATH；
+            // 安装完顺手清掉历史遗留的包装脚本。
+            unlink_dsh_from_path(app);
             emit_runtime_progress(app, state, "运行时安装完成。", Some(1.0), true, None);
             Ok(())
         }

@@ -27,6 +27,13 @@ pub(crate) fn apply_no_window(command: &mut Command) {
 pub(crate) fn apply_no_window(_command: &mut Command) {}
 
 
+/// 把参数拼成一条 cmd 命令行（每个参数单独加引号）。
+///
+/// 注意：这条命令**不能**直接交给 cmd.exe —— std 会把内层引号转义成 `\"`，
+/// 而 cmd 不认反斜杠转义。之前用它拼 `cmd /C "…npm.cmd"` 就是安装内置 dsh 失败
+/// 的原因（`\"C:\…\npm.cmd\" 不是内部或外部命令`）。需要经 shell 时请用
+/// `std::os::windows::process::CommandExt::raw_arg` 原样追加，并自带外层引号。
+#[allow(dead_code)]
 pub(crate) fn windows_command_line(program: &Path, args: &[String]) -> String {
     let quote = |value: &str| format!("\"{}\"", value.replace('"', "\\\""));
     std::iter::once(quote(&program.to_string_lossy()))

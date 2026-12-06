@@ -238,7 +238,12 @@ pub(crate) const HARNESS_BRAND_SCRIPT: &str = r#"
 "#;
 
 
-pub(crate) const NODE_VERSION: &str = "24.19.0";
+/// 内置 Node 版本。
+///
+/// 必须同时满足兼容区间内全部 dsh 的 `engines.node`：npm 上 0.2.3-alpha.x 要求
+/// `^24.22.3`，而 0.2.2-rc.5 只要求 `>=24.9.0`，所以取 24 线的最新补丁版本。
+/// 24.19.0 会让 0.2.3-alpha.4 装完就带 EBADENGINE（npm 只告警，功能不保证）。
+pub(crate) const NODE_VERSION: &str = "24.23.0";
 
 /// 内置 dsh 的兜底版本：仅在查不到 npm 版本清单时使用（正常走
 /// `resolve_bundled_dsh_target`）。必须落在下面的兼容区间内，否则兜底也会装错。
@@ -265,6 +270,14 @@ pub(crate) const DSH_PACKAGE: &str = "@deepseek-ai/dsh";
 /// （Windows: %APPDATA%\com.deepseek.harnessdesk\update.json）。
 /// 存在且可解析时才检查 App 更新；不存在时完全跳过，永远不会请求上游仓库。
 pub(crate) const UPDATE_SOURCE_CONFIG_FILE: &str = "update.json";
+
+/// 客户端出网代理配置文件名，位于 App 数据目录
+/// （Windows: %APPDATA%\com.deepseek.harnessdesk\proxy.json）。
+pub(crate) const PROXY_CONFIG_FILE: &str = "proxy.json";
+
+/// 走代理时永远直连的地址：本机 dsh / 管控端 / WebView 反向代理都在这里，
+/// 让它们绕道代理只会变慢甚至失败。
+pub(crate) const PROXY_NO_PROXY: &str = "localhost,127.0.0.1,::1";
 
 pub(crate) const NPM_METADATA_URL: &str = "https://registry.npmjs.org/@deepseek-ai%2fdsh";
 

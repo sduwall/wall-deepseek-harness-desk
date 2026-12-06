@@ -68,8 +68,13 @@ expect(
   "runtime-progress 没有映射到进度卡片，安装过程对用户不可见",
 );
 expect(
-  /async function installRuntime[\s\S]{0,1200}updateProgress: null/.test(store),
-  "installRuntime 结束后没有清掉进度卡片",
+  /async function installRuntime[\s\S]{0,2000}\(failed \? \{\} : \{ updateProgress: null \}\)/.test(store),
+  "installRuntime 成功后没有清掉进度卡片",
+);
+// 失败时反而要留住卡片：只弹一个瞬时 toast，用户回头看就已经没线索了。
+expect(
+  /async function installRuntime[\s\S]{0,2000}setUpdateProgress\(\{ message, error: message, done: true \}\)/.test(store),
+  "installRuntime 失败后没有把失败原因留在进度卡片里",
 );
 
 // ── 5. 文案：中英都要有 ──

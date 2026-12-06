@@ -208,6 +208,35 @@ pub(crate) enum RuntimeMode {
 }
 
 
+/// 客户端出网代理配置（设置 → 高级 → 客户端代理）。
+///
+/// 影响范围是「客户端自己发起的出网请求」：检查更新、拉发布说明、遥测，
+/// 以及下载 Node / 安装内置 dsh 这些走 npm 的子进程（靠继承进程环境变量）。
+/// 内嵌 WebView 到本机 dsh 的反向代理（`proxy.rs`）不受影响。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ProxyMode {
+    /// 跟随操作系统：Windows 读注册表 Internet Settings，macOS 读 scutil，
+    /// 其它平台沿用环境变量里已有的代理。
+    #[default]
+    System,
+    /// 用下面 `url` 里填的代理地址。
+    Custom,
+    /// 直连，忽略系统与环境的代理（「挂了代理反而更慢」时的自救开关）。
+    Off,
+}
+
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProxyConfig {
+    pub(crate) mode: ProxyMode,
+    /// `custom` 模式下的代理地址，形如 `http://127.0.0.1:7890`。
+    #[serde(default)]
+    pub(crate) url: String,
+}
+
+
 #[derive(Serialize, Clone, Debug)]
 pub(crate) struct DshUpdateStatus {
     pub(crate) managed: bool,

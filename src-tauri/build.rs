@@ -106,6 +106,8 @@ fn main() {
             "log_debug_message",
             "get_runtime_preference",
             "set_runtime_preference",
+            "get_proxy_config",
+            "set_proxy_config",
             "get_langfuse_config",
             "set_langfuse_config",
         ]),

@@ -1050,17 +1050,11 @@ pub(crate) async fn resolve_bundled_dsh_target() -> BundledDshTarget {
 pub(crate) async fn check_dsh_update_inner(app: &AppHandle) -> Result<DshUpdateStatus, String> {
     let current_version = managed_dsh_version(Some(app));
     if current_version.is_none() {
-        // 还没装内置 dsh：顺手把「会装哪个版本、能装哪些版本」讲清楚，
-        // 用户点安装之前就知道结果，不必等下载完才发现版本不对。
+        // 还没装内置 dsh：状态列只留一句话，点安装前想知道的关键信息
+        // （会装哪个版本）一并带上；兼容区间的详细说明交给按钮下方的
+        // `#dsh-compat-note`，别把状态列撑成长段落。
         let target = resolve_bundled_dsh_target().await;
-        let mut status = format!(
-            "尚未安装内置 dsh，点击上方「安装内置 dsh」装好后即可检查更新。将安装 {}（{}）。",
-            target.version,
-            dsh_compat_description()
-        );
-        if let Some(skipped) = &target.skipped_incompatible {
-            status.push_str(&format!("npm 上已有 {skipped}，超出兼容区间，不会被安装。"));
-        }
+        let status = format!("尚未安装内置 dsh，点上方按钮安装（将装 {}）。", target.version);
         return Ok(DshUpdateStatus {
             managed: false,
             current_version: None,
@@ -1187,7 +1181,8 @@ pub(crate) async fn install_dsh_update_inner(
         notify_system(app, state, "内置 dsh 已更新", &format!("已更新到 {version}"));
     }
     result?;
-    link_dsh_to_path(app);
+    // 内置 dsh 不写用户 PATH，只清掉老版本遗留的包装脚本。
+    unlink_dsh_from_path(app);
     if was_running {
         state.stop_requested.store(false, Ordering::Release);
         start_harness_inner(app, state).await?;

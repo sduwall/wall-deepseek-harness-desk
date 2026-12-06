@@ -107,6 +107,15 @@ export interface ProgressView {
   error: string | null;
 }
 
+/** 客户端出网代理：跟随系统 / 自定义地址 / 直连。 */
+export type ProxyMode = "system" | "custom" | "off";
+
+export interface ProxyConfig {
+  mode: ProxyMode;
+  /** custom 模式下的代理地址，形如 http://127.0.0.1:7890 */
+  url: string;
+}
+
 export interface ToastView {
   message: string;
   error: boolean;

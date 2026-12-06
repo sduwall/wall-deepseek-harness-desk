@@ -42,6 +42,7 @@ import type {
   NotificationPrefs,
   Phase,
   ProgressView,
+  ProxyConfig,
   RuntimeStatus,
   RuntimeMode,
   ToastView,
@@ -174,6 +175,8 @@ interface StoreState {
   safeMode: boolean;
   /** 运行 dsh 时用哪一份：auto（内置优先）/ bundled（只用内置）/ system（只用系统环境）。 */
   runtimeMode: RuntimeMode;
+  /** 客户端出网代理配置（null 表示还没从后端读回来）。 */
+  proxyConfig: ProxyConfig | null;
   onboardingOpen: boolean;
   recipeProgress: Record<string, PluginInstallStatus[]>;
   profiles: string[];
@@ -308,6 +311,8 @@ function createInitialState(): StoreState {
     // 初值以后端 runtime-preference.json 为准（initialize 时会拉取并对齐），
     // 这里先用 localStorage 兜底，避免首帧闪烁。
     runtimeMode: normalizeRuntimeMode(localStorage.getItem("runtimeMode")),
+    // 代理配置以后端 proxy.json 为准（initialize 时拉取），默认跟随系统。
+    proxyConfig: { mode: "system", url: "" },
     // 欢迎页随版本与本机状态变化，默认每次启动都展示；只有用户勾选「以后不再显示」
     // 才彻底静默（设置页随时可手动打开）。
     onboardingOpen: localStorage.getItem(ONBOARDING_OPT_OUT_KEY) !== "true",
@@ -404,6 +409,10 @@ interface StoreContextValue {
   setSafeMode: (enabled: boolean) => void;
   /** 切换「优先使用内置运行时」：持久化到后端并立即刷新运行时状态。 */
   setRuntimeMode: (mode: RuntimeMode) => Promise<void>;
+  /** 保存客户端出网代理配置：立即写入后端并生效，返回是否成功。 */
+  saveProxyConfig: (config: ProxyConfig) => Promise<boolean>;
+  /** 从后端重新读取代理配置（设置页打开时对齐）。 */
+  refreshProxyConfig: () => Promise<void>;
   profiles: string[];
   /** 当前生效的 profile：工作台启用时为工作台的归属 profile。 */
   activeProfile: string;
@@ -1044,8 +1053,16 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   async function installRuntime(): Promise<void> {
     const s = stateRef.current;
     if (s.busy) return;
-    patch({ busy: true, busyOperation: "runtime-install" });
+    // 安装内置 dsh 也是「更新 dsh」的一种：标成 updateKind=dsh 之后，
+    // 进度卡片会出现在 dsh 区块里紧贴安装按钮，用户不会以为「点了没反应」。
+    patch({ updateKind: "dsh", busy: true, busyOperation: "runtime-install" });
+    setUpdateProgress({
+      title: t("runtime.installingTitle"),
+      message: t("update.progress.preparing"),
+      fraction: 0.01,
+    });
     setState((prev) => ({ ...prev, runtime: prev.runtime ? { ...prev.runtime, installing: true } : prev.runtime }));
+    let failed = false;
     try {
       const runtime = (await call("install_runtime")) as RuntimeStatus;
       patch({ runtime });
@@ -1054,15 +1071,20 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       const switched = runtime.source === "bundled" && stateRef.current.status?.running === true;
       setToast(t(switched ? "toast.runtimeInstalledRestart" : "toast.runtimeInstalled"));
     } catch (error) {
+      failed = true;
+      const message = errorMessage(error);
       setState((prev) => ({
         ...prev,
         runtime: prev.runtime
-          ? { ...prev.runtime, installing: false, message: errorMessage(error) }
+          ? { ...prev.runtime, installing: false, message }
           : prev.runtime,
       }));
-      setToast(errorMessage(error), true);
+      // 失败原因留在进度卡片里（不清空），否则只剩一闪而过的 toast，
+      // 用户回头看卡片已经没了，等于没有线索。
+      setUpdateProgress({ message, error: message, done: true });
+      setToast(message, true);
     } finally {
-      patch({ busy: false, busyOperation: null, updateProgress: null });
+      patch({ busy: false, busyOperation: null, ...(failed ? {} : { updateProgress: null }) });
       await refreshRuntime();
       await refreshStatus();
     }
@@ -1443,6 +1465,29 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       }
     } catch (error) {
       setToast(errorMessage(error), true);
+    }
+  }
+
+  async function refreshProxyConfig(): Promise<void> {
+    try {
+      const config = (await call("get_proxy_config")) as ProxyConfig | null;
+      if (config) patch({ proxyConfig: config });
+    } catch {
+      // 老后端没有该命令时保持默认值，不打扰用户。
+    }
+  }
+
+  // 保存代理配置：立即生效（后端重设环境变量），已在跑的连接/进程不追溯，
+  // 因此提示「重启运行时后完全生效」，避免用户以为改完还慢是配置没生效。
+  async function saveProxyConfig(config: ProxyConfig): Promise<boolean> {
+    try {
+      const saved = (await call("set_proxy_config", { config })) as ProxyConfig;
+      patch({ proxyConfig: saved });
+      setToast(t("toast.proxySaved"));
+      return true;
+    } catch (error) {
+      setToast(errorMessage(error), true);
+      return false;
     }
   }
 
@@ -1936,23 +1981,22 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
           if (progress.message && s.busy) {
             // dsh update status text handled by updateProgress
           }
-          if (s.updateKind === "dsh") {
-            setUpdateProgress({
-              title: progress.error ? t("update.dsh.failed") : t("update.dsh.title"),
-              message: progress.message ?? "",
-              fraction: progress.fraction,
-              done: progress.done === true,
-              error: progress.error,
-            });
-            if (progress.error) setToast(progress.error, true);
-          }
-          // 安装内置 dsh 走的是同一条 runtime-progress 通道：不映射到进度卡片的话，
-          // 用户只看到一个按钮变成「安装中…」，不知道在下载 Node.js 还是卡住了。
+          // runtime-progress 同时承载「更新内置 dsh」和「安装内置 dsh」两条链路，
+          // 两者都归到 dsh 进度卡片；安装链路要优先，因为它有自己的标题与失败文案。
           if (s.busyOperation === "runtime-install") {
             setUpdateProgress({
               title: progress.error ? t("runtime.installFailed") : t("runtime.installingTitle"),
               message: progress.message ?? "",
               fraction: progress.fraction ?? 0,
+              done: progress.done === true,
+              error: progress.error,
+            });
+            if (progress.error) setToast(progress.error, true);
+          } else if (s.updateKind === "dsh") {
+            setUpdateProgress({
+              title: progress.error ? t("update.dsh.failed") : t("update.dsh.title"),
+              message: progress.message ?? "",
+              fraction: progress.fraction,
               done: progress.done === true,
               error: progress.error,
             });
@@ -2126,6 +2170,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       await Promise.all([refreshStatus(), refreshRuntime(), loadLogs()]);
       await loadAppVersion();
       await loadUpdateSource();
+      // 代理配置的权威值在后端 proxy.json：读回来让设置页显示真实设置。
+      await refreshProxyConfig();
       // 运行时来源偏好的权威值在后端 runtime-preference.json，这里拉取对齐，
       // 避免 localStorage 兜底值与后端不一致导致启动页来源显示错误。
       try {
@@ -2234,6 +2280,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     setMemorySaverRecycle,
     setSafeMode,
     setRuntimeMode,
+    saveProxyConfig,
+    refreshProxyConfig,
     profiles: state.profiles,
     activeProfile: state.activeProfile,
     plainProfile: state.plainProfile,

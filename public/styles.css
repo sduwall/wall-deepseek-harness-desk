@@ -1381,10 +1381,12 @@ button:disabled {
   white-space: nowrap;
 }
 
-/* 状态列可能承载较长的错误信息：允许换行完整展示，不再截断成省略号。 */
+/* 状态列：单行省略，鼠标悬停由 title 显示全文。
+   之前为了完整展示错误信息放开了换行，结果状态文字把 4 列网格撑成多行，
+   同一行的操作按钮被挤成窄条（「安装中…」只剩几个字宽）。 */
 .setting-info-grid strong.info-status {
-  white-space: normal;
-  word-break: break-word;
+  white-space: nowrap;
+  word-break: normal;
 }
 
 .setting-actions {
@@ -1536,6 +1538,12 @@ button:disabled {
 .update-progress progress::-webkit-progress-value {
   border-radius: 999px;
   background: var(--accent);
+}
+
+/* dsh 区块里的进度卡：直接挂在 .settings-group 下、紧跟操作按钮，
+   左右缩进对齐卡片内其它行（父级 overflow: hidden，别用负边距）。 */
+.settings-group > .update-progress {
+  margin: 12px 13px 6px;
 }
 
 .setting-note {

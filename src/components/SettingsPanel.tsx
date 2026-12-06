@@ -4,7 +4,7 @@ import { formatLoginError } from "../lib/ssoErrors";
 import { useSession } from "../lib/session";
 import WorkspacePanel from "./WorkspacePanel";
 import { GuestNotice } from "./GuestNotice";
-import type { RuntimeMode } from "../types";
+import type { ProxyConfig, ProxyMode, RuntimeMode } from "../types";
 
 interface CloudConfigView {
   baseUrl: string;
@@ -268,10 +268,19 @@ function GeneralTab() {
   );
 }
 
-function UpdateProgressCard() {
+/**
+ * 更新/安装进度卡片。
+ *
+ * `scope` 决定它跟着哪条链路出现：app 更新放在页面顶部；dsh 相关的（更新内置
+ * dsh、安装内置 dsh）贴在 dsh 区块里、紧挨安装按钮。之前统一钉在页面最顶部，
+ * 安装内置 dsh 的进度出现在离按钮很远的地方，用户会以为「点了没反应」。
+ */
+function UpdateProgressCard({ scope }: { scope: "app" | "dsh" }) {
   const { state, t } = useHarness();
   const p = state.updateProgress;
   if (!p) return null;
+  const visible = scope === "app" ? state.updateKind === "app" : state.updateKind === "dsh";
+  if (!visible) return null;
   const percent = Math.round(p.fraction * 100);
   return (
     <div className="update-progress" id="update-progress-card" role="status" aria-live="polite">
@@ -279,7 +288,7 @@ function UpdateProgressCard() {
         <strong>{p.title}</strong>
         <span>{p.error ? t("update.progress.failed") : `${percent}%`}</span>
       </div>
-      <span>{p.message}</span>
+      <span title={p.message}>{p.message}</span>
       <progress id="update-progress-bar" max={1} value={p.fraction} aria-label={t("update.progress.label")} />
     </div>
   );
@@ -339,7 +348,7 @@ function UpdatesTab() {
   return (
     <section className="settings-page" data-settings-page="updates" role="tabpanel">
       <div className="settings-list">
-        <UpdateProgressCard />
+        <UpdateProgressCard scope="app" />
         <div className="settings-section-heading">{t("updates.section.source")}</div>
         {source ? (
           <div className="settings-group">
@@ -509,8 +518,8 @@ function UpdatesTab() {
                 ? `The active dsh comes from ${sourceTag} (${effectiveVersion || "unknown version"}); bundled dsh ${bundledVersion} is installed. Pick "Bundled dsh" under Advanced → Runtime source to switch.`
                 : `当前生效的是${sourceTag}的 dsh（${effectiveVersion || "版本未知"}），内置 dsh ${bundledVersion} 已安装。到「高级 → 运行时来源」选「内置 dsh」即可切换。`
               : en
-                ? `The active dsh comes from ${sourceTag || "elsewhere"} (${effectiveVersion || "unknown version"}); the bundled dsh is not installed. "Install bundled dsh" below downloads Node.js + dsh and never touches the one you are using.`
-                : `当前生效的是${sourceTag || "外部"}的 dsh（${effectiveVersion || "版本未知"}），内置 dsh 尚未安装。点下面的「安装内置 dsh」会下载 Node.js + dsh，不会改动现在用的这一份。`}
+                ? `The active dsh comes from ${sourceTag || "elsewhere"} (${effectiveVersion || "unknown version"}); the bundled dsh is not installed. "Install bundled dsh" below downloads Node.js + dsh into the app's own directory — it never touches your global dsh or your PATH.`
+                : `当前生效的是${sourceTag || "外部"}的 dsh（${effectiveVersion || "版本未知"}），内置 dsh 尚未安装。点下面的「安装内置 dsh」会把 Node.js + dsh 装进应用自己的目录，不改动你现在用的这一份，也不会写系统 PATH；装好后到「高级 → 运行时来源」自行选择用哪一份。`}
           </p>
         ) : null}
         <div className="settings-group">
@@ -559,6 +568,9 @@ function UpdatesTab() {
               </button>
             </div>
           </div>
+          {/* 进度紧跟按钮：点「安装内置 dsh」之后，下载 Node.js / 装 dsh 的过程
+              就显示在这排按钮下方，不用回头去页面顶部找。 */}
+          <UpdateProgressCard scope="dsh" />
           {/* 兼容口径写在安装按钮正下方：让「点安装前就知道会装哪个版本」成立，
               而不是等装完才发现 npm 上的最新版客户端根本不认。 */}
           <p className="dsh-compat-note" id="dsh-compat-note">
@@ -1402,8 +1414,18 @@ function LangfuseTab() {
 }
 
 function AdvancedTab() {
-  const { state, t, installRuntime, refreshRuntime, openRuntimeDirectory, openLogsDirectory, setMemorySaver, setMemorySaverUnfocus, setMemorySaverRecycle, setNotifyEnabled, setNotifyTask, setNotifyInteraction, setRuntimeMode } =
+  const { state, t, installRuntime, refreshRuntime, openRuntimeDirectory, openLogsDirectory, setMemorySaver, setMemorySaverUnfocus, setMemorySaverRecycle, setNotifyEnabled, setNotifyTask, setNotifyInteraction, setRuntimeMode, saveProxyConfig } =
     useHarness();
+  // 代理配置是「显式保存」型：改动先落在草稿里，点保存才写后端，
+  // 避免输入到一半把无效地址推到环境变量里。
+  const stored = state.proxyConfig;
+  const [proxyDraft, setProxyDraft] = useState<ProxyConfig>({
+    mode: stored?.mode ?? "system",
+    url: stored?.url ?? "",
+  });
+  useEffect(() => {
+    setProxyDraft({ mode: stored?.mode ?? "system", url: stored?.url ?? "" });
+  }, [stored?.mode, stored?.url]);
   return (
     <section className="settings-page" data-settings-page="advanced" role="tabpanel">
       <div className="settings-list">
@@ -1507,6 +1529,49 @@ function AdvancedTab() {
           </label>
         </div>
         <p className="setting-note">{t("advanced.memorySaverNote")}</p>
+
+        <div className="settings-section-heading">{t("advanced.section.network")}</div>
+        <div className="settings-group">
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.proxyMode")}</strong>
+              <small>{t("advanced.proxyModeDesc")}</small>
+            </span>
+            <select
+              id="proxy-mode-select"
+              value={proxyDraft.mode}
+              onChange={(e) => setProxyDraft({ ...proxyDraft, mode: e.target.value as ProxyMode })}
+            >
+              <option value="system">{t("advanced.proxyMode.system")}</option>
+              <option value="custom">{t("advanced.proxyMode.custom")}</option>
+              <option value="off">{t("advanced.proxyMode.off")}</option>
+            </select>
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.proxyUrl")}</strong>
+              <small>{t("advanced.proxyUrlDesc")}</small>
+            </span>
+            <input
+              type="text"
+              id="proxy-url-input"
+              placeholder="http://127.0.0.1:7890"
+              value={proxyDraft.url}
+              disabled={proxyDraft.mode !== "custom"}
+              onChange={(e) => setProxyDraft({ ...proxyDraft, url: e.target.value })}
+            />
+          </label>
+          <div className="setting-row">
+            <span>
+              <strong>{t("advanced.proxyApply")}</strong>
+              <small>{t("advanced.proxyApplyDesc")}</small>
+            </span>
+            <button className="toolbar-button" id="proxy-save-button" onClick={() => void saveProxyConfig(proxyDraft)}>
+              {t("advanced.proxySave")}
+            </button>
+          </div>
+        </div>
+        <p className="setting-note" id="proxy-note">{t("advanced.proxyNote")}</p>
 
         <div className="settings-section-heading">{t("advanced.section.notify")}</div>
         <div className="settings-group">

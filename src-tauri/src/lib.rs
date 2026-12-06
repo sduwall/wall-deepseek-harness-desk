@@ -144,6 +144,9 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(state)
         .setup(|app| {
+            // 先把出网代理铺进环境变量：必须在 sso / 遥测 / 自动更新等任何出网
+            // 请求之前完成，否则首帧请求会绕过代理；npm 等子进程继承同一份设置。
+            net::init_proxy_config(app.handle());
             // 载入 OIDC 登录态并启动静默刷新：必须在遥测/自动更新等云端请求之前完成，
             // 否则首帧请求会拿到空的 access_token。
             sso::init(app.handle());
@@ -243,6 +246,8 @@ pub fn run() {
             runtime::install_runtime,
             runtime::get_runtime_preference,
             runtime::set_runtime_preference,
+            net::get_proxy_config,
+            net::set_proxy_config,
             langfuse::get_langfuse_config,
             langfuse::set_langfuse_config,
             update::check_app_update,
