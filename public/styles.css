@@ -359,6 +359,203 @@ button:disabled {
   white-space: nowrap;
 }
 
+/* 对话工作目录失效：常驻左下角的可操作提示卡（不遮挡对话主区域）。 */
+.project-dir-card {
+  position: fixed;
+  z-index: 14;
+  left: 17px;
+  bottom: 17px;
+  display: flex;
+  width: min(430px, calc(100vw - 34px));
+  max-height: calc(100vh - 120px);
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+  padding: 13px 14px;
+  border: 1px solid var(--separator);
+  border-radius: 11px;
+  background: var(--surface);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  -webkit-app-region: no-drag;
+}
+
+.project-dir-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.project-dir-head strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.project-dir-close {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.project-dir-close:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.project-dir-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.project-dir-paths {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+}
+
+.project-dir-paths li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.project-dir-paths code {
+  overflow: hidden;
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: var(--ink);
+  background: var(--hover);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-dir-paths span {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.project-dir-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.project-dir-label,
+.project-dir-hint {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.project-dir-hint {
+  margin: 0;
+}
+
+.project-dir-candidate {
+  overflow: hidden;
+  padding: 6px 9px;
+  border: 1px solid var(--separator);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--surface);
+  font-size: 11px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.project-dir-candidate:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.project-dir-candidate:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.project-dir-manual {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.project-dir-manual input {
+  min-width: 0;
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid var(--separator);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--surface);
+  font-size: 11.5px;
+}
+
+.project-dir-manual input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.project-dir-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.project-dir-foot span {
+  overflow: hidden;
+  direction: rtl;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-dir-link {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.project-dir-error {
+  margin: 0;
+  color: #d13b3b;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.project-dir-done {
+  margin: 0;
+  color: #1d8a4c;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
 .panel {
   position: fixed;
   z-index: 12;

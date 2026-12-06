@@ -8,6 +8,7 @@ pub mod version;
 mod util;
 pub mod dsh;
 pub mod dsh_profile_dump;
+mod project_dir;
 mod runtime;
 mod langfuse;
 pub mod cloud;
@@ -303,6 +304,9 @@ pub fn run() {
             cloud::cloud_status,
             cloud::cloud_release_latest,
             cloud::cloud_release_list,
+            project_dir::project_dir_status,
+            project_dir::project_dir_candidates,
+            project_dir::project_dir_repair,
             cloud::feedback_submit,
             cloud::feedback_list,
             cloud::feedback_detail,

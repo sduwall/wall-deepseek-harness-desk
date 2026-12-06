@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-project-dir-status"
+description = "Enables the project_dir_status command without any pre-configured scope."
+commands.allow = ["project_dir_status"]
+
+[[permission]]
+identifier = "deny-project-dir-status"
+description = "Denies the project_dir_status command without any pre-configured scope."
+commands.deny = ["project_dir_status"]

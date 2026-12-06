@@ -1,6 +1,7 @@
 import { HarnessFrame } from "./components/HarnessFrame";
 import { StartupView } from "./components/StartupView";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { ProjectDirNotice } from "./components/ProjectDirNotice";
 import { LogsPanel } from "./components/LogsPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { RecipesPanel } from "./components/RecipesPanel";
@@ -51,6 +52,8 @@ export function App() {
       </section>
 
       <UpdateBanner />
+      {/* 工作目录失效提示：不阻断主界面，但要一直可见，直到用户修好或选择稍后处理。 */}
+      {panelOpen ? null : <ProjectDirNotice />}
 
       <LogsPanel />
       <FeedbackPanel />

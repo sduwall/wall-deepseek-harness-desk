@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-project-dir-repair"
+description = "Enables the project_dir_repair command without any pre-configured scope."
+commands.allow = ["project_dir_repair"]
+
+[[permission]]
+identifier = "deny-project-dir-repair"
+description = "Denies the project_dir_repair command without any pre-configured scope."
+commands.deny = ["project_dir_repair"]
