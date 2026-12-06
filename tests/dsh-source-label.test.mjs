@@ -47,11 +47,19 @@ expect(
   settings.includes('id="dsh-current-source"'),
   "当前生效版本旁没有来源徽标",
 );
-
-// ── 3. Harness 页的版本同样标来源 ──
+// 徽标必须独立成行：塞进 .setting-info-grid strong 会被 nowrap + ellipsis 裁成
+// 「系统 PA…」，用户看不到全部信息（线上截图即为此）。
+const cell = settings.slice(settings.indexOf('"Effective version"'), settings.indexOf('id="dsh-current-source"'));
 expect(
-  /t\("harness.version"\)[\s\S]{0,260}dshSourceTag\(state\.runtime\?\.source/.test(settings),
-  "Harness 页的「版本」没有标来源，仍会误导",
+  cell.includes("</strong>") &&
+    (cell.match(/<strong/g) || []).length === (cell.match(/<\/strong>/g) || []).length,
+  "来源徽标被放在了 strong 里，会被省略号截断",
+);
+
+// ── 3. Harness 页的版本同样标来源，同样不能被 strong 裁掉 ──
+expect(
+  /t\("harness\.version"\)[\s\S]{0,160}<\/strong>[\s\S]{0,200}dshSourceTag\(state\.runtime\?\.source/.test(settings),
+  "Harness 页的「版本」没有在 strong 之外标出来源",
 );
 
 // ── 4. 样式 ──
@@ -61,6 +69,10 @@ for (const cls of [".dsh-source-tag", ".update-source-note"]) {
 // 说明块不能沿用 setting-note 的负上边距，否则会被卡片压住（历史缺陷）。
 const noteBlock = css.slice(css.indexOf(".update-source-note {"), css.indexOf("}", css.indexOf(".update-source-note {")));
 expect(noteBlock.includes("margin: 0 3px 10px"), ".update-source-note 需覆盖 setting-note 的负上边距");
+
+const tagBlock = css.slice(css.indexOf(".dsh-source-tag {"), css.indexOf("}", css.indexOf(".dsh-source-tag {")));
+expect(tagBlock.includes("align-self: flex-start"), "徽标需独立成行（align-self: flex-start），否则会被拉伸/裁切");
+expect(!tagBlock.includes("margin-left: 6px"), "徽标不再是行内后缀，不应保留 margin-left");
 
 if (problems.length) {
   for (const p of problems) console.error(`✗ ${p}`);

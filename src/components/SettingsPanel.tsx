@@ -508,10 +508,10 @@ function UpdatesTab() {
             <div className="setting-info-grid">
               <span>
                 <span>{en ? "Effective version" : "当前生效版本"}</span>
-                <strong title={effectiveVersion || undefined}>
-                  {effectiveVersion || t("common.notInstalled")}
-                  {sourceTag ? <em className="dsh-source-tag" id="dsh-current-source">{sourceTag}</em> : null}
-                </strong>
+                <strong title={effectiveVersion || undefined}>{effectiveVersion || t("common.notInstalled")}</strong>
+                {/* 徽标单独占一行：放在 strong 里会被 .setting-info-grid strong 的
+                    nowrap + ellipsis 裁成「系统 PA…」，用户看不到全部信息。 */}
+                {sourceTag ? <em className="dsh-source-tag" id="dsh-current-source">{sourceTag}</em> : null}
               </span>
               <span>
                 <span>{t("updates.latestVersion")}</span>
@@ -574,12 +574,10 @@ function HarnessTab() {
               </span>
               <span>
                 <span>{t("harness.version")}</span>
-                <strong>
-                  {state.runtime?.version || "—"}
-                  {dshSourceTag(state.runtime?.source, state.lang === "en") ? (
-                    <em className="dsh-source-tag">{dshSourceTag(state.runtime?.source, state.lang === "en")}</em>
-                  ) : null}
-                </strong>
+                <strong>{state.runtime?.version || "—"}</strong>
+                {dshSourceTag(state.runtime?.source, state.lang === "en") ? (
+                  <em className="dsh-source-tag">{dshSourceTag(state.runtime?.source, state.lang === "en")}</em>
+                ) : null}
               </span>
               <span>
                 PID<strong>{state.status?.pid ? String(state.status.pid) : "—"}</strong>
