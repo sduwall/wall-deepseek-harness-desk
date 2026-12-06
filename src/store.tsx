@@ -59,6 +59,10 @@ const ZOOM_STORAGE_KEY = "uiZoom";
 const DOCK_ICON_VARIANT_STORAGE_KEY = "dockIconVariant";
 const THEME_STORAGE_KEY = "windowTheme";
 const ONBOARDING_STORAGE_KEY = "onboardingSeen";
+// 欢迎页「以后启动不再自动显示」的选择（与 onboardingSeen 分离：seen 只是「看过」，
+// opt-out 才是「明确要求别再弹」）。欢迎页内容随版本与本机状态变化，因此默认每次启动
+// 都展示，用户勾选忽略后才彻底静默；仍可从 设置 → 通用 手动打开。
+const ONBOARDING_OPT_OUT_KEY = "onboardingOptOut";
 const NOTIFICATIONS_STORAGE_KEY = "notificationCenter";
 const NOTIFICATIONS_MAX = 200; // 历史通知最多保留条数，避免 localStorage 无限增长
 
@@ -297,7 +301,9 @@ function createInitialState(): StoreState {
     // 初值以后端 runtime-preference.json 为准（initialize 时会拉取并对齐），
     // 这里先用 localStorage 兜底，避免首帧闪烁。
     preferBundled: boolPref("preferBundled", false),
-    onboardingOpen: localStorage.getItem(ONBOARDING_STORAGE_KEY) !== "true",
+    // 欢迎页随版本与本机状态变化，默认每次启动都展示；只有用户勾选「以后不再显示」
+    // 才彻底静默（设置页随时可手动打开）。
+    onboardingOpen: localStorage.getItem(ONBOARDING_OPT_OUT_KEY) !== "true",
     recipeProgress: {},
     profiles: ["web"],
     // 普通模式的 profile 单独存：旧版把工作台归属 profile 写进了 activeProfile，
