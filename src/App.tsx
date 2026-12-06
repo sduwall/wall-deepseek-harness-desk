@@ -16,10 +16,13 @@ import { AccountMenuGuard } from "./components/AccountMenuGuard";
 import { FeedbackPanel } from "./components/FeedbackPanel";
 import { CompatFixMinePanel } from "./components/CompatFixMinePanel";
 import { NoticeSyncBridge } from "./lib/noticeSync";
+import { useSession } from "./lib/session";
 import { useHarness } from "./store";
 
 export function App() {
   const { state } = useHarness();
+  // 访客模式没有工作台目录：顶部切换胶囊整块隐藏（设置页里另有说明）。
+  const session = useSession();
   // 全屏面板打开时，右上角常驻栏（铃铛 + 账号胶囊）会和面板自己的「刷新 / ×」挤在同一角落，
   // 两层按钮叠着看着像交叉。面板是独占视图，打开时把常驻栏收起来，关掉面板自然恢复。
   const panelOpen =
@@ -40,7 +43,7 @@ export function App() {
         <NoticeSyncBridge />
         <AccountChip />
       </div>
-      <WorkspaceSwitchChip />
+      {session.mode === "guest" ? null : <WorkspaceSwitchChip />}
       <AccountMenuGuard />
       <section className="harness-surface" aria-label="Wall Harness">
         <HarnessFrame />

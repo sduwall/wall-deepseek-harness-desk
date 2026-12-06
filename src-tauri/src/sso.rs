@@ -9,9 +9,15 @@
 //!   （`config_sync.key`），明文只存在于进程内存；`cloud.json` 不再保存任何 token。
 //! - **强制 PKCE S256**、state 校验、一次性授权码、refresh token 轮换由 IdP 保证。
 //!
-//! 对外只暴露 4 个 Tauri 命令：`sso_get_status` / `sso_save_config` /
-//! `sso_login` / `sso_logout`；其余模块通过 `access_token()` / `current_user()`
-//! 读取登录态，不直接接触令牌存储。
+//! 对外暴露的 Tauri 命令：`sso_get_status` / `sso_bootstrap` / `sso_save_config` /
+//! `sso_login` / `sso_login_with_password` / `sso_logout`，以及访客模式的
+//! `sso_enter_guest_mode` / `sso_exit_guest_mode`；其余模块通过
+//! `access_token()` / `current_user()` / `is_guest()` 读取会话态，不直接接触令牌存储。
+//!
+//! **访客模式**：管控端不可达（或用户主动选择）时，允许以访客身份进入客户端，
+//! 本地 dsh 对话照常可用；所有依赖管控端的功能（工作台、能力/Profile 上报、反馈工单、
+//! 市场目录、配置同步）统一由 `is_guest()` 拦截。访客模式不持有任何令牌，也不冒用
+//! 任何账号身份，必须由用户显式确认（`sso_enter_guest_mode(confirmed = true)`）才生效。
 
 use crate::prelude::*;
 use crate::sync::{aes_decrypt, aes_encrypt, load_or_create_device_key};
@@ -26,6 +32,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const SSO_CONFIG_FILE: &str = "sso.json";
 const SSO_TOKENS_FILE: &str = "sso_tokens.bin";
+/// 访客模式的选择要跨重启记住（用户主动选的访客不应每次启动都被重新追问），
+/// 与令牌文件分开存：访客态不含任何凭据，删掉令牌文件也不影响这个偏好。
+const SESSION_MODE_FILE: &str = "session_mode.json";
 const DEFAULT_ISSUER: &str = "http://127.0.0.1:9000";
 const DEFAULT_CLIENT_ID: &str = "wall-harness-desk";
 const CALLBACK_PATH: &str = "/oauth/callback";
@@ -35,6 +44,9 @@ const DIRECT_LOGIN_PORT: u16 = 47821;
 const LOGIN_TIMEOUT_SECS: u64 = 180;
 /// 到期前 2 分钟开始刷新，留足网络抖动余量。
 const REFRESH_AHEAD_MS: u64 = 120_000;
+/// 管控端探测超时：登录门要等这个结果决定「弹登录表单」还是「提示走访客」，
+/// 所以必须比常规请求短得多——本机端口拒绝几乎是瞬时的，跨网络最坏也就等这么久。
+const PROBE_TIMEOUT_SECS: u64 = 4;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +69,58 @@ impl Default for SsoConfig {
         Self {
             issuer: default_issuer(),
             client_id: default_client_id(),
+        }
+    }
+}
+
+/// 客户端会话模式。账号态 = 持有有效 OIDC 令牌；访客态 = 无身份、只用本地能力。
+///
+/// 两态互斥：登录成功一律回到 `Account`，进入访客一律要求当前没有有效登录态，
+/// 避免出现「显示访客却拿旧令牌访问管控端」这种身份错位。
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SessionMode {
+    #[default]
+    Account,
+    Guest,
+}
+
+impl SessionMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            SessionMode::Account => "account",
+            SessionMode::Guest => "guest",
+        }
+    }
+}
+
+/// `session_mode.json` 只保存「用户上次选择的会话模式」，不含任何身份信息。
+#[derive(Serialize, Deserialize)]
+struct SessionModeFile {
+    #[serde(default = "session_mode_version")]
+    version: u32,
+    #[serde(default)]
+    mode: SessionMode,
+}
+
+fn session_mode_version() -> u32 {
+    1
+}
+
+/// 最近一次管控端探测结果：登录门据此决定「展示登录表单」还是「提示走访客」。
+#[derive(Clone, Debug)]
+struct ProbeState {
+    reachable: bool,
+    error: String,
+}
+
+impl Default for ProbeState {
+    fn default() -> Self {
+        // 还没探测过时按「可达」处理：宁可让用户看到正常登录页，
+        // 也不要因为一次未执行的探测就把人往访客模式引。
+        Self {
+            reachable: true,
+            error: String::new(),
         }
     }
 }
@@ -91,11 +155,19 @@ pub(crate) struct SsoStatus {
     pub user_name: String,
     pub email: String,
     pub expires_at: u64,
+    /// `"account"` / `"guest"`；前端登录门据此判断是否放行主界面。
+    pub mode: String,
+    /// 最近一次管控端探测是否可达（未探测过时为 true，见 ProbeState::default）。
+    pub control_plane_reachable: bool,
+    /// 探测失败原因，可达时为空串。
+    pub control_plane_error: String,
 }
 
 struct RuntimeState {
     config: SsoConfig,
     tokens: Option<TokenSet>,
+    mode: SessionMode,
+    probe: ProbeState,
 }
 
 static STATE: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
@@ -113,6 +185,8 @@ fn state() -> &'static Mutex<RuntimeState> {
         Mutex::new(RuntimeState {
             config: SsoConfig::default(),
             tokens: None,
+            mode: SessionMode::Account,
+            probe: ProbeState::default(),
         })
     })
 }
@@ -149,6 +223,40 @@ fn write_config(app: &AppHandle, config: &SsoConfig) -> Result<(), String> {
     let json = serde_json::to_string_pretty(config)
         .map_err(|e| format!("序列化 OIDC 配置失败：{e}"))?;
     fs::write(path, json).map_err(|e| format!("写入 OIDC 配置失败：{e}"))
+}
+
+fn read_mode(app: &AppHandle) -> SessionMode {
+    let Ok(path) = app_file(app, SESSION_MODE_FILE) else {
+        return SessionMode::Account;
+    };
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<SessionModeFile>(s.trim()).ok())
+        .map(|f| f.mode)
+        .unwrap_or_default()
+}
+
+fn write_mode(app: &AppHandle, mode: SessionMode) -> Result<(), String> {
+    let path = app_file(app, SESSION_MODE_FILE)?;
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let file = SessionModeFile {
+        version: session_mode_version(),
+        mode,
+    };
+    let json = serde_json::to_string_pretty(&file)
+        .map_err(|e| format!("序列化会话模式失败：{e}"))?;
+    fs::write(path, json).map_err(|e| format!("写入会话模式失败：{e}"))
+}
+
+/// 切换会话模式：先落盘再改内存，保证「重启后仍是上次选择的模式」。
+fn set_mode(app: &AppHandle, mode: SessionMode) -> Result<(), String> {
+    write_mode(app, mode)?;
+    if let Ok(mut guard) = state().lock() {
+        guard.mode = mode;
+    }
+    Ok(())
 }
 
 fn read_tokens(app: &AppHandle) -> Option<TokenSet> {
@@ -190,7 +298,11 @@ fn set_tokens(app: &AppHandle, tokens: Option<TokenSet>) -> Result<(), String> {
 }
 
 /// 供 cloud.rs / 遥测读取：只返回「未过期」的 access_token，过期一律给空串。
+/// 访客模式下一律返回空串——访客没有任何身份，不能拿残留令牌去访问管控端。
 pub(crate) fn access_token() -> String {
+    if is_guest() {
+        return String::new();
+    }
     let now = now_ms();
     state()
         .lock()
@@ -204,14 +316,32 @@ pub(crate) fn access_token() -> String {
         .unwrap_or_default()
 }
 
-/// 真实用户（OIDC sub + 展示名）；未登录返回 None，调用方自动回退本机采集。
+/// 真实用户（OIDC sub + 展示名）；未登录或访客模式返回 None，调用方自动回退本机采集。
 pub(crate) fn current_user() -> Option<(String, String)> {
+    if is_guest() {
+        return None;
+    }
     state().lock().ok().and_then(|s| {
         s.tokens
             .as_ref()
             .filter(|t| !t.sub.is_empty())
             .map(|t| (t.sub.clone(), t.user_name.clone()))
     })
+}
+
+/// 当前是否访客模式。所有依赖管控端的功能（工作台、能力上报、反馈、市场、配置同步）
+/// 都以它为准做「快速失败」，不要在各自模块里重复推断登录态。
+pub(crate) fn is_guest() -> bool {
+    state()
+        .lock()
+        .map(|s| s.mode == SessionMode::Guest)
+        .unwrap_or(false)
+}
+
+/// 访客模式下的统一拒绝文案：前端可能直接把这句话展示给用户，
+/// 因此写成完整的中文说明，不需要额外的错误码解析。
+pub(crate) fn guest_blocked_message() -> String {
+    "当前为访客模式：该功能依赖管控端，本地对话不受影响，使用账号登录后即可恢复。".to_string()
 }
 
 fn status() -> SsoStatus {
@@ -226,6 +356,9 @@ fn status() -> SsoStatus {
                 user_name: t.map(|t| t.user_name.clone()).unwrap_or_default(),
                 email: t.map(|t| t.email.clone()).unwrap_or_default(),
                 expires_at: t.map(|t| t.expires_at).unwrap_or(0),
+                mode: s.mode.as_str().to_string(),
+                control_plane_reachable: s.probe.reachable,
+                control_plane_error: s.probe.error.clone(),
             }
         }
         Err(_) => SsoStatus {
@@ -236,6 +369,9 @@ fn status() -> SsoStatus {
             user_name: String::new(),
             email: String::new(),
             expires_at: 0,
+            mode: SessionMode::Account.as_str().to_string(),
+            control_plane_reachable: true,
+            control_plane_error: String::new(),
         },
     }
 }
@@ -247,9 +383,18 @@ pub(crate) fn init(app: &AppHandle) {
     }
     let config = read_config(app);
     let tokens = read_tokens(app);
+    let persisted = read_mode(app);
+    // 有有效令牌就是账号态：访客偏好只是「没有登录态时」的默认去向，
+    // 不能把已登录的用户按上次的访客选择拦在门外。
+    let logged_in = tokens
+        .as_ref()
+        .map(|t| t.expires_at > now_ms())
+        .unwrap_or(false);
+    let mode = if logged_in { SessionMode::Account } else { persisted };
     if let Ok(mut guard) = state().lock() {
         guard.config = config;
         guard.tokens = tokens;
+        guard.mode = mode;
     }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -269,19 +414,29 @@ struct Endpoints {
     end_session: String,
 }
 
-fn http_client() -> Result<reqwest::Client, String> {
+fn http_client_with_timeout(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(timeout)
         .no_proxy()
         .build()
         .map_err(|e| format!("创建 OIDC HTTP 客户端失败：{e}"))
 }
 
+fn http_client() -> Result<reqwest::Client, String> {
+    http_client_with_timeout(Duration::from_secs(15))
+}
+
 /// 只认标准发现文档；校验 issuer 一致，避免被配置到伪冒端点。
 async fn discover(issuer: &str) -> Result<Endpoints, String> {
+    discover_with_timeout(issuer, Duration::from_secs(15)).await
+}
+
+/// 同 `discover`，但可指定超时：启动探测必须比常规请求快得多，
+/// 否则管控端不可达时登录门会长时间停在「检查中」。
+async fn discover_with_timeout(issuer: &str, timeout: Duration) -> Result<Endpoints, String> {
     let base = issuer.trim_end_matches('/');
     let url = format!("{base}/.well-known/openid-configuration");
-    let resp = http_client()?
+    let resp = http_client_with_timeout(timeout)?
         .get(&url)
         .send()
         .await
@@ -310,6 +465,31 @@ async fn discover(issuer: &str) -> Result<Endpoints, String> {
         userinfo: required("userinfo_endpoint")?,
         end_session: doc["end_session_endpoint"].as_str().unwrap_or("").to_string(),
     })
+}
+
+/// 探测管控端是否可达（复用标准发现文档，最短超时）。
+///
+/// 只判「能不能连上」：可达 ≠ 已登录，也 ≠ 账号有权限，登录门只拿它决定
+/// 「展示正常登录表单」还是「提示管控端不可达并给出访客入口」。
+async fn probe_control_plane(issuer: &str) -> ProbeState {
+    match discover_with_timeout(issuer, Duration::from_secs(PROBE_TIMEOUT_SECS)).await {
+        Ok(_) => ProbeState {
+            reachable: true,
+            error: String::new(),
+        },
+        Err(error) => ProbeState {
+            reachable: false,
+            error,
+        },
+    }
+}
+
+/// 记录探测结果，供后续 `sso_get_status`（账号胶囊、设置页）复用，
+/// 避免每次读状态都打一次网络请求。
+fn record_probe(probe: ProbeState) {
+    if let Ok(mut guard) = state().lock() {
+        guard.probe = probe;
+    }
 }
 
 fn random_b64url(bytes: usize) -> Result<String, String> {
@@ -446,6 +626,10 @@ async fn build_token_set(
 
 /// 到期前静默刷新；失败只记录，不强行清空登录态（网络恢复后下一轮会重试）。
 async fn refresh_if_needed(app: &AppHandle) -> Result<(), String> {
+    // 访客模式不持有身份，也没有「续期」的意义：直接跳过，免得白打一轮网络。
+    if is_guest() {
+        return Ok(());
+    }
     // 串行化刷新：后台巡检与 sso_bootstrap 可能同时命中到期窗口，
     // 而 refresh_token 是一次性的，并发会互相作废。
     let _refresh_guard = refresh_lock().lock().await;
@@ -496,10 +680,20 @@ pub(crate) fn sso_get_status(app: AppHandle) -> SsoStatus {
 /// 最后才返回状态。这样「access_token 已过期但 refresh_token 仍有效」会被判为已登录，
 /// 用户无需重新走浏览器授权。刷新失败（IdP 不可达 / refresh 过期）才落到登录页。
 /// 与后台巡检共用 refresh_lock，避免并发消费一次性 refresh_token。
+///
+/// 同时并发探测一次管控端可达性：不可达时登录门会改走「提示 + 访客入口」，
+/// 而不是让用户对着一个永远登不上的表单反复输密码。探测与静默刷新互不依赖，
+/// 用 join 并发跑，两者都不拖慢对方。
 #[tauri::command]
 pub(crate) async fn sso_bootstrap(app: AppHandle) -> SsoStatus {
     init(&app);
-    let _ = refresh_if_needed(&app).await;
+    let issuer = status().issuer;
+    let (_, probe) = tokio::join!(refresh_if_needed(&app), probe_control_plane(&issuer));
+    record_probe(probe);
+    // 静默刷新可能刚把令牌续上：这时按账号态处理，别让上次的访客选择盖过真实登录。
+    if status().logged_in {
+        let _ = set_mode(&app, SessionMode::Account);
+    }
     status()
 }
 
@@ -529,6 +723,38 @@ pub(crate) fn sso_save_config(app: AppHandle, issuer: String, client_id: String)
     if changed {
         set_tokens(&app, None)?;
     }
+    Ok(status())
+}
+
+/// 以访客身份进入客户端。
+///
+/// 语义约定（前端登录门据此设计交互）：
+/// - **必须显式确认**：`confirmed = false` 直接拒绝。访客模式会关掉工作台、能力/Profile
+///   上报、反馈工单、市场目录、配置同步等能力，属于「功能降级」，不能让用户莫名其妙掉进去；
+/// - 只在没有有效登录态时允许：已登录的人没有理由降级成访客，直接报错避免身份错位；
+/// - 不落任何身份信息，只在 `session_mode.json` 记一个 `guest` 偏好，下次启动沿用；
+/// - 立即广播 `sso-state-changed`，登录门与账号胶囊同步刷新。
+#[tauri::command]
+pub(crate) fn sso_enter_guest_mode(app: AppHandle, confirmed: bool) -> Result<SsoStatus, String> {
+    init(&app);
+    if !confirmed {
+        return Err("以访客身份继续需要用户确认。".to_string());
+    }
+    if status().logged_in {
+        return Err("当前已登录账号，无需进入访客模式。".to_string());
+    }
+    set_mode(&app, SessionMode::Guest)?;
+    let _ = app.emit("sso-state-changed", ());
+    Ok(status())
+}
+
+/// 退出访客模式回到登录门：只改会话模式，不动任何令牌（访客本来就没有令牌）。
+/// 前端收到 `sso-state-changed` 后会重新 bootstrap，并按结果弹回登录页。
+#[tauri::command]
+pub(crate) fn sso_exit_guest_mode(app: AppHandle) -> Result<SsoStatus, String> {
+    init(&app);
+    set_mode(&app, SessionMode::Account)?;
+    let _ = app.emit("sso-state-changed", ());
     Ok(status())
 }
 
@@ -662,6 +888,8 @@ pub(crate) async fn sso_login_with_password(
         return Err("OIDC userinfo 未返回 sub，无法确定真实用户。".to_string());
     }
     set_tokens(&app, Some(tokens))?;
+    // 登录成功一律回到账号态：无论上次是不是访客，真实身份优先。
+    set_mode(&app, SessionMode::Account)?;
     let _ = app.emit("sso-state-changed", ());
     Ok(status())
 }
@@ -795,6 +1023,7 @@ pub(crate) async fn sso_login(app: AppHandle) -> Result<SsoStatus, String> {
         return Err("OIDC userinfo 未返回 sub，无法确定真实用户。".to_string());
     }
     set_tokens(&app, Some(tokens))?;
+    set_mode(&app, SessionMode::Account)?;
     // 设置页登录成功后同样通知启动门，主界面无需重启即可放行。
     let _ = app.emit("sso-state-changed", ());
     Ok(status())
@@ -923,5 +1152,53 @@ mod tests {
         );
         assert!(redirect_uri.ends_with(CALLBACK_PATH));
         assert!(redirect_uri.contains(&DIRECT_LOGIN_PORT.to_string()));
+    }
+
+    // ── 访客模式：与前端登录门的契约 ──
+
+    #[test]
+    fn session_mode_serializes_as_lowercase_string() {
+        // 前端按 `mode === "guest"` / `"account"` 判断，序列化结果改名会静默放行错模式。
+        assert_eq!(serde_json::to_string(&SessionMode::Guest).unwrap(), "\"guest\"");
+        assert_eq!(
+            serde_json::to_string(&SessionMode::Account).unwrap(),
+            "\"account\""
+        );
+    }
+
+    #[test]
+    fn session_mode_file_defaults_to_account() {
+        // 老版本客户端没有 session_mode.json，缺字段时必须回落到账号态（弹登录页），
+        // 绝不能默认成访客——那等于绕过统一身份认证。
+        let parsed: SessionModeFile = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.mode, SessionMode::Account);
+        assert_eq!(parsed.version, session_mode_version());
+    }
+
+    #[test]
+    fn session_mode_file_roundtrip_keeps_guest() {
+        let file = SessionModeFile {
+            version: session_mode_version(),
+            mode: SessionMode::Guest,
+        };
+        let json = serde_json::to_string(&file).unwrap();
+        let back: SessionModeFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.mode, SessionMode::Guest);
+    }
+
+    #[test]
+    fn probe_default_is_reachable() {
+        // 未探测时不能把用户直接引向访客：默认按可达处理，正常展示登录表单。
+        let probe = ProbeState::default();
+        assert!(probe.reachable);
+        assert!(probe.error.is_empty());
+    }
+
+    #[test]
+    fn guest_blocked_message_is_user_readable() {
+        let msg = guest_blocked_message();
+        // 这句话会原样出现在 UI 的报错位置，必须说明「为什么不行」和「怎么恢复」。
+        assert!(msg.contains("访客模式"));
+        assert!(msg.contains("登录"));
     }
 }

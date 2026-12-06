@@ -8,6 +8,7 @@
 // 所有云端请求仍走 Rust 的 cloud_capability_get（仅放行 /api/v1/capability 前缀），
 // 不新增 Tauri 命令、不放宽白名单；token 只保存在内存，不落盘。
 import { getCapabilityPushToken, getMarketList, type CatalogItem, type MarketType } from "./marketApi";
+import { isGuestMode } from "./session";
 import { listen, logDebug } from "./tauri";
 
 export const CATALOG_UPDATED_EVENT = "dsh:catalog-updated";
@@ -81,6 +82,9 @@ function emitUpdated(reason: CatalogSnapshotDetail["reason"]): void {
 export async function refreshCatalogSnapshot(
   reason: CatalogSnapshotDetail["reason"] = "manual",
 ): Promise<void> {
+  // 访客模式没有身份，目录接口必然拒绝：直接跳过，别把 5 分钟一次的兜底
+  // 变成持续失败的噪音（登录后 sso-state-changed 会立刻补拉一次）。
+  if (isGuestMode()) return;
   if (refreshInFlight) return;
   refreshInFlight = true;
   try {
@@ -242,6 +246,11 @@ async function connect(): Promise<void> {
   clearReconnectTimer();
   clearTokenRefreshTimer();
   closeSocket();
+  // 访客模式拿不到推送凭证：不建连、不排重连，等 sso-state-changed（登录后）再连。
+  if (isGuestMode()) {
+    logDebug("[catalogSync] 访客模式，跳过实时订阅");
+    return;
+  }
 
   try {
     logDebug("[catalogSync] connect(): 领取推送凭证");

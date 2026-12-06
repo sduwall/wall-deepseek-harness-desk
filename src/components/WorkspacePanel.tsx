@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import type { CloudWorkspace } from "../lib/marketApi";
 import { useHarness } from "../store";
 import { useWorkspaceSwitch } from "../lib/useWorkspaceSwitch";
+import { useSession } from "../lib/session";
 import AssetChips from "./AssetChips";
 import { CompatFixNotice } from "./CompatFixNotice";
+import { GuestNotice } from "./GuestNotice";
 
 /**
  * 工作台（workspace）面板。
@@ -22,6 +24,7 @@ import { CompatFixNotice } from "./CompatFixNotice";
 export default function WorkspacePanel() {
   const { t, state, refreshWorkspaces } = useHarness();
   const { activate, deactivate, busyCode } = useWorkspaceSwitch();
+  const session = useSession();
   const [message, setMessage] = useState<string | null>(null);
   /**
    * 待确认的工作台码。非空表示用户点了「启用」但尚未确认切换，
@@ -91,6 +94,19 @@ function workspaceIconSrc(workspace: CloudWorkspace): string | null {
   const activeLabel = activeWorkspace
     ? activeWorkspace.titleZh || activeWorkspace.workspaceCode
     : activeCode;
+
+  // 访客模式：工作台目录、切换与隔离层物化都要管控端下发数据，整块替换成说明，
+  // 比展示一个永远加载失败的列表更清楚。普通 Profile 模式（本地 dsh）不受影响。
+  if (session.mode === "guest") {
+    return (
+      <section className="settings-page" data-settings-page="workspaces" role="tabpanel">
+        <div className="settings-list">
+          <div className="settings-section-heading">{t("workspaces.title")}</div>
+          <GuestNotice note="工作台目录、启用与切换都由管控端下发，访客模式下不可用；本地 Profile 与对话不受影响。" />
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className="settings-page" data-settings-page="workspaces" role="tabpanel">

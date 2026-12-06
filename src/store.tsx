@@ -23,6 +23,7 @@ import {
   markNoticeReadOnServer,
 } from "./lib/noticeApi";
 import { clientAccessQuery, getWorkspaces, type CloudWorkspace } from "./lib/marketApi";
+import { isGuestMode, GUEST_BLOCKED_MESSAGE } from "./lib/session";
 import {
   capabilityApi,
   normalizeCapVersion,
@@ -716,11 +717,20 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   function openFeedback(): void {
+    // 反馈走管控端工单（要带身份和附件）：访客下直接提示，不打开空面板。
+    if (isGuestMode()) {
+      setToast(GUEST_BLOCKED_MESSAGE, false);
+      return;
+    }
     patch({ feedbackOpen: true, settingsOpen: false, logsOpen: false, compatFixOpen: false, recipesOpen: false, pluginCenterOpen: false, capabilityOpen: false });
   }
 
   // 我的版本修正工单：独立入口，列出本机上报过的全部工单（分页），可直接撤单。
   function openCompatFixes(): void {
+    if (isGuestMode()) {
+      setToast(GUEST_BLOCKED_MESSAGE, false);
+      return;
+    }
     patch({ compatFixOpen: true, settingsOpen: false, logsOpen: false, feedbackOpen: false, recipesOpen: false, pluginCenterOpen: false, capabilityOpen: false, notificationCenterOpen: false });
   }
 
@@ -745,12 +755,21 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
 
   // C3 能力生态分析：打开分析看板面板。
   function openCapabilityAnalytics(): void {
+    if (isGuestMode()) {
+      setToast(GUEST_BLOCKED_MESSAGE, false);
+      return;
+    }
     patch({ capabilityOpen: true, compatFixOpen: false });
   }
 
   // 插件中心：原「插件管理」与「插件市场」融合为一个面板，两个 tab 共享已装列表。
   // 保留 openMarket / openPlugins 两个旧入口，分别定位到对应 tab。
   function openMarket(): void {
+    // 市场目录与在线安装都依赖管控端；访客下提示，但「已装 / 本地安装」仍可进。
+    if (isGuestMode()) {
+      setToast(GUEST_BLOCKED_MESSAGE, false);
+      return;
+    }
     patch({ pluginCenterOpen: true, pluginCenterTab: "market", compatFixOpen: false });
   }
 
@@ -1468,6 +1487,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
    * 会出现「面板已切换、胶囊仍显示普通 Profile」的不一致。
    */
   const refreshWorkspaces = useCallback(async (): Promise<void> => {
+    // 工作台目录来自管控端：访客模式没有身份，直接给出空列表 + 错误态，
+    // 让面板显示「访客模式下不可用」，而不是等一次注定失败的请求。
+    if (isGuestMode()) {
+      patch({ workspaces: [], workspacesLoading: false, workspacesError: true });
+      return;
+    }
     patch({ workspacesLoading: true, workspacesError: false });
     try {
       const list = await getWorkspaces();
@@ -1526,6 +1551,11 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     const empty: CapabilitySnapshotReport = {
       ok: false, profile, itemCount: 0, pluginCount: 0, skillCount: 0, skipped: 0,
     };
+    // 能力/Profile 上报需要真实身份（服务端按 sub 归属）：访客直接返回失败态，
+    // 不再做本地清单枚举这种无意义的准备工作。
+    if (isGuestMode()) {
+      return { ...empty, error: "访客模式下不上报能力：登录账号后自动恢复" };
+    }
     if (!profileName) return { ...empty, error: "未选择 Profile" };
     try {
       const disabled = new Set(override?.disabledPluginIds ?? s.workspaceDisabledPluginIds);

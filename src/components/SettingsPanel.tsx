@@ -1,7 +1,9 @@
 import { useState, useEffect } from "react";
 import { useHarness } from "../store";
 import { formatLoginError } from "../lib/ssoErrors";
+import { useSession } from "../lib/session";
 import WorkspacePanel from "./WorkspacePanel";
+import { GuestNotice } from "./GuestNotice";
 
 interface CloudConfigView {
   baseUrl: string;
@@ -26,6 +28,10 @@ interface SsoStatus {
   email: string;
   /** access_token 过期时间，毫秒 epoch */
   expiresAt: number;
+  /** "account" | "guest"：访客模式下不发令牌，但会保留本页配置编辑能力。 */
+  mode: "account" | "guest";
+  controlPlaneReachable: boolean;
+  controlPlaneError: string;
 }
 
 interface CloudStatus {
@@ -714,6 +720,10 @@ function ProfilesTab() {
 
 function CloudTab() {
   const { state, t, call, configSyncUpload, configSyncDownload, fetchDeviceId } = useHarness();
+  // 访客模式：云端地址/SSO 地址仍可编辑（改地址是本地行为），
+  // 但连接测试、跨设备同步、遥测开关这些需要身份的动作要禁用并表示原因。
+  const session = useSession();
+  const guest = session.mode === "guest";
   const [baseUrl, setBaseUrl] = useState("");
   const [status, setStatus] = useState<CloudStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -891,6 +901,9 @@ function CloudTab() {
       <div className="settings-list">
         <div className="settings-section-heading">{t("cloud.title")}</div>
         <p className="setting-note">{t("cloud.sectionDesc")}</p>
+        {guest ? (
+          <GuestNotice note="跨设备同步、连接测试、遥测与会话上报都需要账号身份；云端地址与 OIDC 配置仍可在本页修改，登录后自动生效。" />
+        ) : null}
         <div className="settings-group">
           <label className="setting-row">
             <span>
@@ -919,7 +932,8 @@ function CloudTab() {
               <button
                 className="toolbar-button"
                 id="cloud-test-button"
-                disabled={busy}
+                disabled={busy || guest}
+                title={guest ? "访客模式下不可用" : undefined}
                 onClick={() => void testConnection()}
               >
                 {t("cloud.testConnection")}
@@ -998,7 +1012,9 @@ function CloudTab() {
               <small>
                 {ssoStatus && ssoStatus.loggedIn
                   ? `已登录：${ssoStatus.userName || ssoStatus.sub} · ${ssoStatus.email} · 过期时间 ${new Date(ssoStatus.expiresAt).toLocaleString()}`
-                  : "未登录"}
+                  : guest
+                    ? "访客模式（无身份；本地对话可用，管控端功能需登录后恢复）"
+                    : "未登录"}
               </small>
             </span>
           </div>
@@ -1113,7 +1129,8 @@ function CloudTab() {
             <button
               className="toolbar-button"
               id="sync-upload-button"
-              disabled={busy}
+              disabled={busy || guest}
+              title={guest ? "访客模式下不可用" : undefined}
               onClick={() => void handleSyncUpload()}
             >
               {t("cloud.sync.backup")}
@@ -1121,7 +1138,8 @@ function CloudTab() {
             <button
               className="toolbar-button"
               id="sync-download-button"
-              disabled={busy}
+              disabled={busy || guest}
+              title={guest ? "访客模式下不可用" : undefined}
               onClick={() => void handleSyncDownload()}
             >
               {t("cloud.sync.restore")}

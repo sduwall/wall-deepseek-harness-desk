@@ -69,6 +69,8 @@ fn main() {
             "sso_login",
             "sso_login_with_password",
             "sso_logout",
+            "sso_enter_guest_mode",
+            "sso_exit_guest_mode",
             "cloud_status",
             "cloud_release_latest",
             "cloud_release_list",

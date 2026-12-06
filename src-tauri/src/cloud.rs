@@ -675,6 +675,11 @@ pub(crate) async fn cloud_get_optional<T: DeserializeOwned>(
     path: &str,
     query: &[(&str, &str)],
 ) -> Result<Option<T>, String> {
+    // 访客模式没有身份，管控端必然拒绝：在这里快速失败，
+    // 不让每个入口各自等满 10 秒超时，也不让无意义的 401 噪音刷日志。
+    if crate::sso::is_guest() {
+        return Err(crate::sso::guest_blocked_message());
+    }
     let url = build_cloud_url(&config.base_url, path, query)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -743,6 +748,9 @@ pub(crate) async fn cloud_post<T: DeserializeOwned>(
     path: &str,
     body: serde_json::Value,
 ) -> Result<T, String> {
+    if crate::sso::is_guest() {
+        return Err(crate::sso::guest_blocked_message());
+    }
     let base = config.base_url.trim_end_matches('/');
     let url = format!("{base}{path}");
     let client = reqwest::Client::builder()
@@ -782,6 +790,9 @@ pub(crate) async fn cloud_post_optional<T: DeserializeOwned>(
     path: &str,
     body: serde_json::Value,
 ) -> Result<Option<T>, String> {
+    if crate::sso::is_guest() {
+        return Err(crate::sso::guest_blocked_message());
+    }
     let base = config.base_url.trim_end_matches('/');
     let url = format!("{base}{path}");
     let client = reqwest::Client::builder()
@@ -819,6 +830,9 @@ pub(crate) async fn cloud_get<T: DeserializeOwned>(
     path: &str,
     query: &[(&str, &str)],
 ) -> Result<T, String> {
+    if crate::sso::is_guest() {
+        return Err(crate::sso::guest_blocked_message());
+    }
     let url = build_cloud_url(&config.base_url, path, query)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -1232,6 +1246,11 @@ pub(crate) async fn cloud_track_config(app: &AppHandle) -> Result<TrackConfigVie
 /// 关掉的那一路不发 LOGIN/HEARTBEAT，另一路的 `app_launch` 照常上报。
 /// 在 Tauri 异步运行时中 spawn，失败仅记录。
 pub(crate) async fn run_telemetry_session(app: AppHandle) {
+    // 访客模式下没有上报身份：连会话/埋点线程都不启动，
+    // 避免心跳循环每 5 分钟打一次注定失败的请求。
+    if crate::sso::is_guest() {
+        return;
+    }
     let cfg = load_cloud_config(&app);
     let base_ok = !cfg.base_url.trim().is_empty();
     let session_on = cfg.session_report_enabled && base_ok;
@@ -1280,6 +1299,16 @@ pub(crate) async fn run_telemetry_session(app: AppHandle) {
 
 #[tauri::command]
 pub(crate) async fn cloud_status(app: AppHandle) -> CloudStatusView {
+    // 访客模式：后端连通性对用户没有意义（连上了也用不了），直接把原因说清楚，
+    // 设置页据此显示「访客模式」而不是一个误导性的「连接失败」。
+    if crate::sso::is_guest() {
+        return CloudStatusView {
+            reachable: false,
+            authed: false,
+            message: crate::sso::guest_blocked_message(),
+            latest_version: None,
+        };
+    }
     let cfg = load_cloud_config(&app);
     match cloud_post::<ReleaseNote>(&cfg, "/api/v1/client/release/latest", serde_json::json!({})).await {
         Ok(note) => CloudStatusView {

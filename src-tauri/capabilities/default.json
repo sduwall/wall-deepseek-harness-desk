@@ -63,6 +63,8 @@
     "allow-sso-login",
     "allow-sso-login-with-password",
     "allow-sso-logout",
+    "allow-sso-enter-guest-mode",
+    "allow-sso-exit-guest-mode",
     "allow-cloud-status",
     "allow-cloud-release-latest",
     "allow-cloud-release-list",

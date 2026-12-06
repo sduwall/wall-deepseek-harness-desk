@@ -442,6 +442,11 @@ button:disabled {
   text-transform: uppercase;
 }
 
+/* 访客头像：用中性灰绿与真实账号区分，避免误认成某个登录用户。 */
+.account-chip-avatar.guest {
+  background: #6b7a72;
+}
+
 .account-chip-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3409,6 +3414,159 @@ button:disabled {
   color: var(--muted);
   font-size: 11px;
   line-height: 1.6;
+}
+
+/* ── 登录门：管控端不可达 + 访客入口 ── */
+.sso-gate-offline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 16px;
+  padding: 11px 13px;
+  border: 1px solid var(--separator);
+  border-left: 3px solid var(--danger);
+  border-radius: 7px;
+  background: var(--window);
+  text-align: left;
+}
+.sso-gate-offline strong {
+  color: var(--ink);
+  font-size: 12px;
+}
+.sso-gate-offline-detail {
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.55;
+  word-break: break-all;
+}
+.sso-gate-guest-link {
+  display: block;
+  margin: 10px auto 0;
+  padding: 4px 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.sso-gate-guest-link:hover {
+  color: var(--accent);
+}
+.sso-gate-guest-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ── 访客确认弹窗：盖在登录门之上 ── */
+.guest-confirm-backdrop {
+  position: fixed;
+  z-index: 50;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.45);
+}
+.guest-confirm-card {
+  width: min(460px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 24px 24px 20px;
+  border: 1px solid var(--separator);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  text-align: left;
+}
+.guest-confirm-card h2 {
+  margin: 0 0 10px;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 700;
+}
+.guest-confirm-intro {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.guest-confirm-list {
+  margin: 0 0 14px;
+  padding-left: 18px;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.75;
+}
+.guest-confirm-list.available {
+  color: var(--green);
+}
+.guest-confirm-note {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.guest-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* ── 设置页 / 面板内的访客占位块 ── */
+.guest-notice {
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--separator);
+  border-left: 3px solid var(--accent);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.guest-notice-title {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--ink);
+  font-size: 13px;
+}
+.guest-notice-note {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.guest-notice-note.muted {
+  color: var(--danger);
+  font-size: 11px;
+  word-break: break-all;
+}
+.guest-notice-columns {
+  display: flex;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+.guest-notice-columns > div {
+  flex: 1 1 180px;
+  min-width: 160px;
+}
+.guest-notice-heading {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.guest-notice-columns .guest-confirm-list {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.guest-notice-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
 }
 
 /* ── 意见反馈面板：提交 / 我的反馈 / 聊天记录 ── */

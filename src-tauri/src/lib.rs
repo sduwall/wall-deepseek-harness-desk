@@ -298,6 +298,8 @@ pub fn run() {
             sso::sso_login,
             sso::sso_login_with_password,
             sso::sso_logout,
+            sso::sso_enter_guest_mode,
+            sso::sso_exit_guest_mode,
             cloud::cloud_status,
             cloud::cloud_release_latest,
             cloud::cloud_release_list,

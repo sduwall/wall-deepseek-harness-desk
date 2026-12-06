@@ -14,6 +14,7 @@ import {
   type NoticePushMessage,
 } from "./catalogSync";
 import { fetchNoticeFeed, getNoticeClientId, type CloudNotice } from "./noticeApi";
+import { isGuestMode } from "./session";
 import { logDebug } from "./tauri";
 
 const CURSOR_PREFIX = "dsh.notice.cursor.";
@@ -132,6 +133,8 @@ export function startNoticeSync(push: (input: NoticePushInput) => void): () => v
 
   async function poll(): Promise<void> {
     if (stopped) return;
+    // 访客模式拉不到服务端通知（没有身份）：保留本地通知中心，跳过云端轮询。
+    if (isGuestMode()) return;
     if (!clientId) {
       clientId = await getNoticeClientId();
       // 取不到本机标识也照样拉：Rust 会用本机 MAC/设备 ID 兜底补 clientId，
