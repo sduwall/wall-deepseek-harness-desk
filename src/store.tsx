@@ -1040,7 +1040,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     try {
       const runtime = (await call("install_runtime")) as RuntimeStatus;
       patch({ runtime });
-      setToast(t("toast.runtimeInstalled"));
+      // 只有系统 dsh 在跑时，装完内置还需要重启 Harness 才会真的切过去，
+      // 否则用户会以为「装了但没生效」。
+      const switched = runtime.source === "bundled" && stateRef.current.status?.running === true;
+      setToast(t(switched ? "toast.runtimeInstalledRestart" : "toast.runtimeInstalled"));
     } catch (error) {
       setState((prev) => ({
         ...prev,
@@ -1050,7 +1053,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       }));
       setToast(errorMessage(error), true);
     } finally {
-      patch({ busy: false, busyOperation: null });
+      patch({ busy: false, busyOperation: null, updateProgress: null });
       await refreshRuntime();
       await refreshStatus();
     }
@@ -1918,6 +1921,18 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
               title: progress.error ? t("update.dsh.failed") : t("update.dsh.title"),
               message: progress.message ?? "",
               fraction: progress.fraction,
+              done: progress.done === true,
+              error: progress.error,
+            });
+            if (progress.error) setToast(progress.error, true);
+          }
+          // 安装内置 dsh 走的是同一条 runtime-progress 通道：不映射到进度卡片的话，
+          // 用户只看到一个按钮变成「安装中…」，不知道在下载 Node.js 还是卡住了。
+          if (s.busyOperation === "runtime-install") {
+            setUpdateProgress({
+              title: progress.error ? t("runtime.installFailed") : t("runtime.installingTitle"),
+              message: progress.message ?? "",
+              fraction: progress.fraction ?? 0,
               done: progress.done === true,
               error: progress.error,
             });

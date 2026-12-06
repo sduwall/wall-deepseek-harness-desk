@@ -240,7 +240,9 @@ pub(crate) const HARNESS_BRAND_SCRIPT: &str = r#"
 
 pub(crate) const NODE_VERSION: &str = "24.19.0";
 
-pub(crate) const DSH_VERSION: &str = "0.1.2-rc.1";
+/// 内置 dsh 的兜底版本：仅在查不到 npm 最新版时使用（正常走
+/// `resolve_bundled_dsh_version`）。保持与 npm latest 同步，避免兜底装到远古版本。
+pub(crate) const DSH_VERSION: &str = "0.2.2-rc.5";
 
 pub(crate) const DSH_PACKAGE: &str = "@deepseek-ai/dsh";
 

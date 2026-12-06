@@ -36,7 +36,7 @@ expect(
   "非内置时缺少来源说明块",
 );
 expect(
-  settings.includes("内置 dsh 尚未安装") && settings.includes("不会改动这一份"),
+  settings.includes("内置 dsh 尚未安装") && settings.includes("不会改动现在用的这一份"),
   "说明块没有讲清「只作用于内置 dsh，不动系统那份」",
 );
 expect(

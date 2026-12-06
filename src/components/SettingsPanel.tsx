@@ -285,7 +285,7 @@ function UpdateProgressCard() {
 }
 
 function UpdatesTab() {
-  const { state, t, call, checkAppUpdate, installAppUpdate, checkDshUpdate, installDshUpdate, setUpdateSourceProvider, setUpdateSourceMirror, setAutoCheckApp, setAutoCheckDsh, setAutoInstallDsh, setAutoCheckInterval } =
+  const { state, t, call, checkAppUpdate, installAppUpdate, checkDshUpdate, installDshUpdate, installRuntime, setUpdateSourceProvider, setUpdateSourceMirror, setAutoCheckApp, setAutoCheckDsh, setAutoInstallDsh, setAutoCheckInterval } =
     useHarness();
   const app = state.appUpdate;
   const updateSourceLabel = app?.source === "cloud"
@@ -301,6 +301,11 @@ function UpdatesTab() {
   const sourceTag = dshSourceTag(runtimeSource, en);
   const effectiveVersion = dsh?.current_version || state.runtime?.version || "";
   const usingNonBundled = state.runtime?.available === true && runtimeSource !== "bundled";
+  // 内置 dsh 是否已装，看 bundled_version 而不是 source：只有系统 dsh 时 source 是
+  // system，但内置其实没装，安装入口不能跟着消失（此前高级页就是这么消失的）。
+  const bundledVersion = state.runtime?.bundled_version || "";
+  const bundledInstalled = bundledVersion !== "";
+  const installingBundled = state.runtime?.installing === true || state.busyOperation === "runtime-install";
   const appAvailable = app?.available === true;
   const dshAvailable = dsh?.available === true;
   const source = state.updateSource;
@@ -498,9 +503,13 @@ function UpdatesTab() {
         <div className="settings-section-heading">{t("updates.section.dsh")}</div>
         {usingNonBundled ? (
           <p className="setting-note update-source-note" id="dsh-source-note">
-            {en
-              ? `The active dsh comes from ${sourceTag || "elsewhere"} (${effectiveVersion || "unknown version"}); the bundled dsh is not installed. Checks and installs below only affect the bundled copy and never modify that one.`
-              : `当前生效的是${sourceTag || "外部"}的 dsh（${effectiveVersion || "版本未知"}），内置 dsh 尚未安装。下面只检查与安装内置 dsh，不会改动这一份。`}
+            {bundledInstalled
+              ? en
+                ? `The active dsh comes from ${sourceTag} (${effectiveVersion || "unknown version"}); bundled dsh ${bundledVersion} is installed. Tick "Prefer the bundled runtime" in Advanced to switch to it.`
+                : `当前生效的是${sourceTag}的 dsh（${effectiveVersion || "版本未知"}），内置 dsh ${bundledVersion} 已安装。到「高级」页勾选「优先使用内置运行时」即可切换。`
+              : en
+                ? `The active dsh comes from ${sourceTag || "elsewhere"} (${effectiveVersion || "unknown version"}); the bundled dsh is not installed. "Install bundled dsh" below downloads Node.js + dsh and never touches the one you are using.`
+                : `当前生效的是${sourceTag || "外部"}的 dsh（${effectiveVersion || "版本未知"}），内置 dsh 尚未安装。点下面的「安装内置 dsh」会下载 Node.js + dsh，不会改动现在用的这一份。`}
           </p>
         ) : null}
         <div className="settings-group">
@@ -523,6 +532,18 @@ function UpdatesTab() {
               </span>
             </div>
             <div className="setting-actions">
+              {/* 内置 dsh 没装时，这里必须能一键安装：此前只有一个「检查更新」，
+                  在有系统 dsh 的机器上「安装运行时」按钮也被隐藏，用户无处可点。 */}
+              {!bundledInstalled ? (
+                <button
+                  className="primary-button compact-button"
+                  id="install-bundled-dsh-button"
+                  disabled={state.busy || installingBundled}
+                  onClick={() => void installRuntime()}
+                >
+                  {installingBundled ? t("updates.installBundledDshBusy") : t("updates.installBundledDsh")}
+                </button>
+              ) : null}
               <button className="toolbar-button" id="check-dsh-update-button" disabled={state.busy || state.dshUpdateChecking || state.runtime?.available !== true} onClick={() => void checkDshUpdate(false, true)}>
                 {state.dshUpdateChecking ? t("common.checking") : t("updates.checkDsh")}
               </button>
@@ -1385,10 +1406,12 @@ function AdvancedTab() {
               <small id="settings-runtime-path">{state.runtime?.runtime_root || state.runtime?.path || state.runtime?.message || t("runtime.pathDefault")}</small>
             </span>
             <div className="setting-actions">
+              {/* 只有「内置 dsh 已装」才隐藏；用 available 判断会让系统 dsh 顶替它，
+                  导致真正想装内置的用户看不到按钮。 */}
               <button
                 className="toolbar-button hidden"
                 id="runtime-install-button"
-                style={state.runtime?.available && !state.runtime?.installing ? { display: "none" } : undefined}
+                style={state.runtime?.bundled_version && state.runtime?.installing !== true ? { display: "none" } : undefined}
                 disabled={state.busy || state.runtime?.installing === true}
                 onClick={() => void installRuntime()}
               >

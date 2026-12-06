@@ -943,17 +943,8 @@ pub(crate) async fn install_app_update_inner(
 }
 
 
-pub(crate) async fn check_dsh_update_inner(app: &AppHandle) -> Result<DshUpdateStatus, String> {
-    let current_version = managed_dsh_version(Some(app));
-    if current_version.is_none() {
-        return Ok(DshUpdateStatus {
-            managed: false,
-            current_version: None,
-            latest_version: None,
-            available: false,
-            status: "尚未安装内置 dsh，完成一键安装后可检查更新。".to_string(),
-        });
-    }
+/// 向 npm 查询 dsh 的最新发布版本（latest 与 next 取较新者）。
+pub(crate) async fn latest_published_dsh_version() -> Result<String, String> {
     let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
     let client = outbound_http_client(Duration::from_secs(20), &user_agent, false)
         .map_err(|error| format!("创建 dsh 更新检查客户端失败：{error}"))?;
@@ -969,7 +960,7 @@ pub(crate) async fn check_dsh_update_inner(app: &AppHandle) -> Result<DshUpdateS
         .json::<NpmMetadata>()
         .await
         .map_err(|error| format!("解析 dsh 更新信息失败：{error}"))?;
-    let latest = newest_published_version(
+    newest_published_version(
         metadata
             .dist_tags
             .latest
@@ -981,7 +972,33 @@ pub(crate) async fn check_dsh_update_inner(app: &AppHandle) -> Result<DshUpdateS
             .filter(|version| !version.is_empty())
             .as_deref(),
     )
-    .ok_or("npm 未返回 dsh 的可用版本（latest/next）。")?;
+    .ok_or_else(|| "npm 未返回 dsh 的可用版本（latest/next）。".to_string())
+}
+
+
+/// 「安装内置 dsh」要装的版本：优先取 npm 最新，查不到才退回随包常量。
+///
+/// 不能只用 DSH_VERSION：那个常量是发版时写死的（本仓库停在 0.1.2-rc.1），
+/// 拿它装内置 dsh 会把用户按到几个月前的版本上，甚至比系统 dsh 还旧。
+pub(crate) async fn resolve_bundled_dsh_version() -> String {
+    latest_published_dsh_version()
+        .await
+        .unwrap_or_else(|_| DSH_VERSION.to_string())
+}
+
+
+pub(crate) async fn check_dsh_update_inner(app: &AppHandle) -> Result<DshUpdateStatus, String> {
+    let current_version = managed_dsh_version(Some(app));
+    if current_version.is_none() {
+        return Ok(DshUpdateStatus {
+            managed: false,
+            current_version: None,
+            latest_version: None,
+            available: false,
+            status: "尚未安装内置 dsh，点击上方「安装内置 dsh」装好后即可检查更新。".to_string(),
+        });
+    }
+    let latest = latest_published_dsh_version().await?;
     let current = current_version.unwrap_or_default();
     let available = is_newer_version(&latest, &current);
     Ok(DshUpdateStatus {

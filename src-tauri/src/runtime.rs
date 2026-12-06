@@ -100,6 +100,7 @@ pub(crate) fn runtime_status_snapshot(app: &AppHandle, state: &HarnessState) -> 
         node_version,
         source,
         managed,
+        bundled_version: managed_dsh_version(Some(app)),
         runtime_root: preferred_runtime_root(app).to_string_lossy().into_owned(),
         logs_directory: logs_directory(app).to_string_lossy().into_owned(),
         path: command.map(|command| command.program.to_string_lossy().into_owned()),
@@ -499,7 +500,10 @@ pub(crate) fn install_dsh_package(
 
 
 pub(crate) async fn install_runtime_inner(app: &AppHandle, state: &HarnessState) -> Result<(), String> {
-    if dsh_command(app).is_some() {
+    // 只有「内置 dsh 已装好」才值得跳过。这里原先用 dsh_command().is_some()，
+    // 只要有系统 PATH / DSH_BIN 的 dsh 就会直接返回 Ok —— 于是在只装了系统 dsh
+    // 的机器上，「安装内置 dsh」永远是个空操作：界面提示成功，实际什么都没装。
+    if managed_dsh_version(Some(app)).is_some() {
         return Ok(());
     }
     if state.runtime_installing.swap(true, Ordering::AcqRel) {
@@ -526,7 +530,10 @@ pub(crate) async fn install_runtime_inner(app: &AppHandle, state: &HarnessState)
         let archive = staging.join(&distribution.archive_name);
         let extraction = staging.join("node-extracted");
         let node_root = runtime_root.join("node").join(NODE_VERSION);
-        let dsh_root = runtime_root.join("dsh").join(DSH_VERSION);
+        // 内置 dsh 的目标版本按 npm 最新解析：随包常量 DSH_VERSION 只在查询失败时兜底，
+        // 否则「安装内置 dsh」会装到一个比系统 dsh 还旧的版本。
+        let dsh_version = resolve_bundled_dsh_version().await;
+        let dsh_root = runtime_root.join("dsh").join(&dsh_version);
 
         fs::create_dir_all(&staging).map_err(|error| format!("创建运行时目录失败：{error}"))?;
         fs::create_dir_all(runtime_root.join("node"))
@@ -573,12 +580,12 @@ pub(crate) async fn install_runtime_inner(app: &AppHandle, state: &HarnessState)
             emit_runtime_progress(
                 app,
                 state,
-                format!("正在安装 Wall Harness {DSH_VERSION}…"),
+                format!("正在安装 Wall Harness {dsh_version}…"),
                 Some(0.78),
                 false,
                 None,
             );
-            install_dsh_package(app, state, &node_root, &dsh_staging, DSH_VERSION)?;
+            install_dsh_package(app, state, &node_root, &dsh_staging, &dsh_version)?;
             emit_runtime_progress(
                 app,
                 state,

@@ -29,6 +29,12 @@ export interface RuntimeStatus {
   source?: RuntimeSource;
   /** source === "bundled" 的派生标记 */
   managed?: boolean;
+  /**
+   * 已安装的内置 dsh 版本（与当前生效来源无关），未安装时为空。
+   * 「安装内置 dsh」入口用它判断，而不是用 source —— 只有系统 dsh 时
+   * source 是 system，但内置确实没装，入口不能消失。
+   */
+  bundled_version?: string | null;
   runtime_root?: string;
   path?: string;
   message?: string;

@@ -156,6 +156,11 @@ pub(crate) struct RuntimeStatus {
     pub(crate) source: RuntimeSource,
     /// 当前 dsh 是否为应用托管（source == bundled）的派生标记，便于前端快速判断。
     pub(crate) managed: bool,
+    /// 已安装的内置 dsh 版本（与当前生效来源无关），未安装时为空。
+    /// 「安装内置 dsh」入口据此判断是否需要安装 —— 系统 PATH / DSH_BIN 里有 dsh
+    /// 并不代表内置已安装，用 source 判断会让入口在只有系统 dsh 的机器上消失。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bundled_version: Option<String>,
     pub(crate) runtime_root: String,
     pub(crate) logs_directory: String,
     #[serde(skip_serializing_if = "Option::is_none")]
