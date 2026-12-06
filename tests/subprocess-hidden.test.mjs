@@ -41,6 +41,20 @@ expect(
   "CREATE_NO_WINDOW 的取值应为 0x0800_0000",
 );
 
+// 隐藏窗口的实现必须落在真正的 Command::new 上：
+// util.rs 里只允许有这一处裸调用；批量替换曾把它换成 hidden_command 自身，
+// 造成无限递归（rustc 只给 warning，运行时一调就栈溢出）。
+const rawCalls = util.split("\n").filter((line) => !line.trimStart().startsWith("//") && line.includes("Command::new("));
+expect(rawCalls.length === 1, `util.rs 应只有 hidden_command 里的一处 Command::new，实际 ${rawCalls.length} 处`);
+const bodyStart = util.indexOf("pub(crate) fn hidden_command(");
+const bodyFromSignature = util.indexOf("\n", bodyStart);
+const body = util.slice(bodyFromSignature, util.indexOf("\n}", bodyFromSignature));
+expect(body.includes("Command::new(program)"), "hidden_command 没有真正创建 Command");
+expect(
+  !body.replace("Command::new(program)", "").includes("hidden_command("),
+  "hidden_command 内部又调用了 hidden_command（无限递归）",
+);
+
 if (problems.length) {
   for (const p of problems) console.error(`✗ ${p}`);
   process.exit(1);

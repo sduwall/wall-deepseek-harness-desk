@@ -84,7 +84,7 @@ pub(crate) fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
 /// `spawn`/`output` 前手动加，是为了避免新写的调用点漏掉——漏一个就闪一次黑框。
 pub(crate) fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
-    let mut command = hidden_command(program);
+    let mut command = Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
