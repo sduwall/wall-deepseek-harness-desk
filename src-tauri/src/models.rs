@@ -161,6 +161,13 @@ pub(crate) struct RuntimeStatus {
     /// 并不代表内置已安装，用 source 判断会让入口在只有系统 dsh 的机器上消失。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bundled_version: Option<String>,
+    /// 内置 dsh 的兼容区间（由客户端维护，见 config.rs）：前端在「安装内置 dsh」
+    /// 旁边直接告诉用户能装哪些版本，而不是等装完才发现版本不对。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bundled_compatible_line: Option<String>,
+    /// 兼容区间的版本下界，与 bundled_compatible_line 合起来才是完整口径。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bundled_compatible_min: Option<String>,
     pub(crate) runtime_root: String,
     pub(crate) logs_directory: String,
     #[serde(skip_serializing_if = "Option::is_none")]

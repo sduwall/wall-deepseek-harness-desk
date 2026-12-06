@@ -559,6 +559,14 @@ function UpdatesTab() {
               </button>
             </div>
           </div>
+          {/* 兼容口径写在安装按钮正下方：让「点安装前就知道会装哪个版本」成立，
+              而不是等装完才发现 npm 上的最新版客户端根本不认。 */}
+          <p className="dsh-compat-note" id="dsh-compat-note">
+            {t("updates.dshCompatNote", {
+              line: state.runtime?.bundled_compatible_line || "0.2.x",
+              min: state.runtime?.bundled_compatible_min || "0.2.2-rc.5",
+            })}
+          </p>
           <label className="setting-row">
             <span>
               <strong>{t("updates.autoCheckDsh")}</strong>

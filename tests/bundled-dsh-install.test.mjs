@@ -78,19 +78,19 @@ for (const key of ["updates.installBundledDsh", "updates.installBundledDshBusy",
   expect(hits === 2, `i18n 键 ${key} 出现 ${hits} 次（中英各一，应为 2）`);
 }
 
-// ── 6. 装哪个版本：按 npm 最新解析，不能拿随包常量 → 会装成远古版本 ──
+// ── 6. 装哪个版本：按 npm 上「兼容」的最新版解析，不能拿随包常量 → 会装成远古版本 ──
 const updateRs = read("src-tauri", "src", "update.rs");
 const configRs = read("src-tauri", "src", "config.rs");
 expect(
-  updateRs.includes("pub(crate) async fn resolve_bundled_dsh_version()"),
-  "缺少 resolve_bundled_dsh_version：安装内置 dsh 时没有按 npm 最新解析版本",
+  updateRs.includes("pub(crate) async fn resolve_bundled_dsh_target()"),
+  "缺少 resolve_bundled_dsh_target：安装内置 dsh 时没有按 npm 解析版本",
 );
 expect(
-  /newest_published_version\([\s\S]{0,400}?ok_or_else/.test(updateRs),
-  "latest_published_dsh_version 没有兜底错误文案",
+  /fn published_dsh_versions[\s\S]{0,2400}?npm 未返回 dsh 的可用版本/.test(updateRs),
+  "published_dsh_versions 没有兜底错误文案",
 );
 expect(
-  runtimeRs.includes("let dsh_version = resolve_bundled_dsh_version()"),
+  runtimeRs.includes("let dsh_version = target.version.clone()"),
   "install_runtime_inner 没有按解析出的版本安装 dsh",
 );
 expect(

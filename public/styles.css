@@ -1559,6 +1559,15 @@ button:disabled {
   line-height: 1.6;
 }
 
+/* 内置 dsh 的兼容口径说明：紧贴在安装按钮下方说明「会装哪些版本」。
+   在 .settings-group（overflow: hidden）里面，所以不能用 setting-note 的负上边距。 */
+.dsh-compat-note {
+  margin: 8px 3px 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
 /* dsh 版本下方的来源徽标：内置 / 系统 PATH / DSH_BIN。
    必须独立成行 —— 塞进 .setting-info-grid strong 会被 nowrap + ellipsis 裁掉，
    实际显示成「系统 PA…」。 */

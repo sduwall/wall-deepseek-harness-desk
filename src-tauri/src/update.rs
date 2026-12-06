@@ -17,6 +17,10 @@ use crate::cloud::{cloud_post_optional, load_cloud_config, new_message_id, Cloud
 pub(crate) struct NpmMetadata {
     #[serde(rename = "dist-tags")]
     pub(crate) dist_tags: NpmDistTags,
+    /// 已发布的全部版本号。只用来做兼容过滤与「有更新但不兼容」的提示，
+    /// 版本对象本身不读（用 npm 的精简元数据，这里也只是一个空壳对象）。
+    #[serde(default)]
+    pub(crate) versions: serde_json::Map<String, serde_json::Value>,
 }
 
 
@@ -943,13 +947,26 @@ pub(crate) async fn install_app_update_inner(
 }
 
 
-/// 向 npm 查询 dsh 的最新发布版本（latest 与 next 取较新者）。
-pub(crate) async fn latest_published_dsh_version() -> Result<String, String> {
+/// 兼容区间的中文说明，用于进度、状态与错误文案（口径只在这里拼一次）。
+pub(crate) fn dsh_compat_description() -> String {
+    format!(
+        "dsh 兼容区间 {} 线（≥ {}）",
+        DSH_COMPATIBLE_LINE, DSH_COMPATIBLE_MIN
+    )
+}
+
+
+/// 向 npm 查询 dsh 已发布的全部版本号（含 latest / next 指向的版本）。
+///
+/// 请求精简元数据（`application/vnd.npm.install-v1+json`）：完整文档带着每个
+/// 版本的文件清单，响应能大出两个数量级，这里只需要版本号。
+pub(crate) async fn published_dsh_versions() -> Result<Vec<String>, String> {
     let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
     let client = outbound_http_client(Duration::from_secs(20), &user_agent, false)
         .map_err(|error| format!("创建 dsh 更新检查客户端失败：{error}"))?;
     let response = client
         .get(NPM_METADATA_URL)
+        .header("Accept", "application/vnd.npm.install-v1+json")
         .send()
         .await
         .map_err(|error| format!("检查 dsh 更新失败：{error}"))?;
@@ -960,45 +977,108 @@ pub(crate) async fn latest_published_dsh_version() -> Result<String, String> {
         .json::<NpmMetadata>()
         .await
         .map_err(|error| format!("解析 dsh 更新信息失败：{error}"))?;
-    newest_published_version(
-        metadata
-            .dist_tags
-            .latest
-            .filter(|version| !version.is_empty())
-            .as_deref(),
-        metadata
-            .dist_tags
-            .next
-            .filter(|version| !version.is_empty())
-            .as_deref(),
-    )
-    .ok_or_else(|| "npm 未返回 dsh 的可用版本（latest/next）。".to_string())
+    let mut versions = metadata
+        .versions
+        .into_iter()
+        .map(|(version, _)| version)
+        .filter(|version| is_safe_package_version(version))
+        .collect::<Vec<_>>();
+    // dist-tags 里的版本理论上也在 versions 里，但两个来源都取一遍更稳：
+    // npm 的精简文档在极端情况下可能省掉未打 tag 的版本。
+    for tagged in [metadata.dist_tags.latest, metadata.dist_tags.next]
+        .into_iter()
+        .flatten()
+    {
+        if !tagged.is_empty() && !versions.iter().any(|version| version == &tagged) {
+            versions.push(tagged);
+        }
+    }
+    if versions.is_empty() {
+        return Err("npm 未返回 dsh 的可用版本。".to_string());
+    }
+    Ok(versions)
 }
 
 
-/// 「安装内置 dsh」要装的版本：优先取 npm 最新，查不到才退回随包常量。
+/// 「安装内置 dsh」的版本决策结果。
+#[derive(Clone, Debug)]
+pub(crate) struct BundledDshTarget {
+    /// 最终要安装的版本。
+    pub(crate) version: String,
+    /// 版本是否来自 npm 清单；false 表示 npm 查不到、用了随包兜底常量。
+    pub(crate) from_npm: bool,
+    /// npm 上存在、但超出兼容区间而被跳过的更新版本（用于告知用户）。
+    pub(crate) skipped_incompatible: Option<String>,
+}
+
+
+/// 决定「安装内置 dsh」装哪个版本：只从兼容区间里挑最新的，查不到才退回
+/// 随包常量 DSH_VERSION。
 ///
-/// 不能只用 DSH_VERSION：那个常量是发版时写死的（本仓库停在 0.1.2-rc.1），
-/// 拿它装内置 dsh 会把用户按到几个月前的版本上，甚至比系统 dsh 还旧。
-pub(crate) async fn resolve_bundled_dsh_version() -> String {
-    latest_published_dsh_version()
-        .await
-        .unwrap_or_else(|_| DSH_VERSION.to_string())
+/// 不能直接取 npm 的 latest/next：那是上游的发布节奏，不代表客户端能驱动。
+/// 宁可装区间内的旧版本，也不要装一个客户端跑不起来的 dsh。
+pub(crate) async fn resolve_bundled_dsh_target() -> BundledDshTarget {
+    let Ok(versions) = published_dsh_versions().await else {
+        return BundledDshTarget {
+            version: DSH_VERSION.to_string(),
+            from_npm: false,
+            skipped_incompatible: None,
+        };
+    };
+    let newest_any = newest_version(versions.iter().map(String::as_str));
+    match newest_compatible_dsh_version(versions.iter().map(String::as_str)) {
+        Some(version) => {
+            let skipped_incompatible = newest_any
+                .filter(|newest| newest != &version && is_newer_version(newest, &version));
+            BundledDshTarget {
+                version,
+                from_npm: true,
+                skipped_incompatible,
+            }
+        }
+        // 区间内一个版本都没有：用兜底常量（它本身必须兼容，见单测），
+        // 同时把「npm 上更高但不兼容」的版本告诉调用方。
+        None => BundledDshTarget {
+            version: DSH_VERSION.to_string(),
+            from_npm: false,
+            skipped_incompatible: newest_any,
+        },
+    }
 }
 
 
 pub(crate) async fn check_dsh_update_inner(app: &AppHandle) -> Result<DshUpdateStatus, String> {
     let current_version = managed_dsh_version(Some(app));
     if current_version.is_none() {
+        // 还没装内置 dsh：顺手把「会装哪个版本、能装哪些版本」讲清楚，
+        // 用户点安装之前就知道结果，不必等下载完才发现版本不对。
+        let target = resolve_bundled_dsh_target().await;
+        let mut status = format!(
+            "尚未安装内置 dsh，点击上方「安装内置 dsh」装好后即可检查更新。将安装 {}（{}）。",
+            target.version,
+            dsh_compat_description()
+        );
+        if let Some(skipped) = &target.skipped_incompatible {
+            status.push_str(&format!("npm 上已有 {skipped}，超出兼容区间，不会被安装。"));
+        }
         return Ok(DshUpdateStatus {
             managed: false,
             current_version: None,
-            latest_version: None,
+            latest_version: Some(target.version),
             available: false,
-            status: "尚未安装内置 dsh，点击上方「安装内置 dsh」装好后即可检查更新。".to_string(),
+            status,
         });
     }
-    let latest = latest_published_dsh_version().await?;
+    let versions = published_dsh_versions().await?;
+    // 只和「兼容」的最新版比：npm 上 0.3.x 之类不该被当成「该升级了」。
+    let latest = newest_compatible_dsh_version(versions.iter().map(String::as_str))
+        .ok_or_else(|| format!("npm 上 dsh 没有与当前客户端兼容的版本（{}）。", dsh_compat_description()))?;
+    let newest_any = newest_version(versions.iter().map(String::as_str));
+    let incompatible_note = newest_any
+        .as_deref()
+        .filter(|newest| is_newer_version(newest, &latest))
+        .map(|newest| format!("；npm 上还有 {newest}，超出兼容区间，不会自动安装"))
+        .unwrap_or_default();
     let current = current_version.unwrap_or_default();
     let available = is_newer_version(&latest, &current);
     Ok(DshUpdateStatus {
@@ -1007,9 +1087,9 @@ pub(crate) async fn check_dsh_update_inner(app: &AppHandle) -> Result<DshUpdateS
         latest_version: Some(latest.clone()),
         available,
         status: if available {
-            format!("发现内置 dsh 新版本 {latest}")
+            format!("发现内置 dsh 新版本 {latest}{incompatible_note}")
         } else {
-            format!("内置 dsh 已是最新版本 {current}")
+            format!("内置 dsh 已是最新版本 {current}{incompatible_note}")
         },
     })
 }
@@ -1022,6 +1102,14 @@ pub(crate) async fn install_dsh_update_inner(
 ) -> Result<RuntimeStatus, String> {
     if !is_safe_package_version(&version) {
         return Err("dsh 版本号无效。".to_string());
+    }
+    // 双保险：即便前端传了一个区间外的版本（旧界面、手改配置、上游 tag 漂移），
+    // 也不能真的装下去 —— 装完客户端可能连不上，回滚还得重新下整个包。
+    if !is_compatible_dsh_version(&version) {
+        return Err(format!(
+            "dsh {version} 不在{}内，已取消安装。",
+            dsh_compat_description()
+        ));
     }
     if state.runtime_installing.swap(true, Ordering::AcqRel) {
         return Err("运行时更新正在进行，请等待当前更新完成。".to_string());

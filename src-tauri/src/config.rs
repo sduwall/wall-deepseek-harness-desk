@@ -240,9 +240,24 @@ pub(crate) const HARNESS_BRAND_SCRIPT: &str = r#"
 
 pub(crate) const NODE_VERSION: &str = "24.19.0";
 
-/// 内置 dsh 的兜底版本：仅在查不到 npm 最新版时使用（正常走
-/// `resolve_bundled_dsh_version`）。保持与 npm latest 同步，避免兜底装到远古版本。
+/// 内置 dsh 的兜底版本：仅在查不到 npm 版本清单时使用（正常走
+/// `resolve_bundled_dsh_target`）。必须落在下面的兼容区间内，否则兜底也会装错。
 pub(crate) const DSH_VERSION: &str = "0.2.2-rc.5";
+
+/// 与当前客户端兼容的 dsh 版本区间：主版本/次版本都必须等于这两个值。
+///
+/// 为什么要有区间：dsh 的 CLI 与本地协议随版本演进，客户端按某一代的命令与
+/// 参数写死。把 npm 上的「最新」无条件装进来（例如将来的 0.3.x），轻则功能
+/// 对不上，重则 Harness 起不来，而用户只会看到「装完了但用不了」。
+/// 升客户端时同步上调这里，并跑一遍 harness 冒烟。
+pub(crate) const DSH_COMPATIBLE_MAJOR: u64 = 0;
+pub(crate) const DSH_COMPATIBLE_MINOR: u64 = 2;
+
+/// 兼容区间下界：0.2 线里更早的构建协议未定型，也不装。
+pub(crate) const DSH_COMPATIBLE_MIN: &str = "0.2.2-rc.5";
+
+/// 兼容区间的展示用简写（前端提示「只装哪些版本」时用）。
+pub(crate) const DSH_COMPATIBLE_LINE: &str = "0.2.x";
 
 pub(crate) const DSH_PACKAGE: &str = "@deepseek-ai/dsh";
 

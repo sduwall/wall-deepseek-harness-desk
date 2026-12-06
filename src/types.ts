@@ -38,6 +38,10 @@ export interface RuntimeStatus {
    * source 是 system，但内置确实没装，入口不能消失。
    */
   bundled_version?: string | null;
+  /** 内置 dsh 的兼容区间（客户端维护）：安装与更新只会选这个区间内的版本 */
+  bundled_compatible_line?: string | null;
+  /** 兼容区间的版本下界，与 bundled_compatible_line 合起来才是完整口径 */
+  bundled_compatible_min?: string | null;
   runtime_root?: string;
   path?: string;
   message?: string;

@@ -101,6 +101,9 @@ pub(crate) fn runtime_status_snapshot(app: &AppHandle, state: &HarnessState) -> 
         source,
         managed,
         bundled_version: managed_dsh_version(Some(app)),
+        // 兼容区间是编译期常量，随状态一起下发：设置页不必再为它单独发一次请求。
+        bundled_compatible_line: Some(DSH_COMPATIBLE_LINE.to_string()),
+        bundled_compatible_min: Some(DSH_COMPATIBLE_MIN.to_string()),
         runtime_root: preferred_runtime_root(app).to_string_lossy().into_owned(),
         logs_directory: logs_directory(app).to_string_lossy().into_owned(),
         path: command.map(|command| command.program.to_string_lossy().into_owned()),
@@ -530,9 +533,17 @@ pub(crate) async fn install_runtime_inner(app: &AppHandle, state: &HarnessState)
         let archive = staging.join(&distribution.archive_name);
         let extraction = staging.join("node-extracted");
         let node_root = runtime_root.join("node").join(NODE_VERSION);
-        // 内置 dsh 的目标版本按 npm 最新解析：随包常量 DSH_VERSION 只在查询失败时兜底，
-        // 否则「安装内置 dsh」会装到一个比系统 dsh 还旧的版本。
-        let dsh_version = resolve_bundled_dsh_version().await;
+        // 内置 dsh 的目标版本按 npm 上的「兼容」版本解析：不兼容的最新版（例如
+        // 0.3.x）不会被选中，查不到才退回随包常量 DSH_VERSION。
+        let target = resolve_bundled_dsh_target().await;
+        let dsh_version = target.version.clone();
+        if !is_compatible_dsh_version(&dsh_version) {
+            // 兜底常量本身如果被改坏，这里必须拦住，而不是装完再报「找不到 dsh」。
+            return Err(format!(
+                "解析出的内置 dsh 版本 {dsh_version} 不在兼容区间内（{}）。",
+                dsh_compat_description()
+            ));
+        }
         let dsh_root = runtime_root.join("dsh").join(&dsh_version);
 
         fs::create_dir_all(&staging).map_err(|error| format!("创建运行时目录失败：{error}"))?;
@@ -577,6 +588,32 @@ pub(crate) async fn install_runtime_inner(app: &AppHandle, state: &HarnessState)
             let dsh_staging = staging.join("dsh");
             fs::create_dir_all(&dsh_staging)
                 .map_err(|error| format!("创建 Harness 安装目录失败：{error}"))?;
+            // 版本选择要讲清楚：用户看到的必须是「装哪个、为什么不装更新的」。
+            if let Some(skipped) = &target.skipped_incompatible {
+                emit_runtime_progress(
+                    app,
+                    state,
+                    format!(
+                        "npm 上已有 {skipped}，但超出{}，将安装 {dsh_version}。",
+                        dsh_compat_description()
+                    ),
+                    Some(0.74),
+                    false,
+                    None,
+                );
+            } else if !target.from_npm {
+                emit_runtime_progress(
+                    app,
+                    state,
+                    format!(
+                        "未能从 npm 获取版本清单，使用随包兜底版本 {dsh_version}（{}）。",
+                        dsh_compat_description()
+                    ),
+                    Some(0.74),
+                    false,
+                    None,
+                );
+            }
             emit_runtime_progress(
                 app,
                 state,
