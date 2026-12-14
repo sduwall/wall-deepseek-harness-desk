@@ -127,46 +127,46 @@ fn harness_web_command_uses_profile_mode_without_opening_browser() {
 #[test]
 fn managed_harness_command_requires_exact_path_and_port() {
     let executable = Path::new(
-        "/Users/example/Library/Application Support/DeepSeek Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh",
+        "/Users/example/Library/Application Support/Wall Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh",
     );
     assert!(is_managed_harness_command(
-        "node /Users/example/Library/Application Support/DeepSeek Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh --profile web --port 3080",
+        "node /Users/example/Library/Application Support/Wall Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh --profile web --port 3080",
         executable,
         PORT_START,
         PORT_END
     ));
     assert!(is_managed_harness_command(
-        "node /Users/example/Library/Application Support/DeepSeek Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh web --port 3080",
+        "node /Users/example/Library/Application Support/Wall Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh web --port 3080",
         executable,
         PORT_START,
         PORT_END
     ));
     assert!(is_managed_harness_command(
-        "node /Users/example/Library/Application Support/DeepSeek Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh web --port 3080 --no-open",
+        "node /Users/example/Library/Application Support/Wall Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh web --port 3080 --no-open",
         executable,
         PORT_START,
         PORT_END
     ));
     assert!(is_managed_harness_command(
-        "node /Users/example/Library/Application Support/DeepSeek Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh --profile web --port 3080",
+        "node /Users/example/Library/Application Support/Wall Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh --profile web --port 3080",
         executable,
         PORT_START,
         PORT_END
     ));
     assert!(is_managed_harness_command(
-        "node /Users/example/Library/Application Support/DeepSeek Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh --profile web --port 3080 --no-open",
+        "node /Users/example/Library/Application Support/Wall Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh --profile web --port 3080 --no-open",
         executable,
         PORT_START,
         PORT_END
     ));
     assert!(!is_managed_harness_command(
-        "node /Users/example/Library/Application Support/DeepSeek Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh web --port 3100",
+        "node /Users/example/Library/Application Support/Wall Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh web --port 3100",
         executable,
         PORT_START,
         PORT_END
     ));
     assert!(!is_managed_harness_command(
-        "node /Users/example/Library/Application Support/DeepSeek Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh web --port 3080 --verbose",
+        "node /Users/example/Library/Application Support/Wall Harness Desk/runtime/dsh/0.1.0-rc.7/node_modules/.bin/dsh web --port 3080 --verbose",
         executable,
         PORT_START,
         PORT_END
@@ -284,18 +284,18 @@ fn update_source_builds_gitee_private_urls() {
     let cfg = UpdateSourceConfig {
         provider: String::new(),
         owner: "sduwall".to_string(),
-        repo: "deepseek-harness-desk".to_string(),
+        repo: "wall-deepseek-harness-desk".to_string(),
         access_token: "secret".to_string(),
         mirror: String::new(),
     };
     assert!(cfg.is_gitee());
     assert_eq!(
         cfg.releases_latest_url(),
-        "https://gitee.com/api/v5/repos/sduwall/deepseek-harness-desk/releases/latest"
+        "https://gitee.com/api/v5/repos/sduwall/wall-deepseek-harness-desk/releases/latest"
     );
     assert_eq!(
         cfg.releases_page_url(),
-        "https://gitee.com/sduwall/deepseek-harness-desk/releases"
+        "https://gitee.com/sduwall/wall-deepseek-harness-desk/releases"
     );
 }
 
@@ -304,18 +304,18 @@ fn update_source_supports_github_provider() {
     let cfg = UpdateSourceConfig {
         provider: "github".to_string(),
         owner: "sduwall".to_string(),
-        repo: "deepseek-harness-desk".to_string(),
+        repo: "wall-deepseek-harness-desk".to_string(),
         access_token: String::new(),
         mirror: String::new(),
     };
     assert!(!cfg.is_gitee());
     assert_eq!(
         cfg.releases_latest_url(),
-        "https://api.github.com/repos/sduwall/deepseek-harness-desk/releases/latest"
+        "https://api.github.com/repos/sduwall/wall-deepseek-harness-desk/releases/latest"
     );
     assert_eq!(
         cfg.releases_page_url(),
-        "https://github.com/sduwall/deepseek-harness-desk/releases"
+        "https://github.com/sduwall/wall-deepseek-harness-desk/releases"
     );
 }
 
@@ -638,7 +638,7 @@ async fn dual_source_fallback_uses_https_mirror_on_primary_failure() {
     let cfg = UpdateSourceConfig {
         provider: "github".to_string(),
         owner: "sduwall".to_string(),
-        repo: "deepseek-harness-desk".to_string(),
+        repo: "wall-deepseek-harness-desk".to_string(),
         access_token: String::new(),
         mirror: format!("https://127.0.0.1:{mirror_port}"),
     };

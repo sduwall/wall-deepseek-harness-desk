@@ -55,6 +55,31 @@ pub(crate) fn macos_system_proxy_output() -> Option<String> {
 }
 
 
+/// 把 reqwest 错误连同底层 cause 拼成一行可诊断文本。
+///
+/// reqwest 的 `Display` 只有 `error sending request for url (...)` 这一层，
+/// 到底是 DNS 解析失败、代理连不上、还是 TLS 握手失败全被吞掉，用户和日志里都看不出
+/// 根因。这里顺着 `source()` 链把每一层都接上，日志与状态行才「可行动」。
+pub(crate) fn describe_request_error(error: &reqwest::Error) -> String {
+    let mut text = error.to_string();
+    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(error);
+    let mut depth = 0;
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !cause_text.is_empty() && !text.contains(&cause_text) {
+            text.push_str(" → ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+        depth += 1;
+        if depth >= 6 {
+            break;
+        }
+    }
+    text
+}
+
+
 pub(crate) fn outbound_http_client(
     timeout: Duration,
     user_agent: &str,

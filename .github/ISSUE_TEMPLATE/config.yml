@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞 / Security vulnerability
+    url: https://github.com/sduwall/wall-deepseek-harness-desk/security/advisories/new
+    about: 请勿公开披露安全问题，请使用私密安全公告 / Please report security issues privately.
+  - name: 使用问题与讨论 / Questions & discussions
+    url: https://github.com/misswell/deepseek-harness-desk/issues
+    about: 若不确定是否为缺陷，可先在 Issue 中描述使用场景 / If unsure whether it is a bug, open an issue describing your use case.

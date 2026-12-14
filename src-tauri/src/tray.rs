@@ -17,6 +17,8 @@ pub(crate) fn setup_app_menu<R: tauri::Runtime>(app: &mut tauri::App<R>) -> taur
     let zoom_out = MenuItem::with_id(app, "zoom-out", "缩小", true, Some("CmdOrCtrl+-"))?;
     let zoom_reset =
         MenuItem::with_id(app, "zoom-reset", "恢复默认大小", true, Some("CmdOrCtrl+0"))?;
+    // 设置原先只能从托盘菜单进（窗口里没有任何入口），工具栏里直接放一项。
+    let settings = MenuItem::with_id(app, "app-settings", "设置…", true, Some("CmdOrCtrl+,"))?;
 
     // Keep the standard macOS menu (App/File/Edit/View/Window/Help). The Edit
     // submenu is what routes Cmd+C / Cmd+V / Cmd+X keyboard shortcuts to the
@@ -43,6 +45,7 @@ pub(crate) fn setup_app_menu<R: tauri::Runtime>(app: &mut tauri::App<R>) -> taur
             .build()?;
         menu.append(&view)?;
     }
+    menu.append(&settings)?;
 
     app.set_menu(menu)?;
     Ok(())
@@ -116,8 +119,9 @@ pub(crate) fn build_tray<R: tauri::Runtime>(app: &AppHandle<R>, lang: &str) -> t
     TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
         .tooltip("Wall Harness Desk")
-        .icon(icon)
-        .icon_as_template(cfg!(target_os = "macos"))
+        // tauri 2.13 起 icon_templated 内部已按平台处理：macOS 作为模板图标，
+        // Windows/Linux 按普通彩色图标绘制，无需再调用已弃用的 icon_as_template。
+        .icon_templated(icon)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),

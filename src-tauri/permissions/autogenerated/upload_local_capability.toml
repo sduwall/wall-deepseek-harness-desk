@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upload-local-capability"
+description = "Enables the upload_local_capability command without any pre-configured scope."
+commands.allow = ["upload_local_capability"]
+
+[[permission]]
+identifier = "deny-upload-local-capability"
+description = "Denies the upload_local_capability command without any pre-configured scope."
+commands.deny = ["upload_local_capability"]

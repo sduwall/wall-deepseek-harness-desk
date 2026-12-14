@@ -167,7 +167,7 @@ pub fn update_error_detail(body: &str) -> Option<String> {
 
 
 pub(crate) async fn fetch_latest_release(cfg: &UpdateSourceConfig) -> Result<GithubRelease, String> {
-    let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
+    let user_agent = format!("Wall Harness Desk/{APP_VERSION}");
     let client = outbound_http_client(Duration::from_secs(20), &user_agent, false)
         .map_err(|error| format!("创建更新检查客户端失败：{error}"))?;
     // Gitee 没有 `/releases/latest` 端点（GitHub 独有），需拉取 `/releases` 列表并取最新正式发布；
@@ -186,7 +186,9 @@ pub(crate) async fn fetch_latest_release(cfg: &UpdateSourceConfig) -> Result<Git
     let response = request
         .send()
         .await
-        .map_err(|error| format!("检查 App 更新失败：{error}"))?;
+        // 只带 reqwest 的外层文案时，用户只能看到「error sending request」，
+        // 分不清是 DNS、代理还是 TLS 出问题；拼上 cause 链后才能对着日志排查。
+        .map_err(|error| format!("检查 App 更新失败：{}", describe_request_error(&error)))?;
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
@@ -346,6 +348,13 @@ pub(crate) async fn resolve_app_update(
                 if let Some(pkg) = &cloud {
                     return Ok((cloud_package_status(pkg), AppUpdatePlan::Cloud(pkg.clone())));
                 }
+                // 自动检查（启动 / 定时）失败时前端不再弹通知，这里必须留一份日志，
+                // 否则「为什么没检查到更新」事后完全查不到。带上 cause 链便于定位代理/DNS。
+                crate::report_queue::client_log(
+                    app,
+                    "WARN",
+                    &format!("检查 App 更新失败：{error}（更新源：{}）", cfg.repo),
+                );
                 return Err(error);
             }
         }
@@ -504,7 +513,7 @@ pub(crate) async fn download_update_asset_from<R: Runtime>(
     url: &str,
 ) -> Result<(), String> {
     emit_update_progress(app, "正在下载 App 更新…", Some(0.05), false, None);
-    let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
+    let user_agent = format!("Wall Harness Desk/{APP_VERSION}");
     let client = outbound_http_client(Duration::from_secs(300), &user_agent, true)
         .map_err(|error| format!("创建 App 下载客户端失败：{error}"))?;
     let request = attach_update_auth(
@@ -595,7 +604,7 @@ pub async fn fetch_sha256_sidecar(
     asset_url: &str,
 ) -> Option<String> {
     let sidecar = format!("{asset_url}.sha256");
-    let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
+    let user_agent = format!("Wall Harness Desk/{APP_VERSION}");
     let client = outbound_http_client(Duration::from_secs(20), &user_agent, true).ok()?;
     let request = attach_update_auth(
         client.get(&sidecar).header("Accept", "text/plain"),
@@ -649,7 +658,7 @@ pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
 
 pub fn update_root() -> PathBuf {
     env::temp_dir().join(format!(
-        "DeepSeekHarnessDesk-Update-{}-{}",
+        "WallHarnessDesk-Update-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -961,7 +970,7 @@ pub(crate) fn dsh_compat_description() -> String {
 /// 请求精简元数据（`application/vnd.npm.install-v1+json`）：完整文档带着每个
 /// 版本的文件清单，响应能大出两个数量级，这里只需要版本号。
 pub(crate) async fn published_dsh_versions() -> Result<Vec<String>, String> {
-    let user_agent = format!("DeepSeek Harness Desk/{APP_VERSION}");
+    let user_agent = format!("Wall Harness Desk/{APP_VERSION}");
     let client = outbound_http_client(Duration::from_secs(20), &user_agent, false)
         .map_err(|error| format!("创建 dsh 更新检查客户端失败：{error}"))?;
     let response = client
@@ -969,7 +978,7 @@ pub(crate) async fn published_dsh_versions() -> Result<Vec<String>, String> {
         .header("Accept", "application/vnd.npm.install-v1+json")
         .send()
         .await
-        .map_err(|error| format!("检查 dsh 更新失败：{error}"))?;
+        .map_err(|error| format!("检查 dsh 更新失败：{}", describe_request_error(&error)))?;
     if !response.status().is_success() {
         return Err(format!("npm 返回 HTTP {}", response.status()));
     }
@@ -1048,6 +1057,13 @@ pub(crate) async fn resolve_bundled_dsh_target() -> BundledDshTarget {
 
 
 pub(crate) async fn check_dsh_update_inner(app: &AppHandle) -> Result<DshUpdateStatus, String> {
+    // 「当前生效」永远是探测出来的那一份（可能是系统 dsh / DSH_BIN），
+    // 「内置已装」才是 managed_dsh_version。两者混用会让「选了系统 dsh 却显示内置版本」。
+    let command = dsh_command(app);
+    let active_source = Some(dsh_source(app, command.as_ref()));
+    let active_version = command
+        .as_ref()
+        .and_then(|command| dsh_probe_version(&command.program));
     let current_version = managed_dsh_version(Some(app));
     if current_version.is_none() {
         // 还没装内置 dsh：状态列只留一句话，点安装前想知道的关键信息
@@ -1058,6 +1074,8 @@ pub(crate) async fn check_dsh_update_inner(app: &AppHandle) -> Result<DshUpdateS
         return Ok(DshUpdateStatus {
             managed: false,
             current_version: None,
+            active_version,
+            active_source,
             latest_version: Some(target.version),
             available: false,
             status,
@@ -1078,6 +1096,8 @@ pub(crate) async fn check_dsh_update_inner(app: &AppHandle) -> Result<DshUpdateS
     Ok(DshUpdateStatus {
         managed: true,
         current_version: Some(current.clone()),
+        active_version,
+        active_source,
         latest_version: Some(latest.clone()),
         available,
         status: if available {
@@ -1094,12 +1114,28 @@ pub(crate) async fn install_dsh_update_inner(
     state: &HarnessState,
     version: String,
 ) -> Result<RuntimeStatus, String> {
+    install_dsh_version_inner(app, state, version, false, false).await
+}
+
+
+/// 安装指定版本的内置 dsh。
+///
+/// `activate = true` 时安装完成后立刻把偏好锁到该版本（用户在版本列表里点「使用」）；
+/// `false` 时只落盘，是否生效取决于用户有没有锁定别的版本 —— 未锁定时「最高版本胜出」，
+/// 锁定在旧版本时新版本只待着，等用户主动切换。
+pub(crate) async fn install_dsh_version_inner(
+    app: &AppHandle,
+    state: &HarnessState,
+    version: String,
+    activate: bool,
+    allow_incompatible: bool,
+) -> Result<RuntimeStatus, String> {
     if !is_safe_package_version(&version) {
         return Err("dsh 版本号无效。".to_string());
     }
-    // 双保险：即便前端传了一个区间外的版本（旧界面、手改配置、上游 tag 漂移），
-    // 也不能真的装下去 —— 装完客户端可能连不上，回滚还得重新下整个包。
-    if !is_compatible_dsh_version(&version) {
+    // 自动更新 / 旧界面默认拦截区间外版本；但用户在「高级」里手动选择、且界面已给出
+    // 「可能不兼容」警告时（allow_incompatible=true）不阻止安装，风险由用户自行承担。
+    if !is_compatible_dsh_version(&version) && !allow_incompatible {
         return Err(format!(
             "dsh {version} 不在{}内，已取消安装。",
             dsh_compat_description()
@@ -1130,7 +1166,7 @@ pub(crate) async fn install_dsh_update_inner(
             false,
             None,
         );
-        install_dsh_package(app, state, &node_root, &dsh_staging, &version)?;
+        install_dsh_package(app, state, &node_root, &dsh_staging, &version, None)?;
         emit_runtime_progress(
             app,
             state,
@@ -1181,6 +1217,14 @@ pub(crate) async fn install_dsh_update_inner(
         notify_system(app, state, "内置 dsh 已更新", &format!("已更新到 {version}"));
     }
     result?;
+    // 用户明确点了「使用这个版本」：装完就把偏好锁到它，下一次启动即生效。
+    if activate {
+        let mut pref = load_runtime_preference(app);
+        pref.dsh_version = Some(version.clone());
+        if let Err(error) = save_runtime_preference(app, &pref) {
+            crate::report_queue::client_log(app, "warn", &format!("写入 dsh 版本偏好失败：{error}"));
+        }
+    }
     // 内置 dsh 不写用户 PATH，只清掉老版本遗留的包装脚本。
     unlink_dsh_from_path(app);
     if was_running {
@@ -1360,6 +1404,25 @@ pub(crate) async fn install_dsh_update(
     version: String,
 ) -> Result<RuntimeStatus, String> {
     install_dsh_update_inner(&app, &state, version).await
+}
+
+
+/// 安装并立即启用某个内置 dsh 版本（版本列表里的「安装/使用」）。
+#[tauri::command]
+pub(crate) async fn install_dsh_version(
+    app: AppHandle,
+    state: State<'_, HarnessState>,
+    version: String,
+    allow_incompatible: Option<bool>,
+) -> Result<RuntimeStatus, String> {
+    install_dsh_version_inner(
+        &app,
+        &state,
+        version,
+        true,
+        allow_incompatible.unwrap_or(false),
+    )
+    .await
 }
 
 

@@ -50,7 +50,7 @@ BACKUP_SUFFIX = ".bak-original"
 # discovery
 # --------------------------------------------------------------------------- #
 
-APP_IDENTIFIER = "com.deepseek.harnessdesk"
+APP_IDENTIFIER = "com.sduwall.wall-deepseek-harness-desk"
 
 
 def npm_global_root() -> Path | None:

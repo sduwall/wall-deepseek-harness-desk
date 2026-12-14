@@ -1,0 +1,92 @@
+name: 缺陷报告 / Bug Report
+description: 报告一个可复现的问题 / Report a reproducible bug
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索已有 Issue，并确认已升级到最新版本。
+        Thanks for reporting! Please search existing issues and upgrade to the latest version first.
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述 / Description
+      description: 简要说明发生了什么 / What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: |
+        1. ...
+        2. ...
+        3. ...
+      placeholder: |
+        1. Open settings
+        2. Switch runtime to system dsh
+        3. Wait for timeout
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为 / Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为 / Actual behavior
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本 / App version
+      placeholder: e.g. 0.0.6
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / Operating system
+      multiple: true
+      options:
+        - Windows
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: dsh
+    attributes:
+      label: dsh / Node 版本（如适用）/ dsh & Node version (if applicable)
+      placeholder: e.g. dsh 0.2.2-rc.5, Node v24.13.0
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / Logs
+      description: |
+        可在「设置 → 高级 → 日志目录」找到日志。请粘贴相关片段，并**脱敏**令牌、用户名、绝对路径等敏感信息。
+        Logs are available under Settings → Advanced → Logs directory. Redact tokens, usernames and absolute paths.
+      render: shell
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图 / Screenshots
+      description: 如界面异常，请附上截图 / Attach screenshots for UI issues.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前检查 / Checklist
+      options:
+        - label: 我已搜索过相似 Issue / I searched for similar issues
+          required: true
+        - label: 我已升级到最新版本 / I upgraded to the latest version
+          required: true
+        - label: 日志中不含令牌或个人敏感信息 / Logs contain no tokens or personal secrets
+          required: true

@@ -1,10 +1,22 @@
 import { useState, useEffect } from "react";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
 import { useHarness } from "../store";
 import { formatLoginError } from "../lib/ssoErrors";
 import { useSession } from "../lib/session";
 import WorkspacePanel from "./WorkspacePanel";
 import { GuestNotice } from "./GuestNotice";
-import type { ProxyConfig, ProxyMode, RuntimeMode } from "../types";
+import type { DshVersionOption, ProxyConfig, ProxyMode } from "../types";
+
+/** 仅用于文件选择器过滤器、示例路径等 UI 细节；后端可执行校验本身已跨平台。 */
+type DesktopPlatform = "windows" | "macos" | "linux" | "other";
+function detectDesktopPlatform(): DesktopPlatform {
+  const ua = navigator.userAgent;
+  if (/Windows/i.test(ua)) return "windows";
+  if (/Mac OS X|Macintosh/i.test(ua)) return "macos";
+  if (/Linux|X11/i.test(ua)) return "linux";
+  return "other";
+}
 
 interface CloudConfigView {
   baseUrl: string;
@@ -12,6 +24,8 @@ interface CloudConfigView {
   telemetryEnabled?: boolean;
   /** 会话上报（LOGIN / HEARTBEAT / CLOSE）开关，与匿名遥测相互独立 */
   sessionReportEnabled?: boolean;
+  /** 本地安装后是否把安装包上传到管控端（关掉则无法被共享） */
+  localInstallUploadEnabled?: boolean;
   /** 显式配置的用户 ID / 名称；空串表示走本机用户名自动采集 */
   userId?: string;
   userName?: string;
@@ -78,6 +92,21 @@ function dshSourceTag(source: string | undefined, en: boolean): string {
   if (source === "system") return en ? "system PATH" : "系统 PATH";
   if (source === "custom") return "DSH_BIN";
   return "";
+}
+
+/** 版本目录体积（MB，一位小数）；小于 1MB 时退化成 KB，避免到处是 0.0 MB。 */
+function formatDshSize(bytes: number): string {
+  if (!bytes) return "—";
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/** 版本目录 mtime（秒级时间戳）→ 本地时间 `YYYY-MM-DD HH:mm`。 */
+function formatDshTime(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function TabButton({ id, labelKey, glyph }: (typeof TABS)[number]) {
@@ -309,7 +338,9 @@ function UpdatesTab() {
   const en = state.lang === "en";
   const runtimeSource = state.runtime?.source;
   const sourceTag = dshSourceTag(runtimeSource, en);
-  const effectiveVersion = dsh?.current_version || state.runtime?.version || "";
+  // 「当前生效版本」只认运行时快照里探测到的那个版本：dsh.current_version 是
+  // 「内置已装的最高版本」，拿它当生效版本会在「选系统 dsh」时谎报成内置版本。
+  const effectiveVersion = state.runtime?.version || dsh?.active_version || "";
   const usingNonBundled = state.runtime?.available === true && runtimeSource !== "bundled";
   // 内置 dsh 是否已装，看 bundled_version 而不是 source：只有系统 dsh 时 source 是
   // system，但内置其实没装，安装入口不能跟着消失（此前高级页就是这么消失的）。
@@ -533,8 +564,12 @@ function UpdatesTab() {
                 {sourceTag ? <em className="dsh-source-tag" id="dsh-current-source">{sourceTag}</em> : null}
               </span>
               <span>
-                <span>{t("updates.latestVersion")}</span>
+                <span>{t("advanced.dshLatestOnNpm")}</span>
                 <strong>{dsh?.latest_version || (dsh?.status ? "—" : t("common.notChecked"))}</strong>
+              </span>
+              <span>
+                <span>{t("advanced.dshInstalledLocal")}</span>
+                <strong title={bundledVersion || undefined}>{bundledVersion || t("common.notInstalled")}</strong>
               </span>
               <span>
                 <span>{t("updates.status")}</span>
@@ -630,7 +665,7 @@ function HarnessTab() {
               </span>
             </div>
             <div className="setting-actions">
-              <button className="primary-button compact-button" id="settings-start-harness-button" disabled={state.busy || running} onClick={() => void startHarness()}>
+              <button className="primary-button compact-button" id="settings-start-harness-button" disabled={state.busy || running || state.runtimeSwitching} onClick={() => void startHarness()}>
                 {t("harness.start")}
               </button>
               <button className="toolbar-button" id="settings-restart-harness-button" disabled={state.busy || !running} onClick={() => void restartHarness()}>
@@ -822,6 +857,7 @@ function CloudTab() {
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const [telemetryEnabled, setTelemetryEnabled] = useState(false);
   const [sessionReportEnabled, setSessionReportEnabled] = useState(true);
+  const [localUploadEnabled, setLocalUploadEnabled] = useState(true);
   const [deviceId, setDeviceId] = useState<string>("");
   const [lastSyncAt, setLastSyncAt] = useState<string>("");
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
@@ -887,6 +923,7 @@ function CloudTab() {
             setBaseUrl(cfg.baseUrl);
             setTelemetryEnabled(Boolean(cfg.telemetryEnabled));
             setSessionReportEnabled(cfg.sessionReportEnabled !== false);
+      setLocalUploadEnabled(cfg.localInstallUploadEnabled !== false);
           } catch {
             /* 忽略：使用默认空值 */
           }
@@ -1085,6 +1122,7 @@ function CloudTab() {
                       enabled: e.target.checked,
                     })) as CloudConfigView;
                     setSessionReportEnabled(cfg.sessionReportEnabled !== false);
+      setLocalUploadEnabled(cfg.localInstallUploadEnabled !== false);
                   } catch {
                     /* 忽略：开关状态保持本地值 */
                   }
@@ -1093,6 +1131,30 @@ function CloudTab() {
             />
           </label>
           <p className="setting-note">{t("cloud.sessionReportHint")}</p>
+          <label className="setting-row">
+            <span>
+              <strong>{t("cloud.localUpload")}</strong>
+              <small>{t("cloud.localUploadDesc")}</small>
+            </span>
+            <input
+              type="checkbox"
+              id="cloud-local-upload-toggle"
+              checked={localUploadEnabled}
+              onChange={(e) =>
+                void (async () => {
+                  try {
+                    const cfg = (await call("set_local_install_upload_enabled", {
+                      enabled: e.target.checked,
+                    })) as CloudConfigView;
+                    setLocalUploadEnabled(cfg.localInstallUploadEnabled !== false);
+                  } catch {
+                    /* 忽略：开关状态保持本地值 */
+                  }
+                })()
+              }
+            />
+          </label>
+          <p className="setting-note">{t("cloud.localUploadHint")}</p>
         </div>
 
         <div className="settings-section-heading">统一身份认证</div>
@@ -1413,9 +1475,312 @@ function LangfuseTab() {
   );
 }
 
+// 切换运行时的顶部提示条。秒表放在这个子组件内部，每秒只重渲染提示条本身，
+// 不会让整个 AdvancedTab（版本列表、npm 安装面板、路径输入等成百上千个节点）
+// 跟着每秒重渲染，从而避免切换期间设置面板点击发钝、窗口看似「未响应」。
+function RuntimeSwitchBanner({ active }: { active: boolean }) {
+  const { t } = useHarness();
+  const [elapsed, setElapsed] = useState(0);
+
+  useEffect(() => {
+    if (!active) {
+      setElapsed(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setElapsed(0);
+    const timer = window.setInterval(() => {
+      setElapsed(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+
+  if (!active) return null;
+
+  return (
+    <div className="runtime-switch-banner" role="status" aria-live="polite">
+      <span className="runtime-switch-spinner" aria-hidden="true" />
+      <span>{t("advanced.dshSwitchingHint", { seconds: elapsed })}</span>
+      <span className="runtime-switch-bg">{t("advanced.dshSwitchingBackground")}</span>
+    </div>
+  );
+}
+
 function AdvancedTab() {
-  const { state, t, installRuntime, refreshRuntime, openRuntimeDirectory, openLogsDirectory, setMemorySaver, setMemorySaverUnfocus, setMemorySaverRecycle, setNotifyEnabled, setNotifyTask, setNotifyInteraction, setRuntimeMode, saveProxyConfig } =
-    useHarness();
+  const {
+    state,
+    t,
+    installRuntime,
+    refreshRuntime,
+    refreshDshVersions,
+    setActiveDshVersion,
+    removeDshVersion,
+    installDshVersion,
+    refreshSystemDshVersions,
+    addSystemDshPath,
+    removeSystemDshPath,
+    fetchDshVersionOptions,
+    installSystemDshToDir,
+    selectDshRuntime,
+    openRuntimeDirectory,
+    openLogsDirectory,
+    setMemorySaver,
+    setMemorySaverUnfocus,
+    setMemorySaverRecycle,
+    setAutoFallbackOnBroken,
+    setAutoFallbackOnHang,
+    setRetryOnStartupHang,
+    setNotifyEnabled,
+    setNotifyTask,
+    setNotifyInteraction,
+    saveProxyConfig,
+    saveNpmRegistries,
+    resetNpmRegistries,
+  } = useHarness();
+  // 版本列表是后端扫目录得到的，进页面时拉一次；安装/切换/删除后各命令会自刷新。
+  useEffect(() => {
+    void refreshDshVersions();
+  }, [refreshDshVersions]);
+  // 系统 dsh 要逐份探测版本（各一次子进程），同样进页面时拉一次。
+  useEffect(() => {
+    void refreshSystemDshVersions();
+  }, [refreshSystemDshVersions]);
+  // 切换运行时要等后端写偏好并重启 Harness（可能数秒）。点击瞬间就让被点的按钮
+  // 进入「切换中」、同时禁用全部「使用」按钮，避免用户以为没点上而重复点击。
+  const [pendingRuntime, setPendingRuntime] = useState<string | null>(null);
+  async function handleSelectRuntime(selection: string): Promise<void> {
+    if (pendingRuntime) return;
+    setPendingRuntime(selection);
+    try {
+      await selectDshRuntime(selection);
+    } finally {
+      setPendingRuntime(null);
+    }
+  }
+  const runtimeUseLabel = (selection: string): string =>
+    pendingRuntime === selection ? t("advanced.dshVersionSwitching") : t("advanced.dshVersionUse");
+
+  // 手动添加系统 dsh 路径：输入框草稿 + 添加/移除进行中的标记，避免重复提交。
+  const [customDshPath, setCustomDshPath] = useState("");
+  const [systemPathBusy, setSystemPathBusy] = useState<string | null>(null);
+  // 重新探测要逐份起子进程取版本，可能耗时数秒；点击后按钮进入「探测中」并禁用，
+  // 避免用户以为没点上而重复点击。
+  const [redetecting, setRedetecting] = useState(false);
+  async function handleRedetectSystemDsh(): Promise<void> {
+    if (redetecting) return;
+    setRedetecting(true);
+    try {
+      await refreshSystemDshVersions();
+    } finally {
+      setRedetecting(false);
+    }
+  }
+  const desktopPlatform = detectDesktopPlatform();
+  // 各平台 npm/常见安装位置的示例；macOS/Linux 的 dsh 通常是无扩展名可执行脚本。
+  const exampleDshPath =
+    desktopPlatform === "windows"
+      ? "C:\\Users\\you\\AppData\\Roaming\\npm\\dsh.cmd"
+      : desktopPlatform === "macos"
+        ? "/opt/homebrew/bin/dsh"
+        : desktopPlatform === "linux"
+          ? "/home/you/.local/bin/dsh"
+          : "/path/to/dsh";
+  async function handleAddSystemPath(raw?: string): Promise<void> {
+    const value = (raw ?? customDshPath).trim();
+    if (!value || systemPathBusy) return;
+    setSystemPathBusy("add");
+    try {
+      await addSystemDshPath(value);
+      setCustomDshPath("");
+    } finally {
+      setSystemPathBusy(null);
+    }
+  }
+  // 浏览选中后直接添加，省去再点一次「添加」；用户取消时 open 返回 null。
+  async function handleBrowseSystemPath(): Promise<void> {
+    if (systemPathBusy) return;
+    try {
+      // Windows 上 npm 入口是 .cmd/.exe/.bat；macOS/Linux 上通常是无扩展名的
+      // shebang 脚本，扩展名过滤器无法表达「无扩展名」，因此不设过滤、显示全部文件。
+      const dialogOptions: Parameters<typeof openFileDialog>[0] = {
+        multiple: false,
+        directory: false,
+        title: t("advanced.systemDshBrowseTitle"),
+      };
+      if (desktopPlatform === "windows") {
+        dialogOptions.filters = [
+          {
+            name: t("advanced.systemDshFilterExecutable"),
+            extensions: ["cmd", "exe", "bat", "com"],
+          },
+          { name: t("advanced.systemDshFilterAll"), extensions: ["*"] },
+        ];
+      }
+      const selected = await openFileDialog(dialogOptions);
+      if (typeof selected === "string" && selected.trim()) {
+        setCustomDshPath(selected);
+        await handleAddSystemPath(selected);
+      }
+    } catch (error) {
+      // 对话框自身失败（如权限被拒）不弹额外提示；添加失败已由 store 统一 toast。
+      console.error("open dsh file dialog failed", error);
+    }
+  }
+  async function handleRemoveSystemPath(path: string): Promise<void> {
+    if (systemPathBusy) return;
+    setSystemPathBusy(path);
+    try {
+      await removeSystemDshPath(path);
+    } finally {
+      setSystemPathBusy(null);
+    }
+  }
+
+  // 从 npm 安装到自定义目录：折叠面板 + 版本下拉 + 目录选择 + 安装进度。
+  const [installOpen, setInstallOpen] = useState(false);
+  const [versionOptions, setVersionOptions] = useState<DshVersionOption[]>([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [versionsError, setVersionsError] = useState("");
+  const [selectedVersion, setSelectedVersion] = useState("");
+  const [installDir, setInstallDir] = useState("");
+  const [installing, setInstalling] = useState(false);
+  const [installProgress, setInstallProgress] = useState("");
+  // 内置版本下载：复用同一份 npm 版本列表，但安装到应用托管目录（无需选目录）。
+  const [bundledInstallOpen, setBundledInstallOpen] = useState(false);
+  const [bundledInstalling, setBundledInstalling] = useState(false);
+  const [bundledProgress, setBundledProgress] = useState("");
+
+  async function loadVersionOptions(): Promise<void> {
+    if (versionsLoading) return;
+    setVersionsLoading(true);
+    setVersionsError("");
+    try {
+      const options = await fetchDshVersionOptions();
+      setVersionOptions(options);
+      // 默认选中 latest；没有 latest 标记就用后端排好序的第一个（最新发布）。
+      setSelectedVersion((current) => {
+        if (current && options.some((option) => option.version === current)) return current;
+        return options.find((option) => option.latest)?.version ?? options[0]?.version ?? "";
+      });
+    } catch (error) {
+      setVersionsError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setVersionsLoading(false);
+    }
+  }
+
+  function toggleInstallPanel(): void {
+    const next = !installOpen;
+    setInstallOpen(next);
+    if (next && versionOptions.length === 0 && !versionsLoading) {
+      void loadVersionOptions();
+    }
+  }
+
+  async function handleBrowseInstallDir(): Promise<void> {
+    if (installing) return;
+    try {
+      const selected = await openFileDialog({
+        multiple: false,
+        directory: true,
+        title: t("advanced.systemDshInstallDirTitle"),
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        setInstallDir(selected);
+      }
+    } catch (error) {
+      console.error("open install directory dialog failed", error);
+    }
+  }
+
+  async function handleInstallToDir(): Promise<void> {
+    const version = selectedVersion.trim();
+    const dir = installDir.trim();
+    if (installing) return;
+    if (!version) {
+      setInstallProgress(t("advanced.systemDshInstallNeedVersion"));
+      return;
+    }
+    if (!dir) {
+      setInstallProgress(t("advanced.systemDshInstallNeedDir"));
+      return;
+    }
+    setInstalling(true);
+    setInstallProgress(t("advanced.systemDshInstallStarting"));
+    try {
+      await installSystemDshToDir(version, dir);
+      // 成功后收起面板、清空目录；新安装的版本已由 store 刷新进系统列表。
+      setInstallOpen(false);
+      setInstallDir("");
+      setInstallProgress("");
+    } catch {
+      // 错误提示已由 store 统一 toast；保留面板、版本与目录，方便直接重试。
+    } finally {
+      setInstalling(false);
+    }
+  }
+
+  // 内置下载：装到应用托管的 runtime/dsh/<version>，store 成功后会刷新列表并提示。
+  // 不兼容版本只警告，用户点安装时显式放行（后端 allowIncompatible）。
+  async function handleInstallBundledVersion(): Promise<void> {
+    const version = selectedVersion.trim();
+    if (bundledInstalling) return;
+    if (!version) {
+      setBundledProgress(t("advanced.systemDshInstallNeedVersion"));
+      return;
+    }
+    setBundledInstalling(true);
+    setBundledProgress(t("advanced.systemDshInstallStarting"));
+    try {
+      await installDshVersion(version, true);
+      setBundledInstallOpen(false);
+      setBundledProgress("");
+    } catch {
+      // 错误 toast 已由 store 统一弹出；保留面板与选择，方便重试。
+    } finally {
+      setBundledInstalling(false);
+    }
+  }
+
+  // npm 安装可能持续一两分钟，监听后端逐行进度，避免按钮转圈却没有任何文字反馈。
+  useEffect(() => {
+    if (!installing && !bundledInstalling) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void listen<{ message?: string }>("runtime-progress", (event) => {
+      const message = event.payload?.message;
+      if (!message) return;
+      if (installing) setInstallProgress(message);
+      else setBundledProgress(message);
+    }).then((un) => {
+      if (cancelled) un();
+      else unlisten = un;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [installing, bundledInstalling]);
+
+  function versionOptionLabel(option: DshVersionOption): string {
+    const date = option.date ? option.date.slice(0, 10) : "";
+    const tags = [
+      option.latest ? t("advanced.systemDshVersionLatest") : "",
+      option.prerelease ? t("advanced.systemDshVersionPrerelease") : "",
+      option.compatible
+        ? t("advanced.systemDshVersionCompatible")
+        : t("advanced.systemDshVersionIncompatible"),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const suffix = tags ? `（${tags}）` : "";
+    return `${option.version}${date ? `  ${date}` : ""}${suffix}`;
+  }
+
+  // 当前下拉选中的版本对象；不兼容时只警告、不阻止安装。
+  const selectedVersionOption =
+    versionOptions.find((option) => option.version === selectedVersion) ?? null;
+
   // 代理配置是「显式保存」型：改动先落在草稿里，点保存才写后端，
   // 避免输入到一半把无效地址推到环境变量里。
   const stored = state.proxyConfig;
@@ -1426,6 +1791,41 @@ function AdvancedTab() {
   useEffect(() => {
     setProxyDraft({ mode: stored?.mode ?? "system", url: stored?.url ?? "" });
   }, [stored?.mode, stored?.url]);
+
+  // npm 仓库：列表本身就是「顺序即优先级」，所以排序/启停都是即时保存，
+  // 不做草稿。地址合法性由后端校验（只收 https 根地址），失败会弹通知且原配置不动。
+  const [registryDraft, setRegistryDraft] = useState({ name: "", url: "" });
+  function moveRegistry(index: number, delta: number): void {
+    const list = state.npmRegistries;
+    const target = index + delta;
+    if (target < 0 || target >= list.length) return;
+    const next = [...list];
+    [next[index], next[target]] = [next[target], next[index]];
+    void saveNpmRegistries(next);
+  }
+  function toggleRegistry(id: string, enabled: boolean): void {
+    void saveNpmRegistries(state.npmRegistries.map((item) => (item.id === id ? { ...item, enabled } : item)));
+  }
+  function removeRegistry(id: string): void {
+    void saveNpmRegistries(state.npmRegistries.filter((item) => item.id !== id));
+  }
+  function addRegistry(): void {
+    const url = registryDraft.url.trim();
+    if (!url) return;
+    // id 留空交给后端按域名生成，前端只负责展示名与地址。
+    void saveNpmRegistries([
+      ...state.npmRegistries,
+      {
+        id: "",
+        name: registryDraft.name.trim(),
+        url,
+        enabled: true,
+        builtin: false,
+      },
+    ]).then((ok) => {
+      if (ok) setRegistryDraft({ name: "", url: "" });
+    });
+  }
   return (
     <section className="settings-page" data-settings-page="advanced" role="tabpanel">
       <div className="settings-list">
@@ -1456,22 +1856,401 @@ function AdvancedTab() {
               </button>
             </div>
           </div>
-          <label className="setting-row">
-            <span>
-              <strong>{t("advanced.runtimeMode")}</strong>
-              <small>{t("advanced.runtimeModeDesc")}</small>
-            </span>
-            <select
-              id="runtime-mode-select"
-              value={state.runtimeMode}
-              disabled={state.busy}
-              onChange={(e) => void setRuntimeMode(e.target.value as RuntimeMode)}
+          {/* 只留一张列表：一行 = 一次完整选择（来源 + 具体哪一份）。
+              之前「运行时来源」是下拉、「用哪个版本」又是另外两处列表，用户得在两处
+              来回配；这里合并成一张，点哪行就写哪行的偏好，后端只重启一次。 */}
+          <div className="setting-row stacked dsh-version-row">
+            <RuntimeSwitchBanner active={pendingRuntime !== null} />
+            <section className="runtime-card">
+              <header className="runtime-card-head">
+                <div className="runtime-card-titles">
+                  <strong>{t("advanced.dshRuntimePick")}</strong>
+                  <small>{t("advanced.dshRuntimePickDesc")}</small>
+                </div>
+              </header>
+            <ul className="dsh-version-list" id="dsh-runtime-list">
+              <li className={`dsh-version-item${state.runtimeMode === "auto" ? " active" : ""}`} key="auto">
+                <div className="dsh-version-main">
+                  <strong>{t("advanced.dshRuntimeAuto")}</strong>
+                  <span className="dsh-version-meta">{t("advanced.dshRuntimeAutoMeta")}</span>
+                  {state.runtimeMode === "auto" ? <em className="dsh-version-flag">{t("advanced.dshVersionActive")}</em> : null}
+                </div>
+                {state.runtimeMode === "auto" ? null : (
+                  <div className="dsh-version-actions">
+                    <button
+                      className="toolbar-button"
+                      disabled={state.busy || pendingRuntime !== null}
+                      aria-busy={pendingRuntime === "auto"}
+                      onClick={() => void handleSelectRuntime("auto")}
+                    >
+                      {runtimeUseLabel("auto")}
+                    </button>
+                  </div>
+                )}
+              </li>
+            </ul>
+            </section>
+
+            <section className="runtime-card">
+              <header className="runtime-card-head">
+                <strong>{t("advanced.dshRuntimeBundledGroup")}</strong>
+                <button
+                  type="button"
+                  className="toolbar-button runtime-card-action"
+                  aria-expanded={bundledInstallOpen}
+                  disabled={state.busy || bundledInstalling}
+                  onClick={() => {
+                    const next = !bundledInstallOpen;
+                    setBundledInstallOpen(next);
+                    if (next && versionOptions.length === 0 && !versionsLoading) {
+                      void loadVersionOptions();
+                    }
+                  }}
+                >
+                  {bundledInstallOpen
+                    ? t("advanced.systemDshInstallCollapse")
+                    : t("advanced.bundledDshInstallToggle")}
+                </button>
+              </header>
+            {state.dshVersions.length === 0 ? (
+              <p className="setting-note dsh-version-empty">{t("advanced.dshVersionsEmpty")}</p>
+            ) : (
+              <>
+                <ul className="dsh-version-list" id="dsh-version-list">
+                  {state.dshVersions.map((item) => {
+                    // 只有「真正在跑内置」才算当前使用；system 模式下这份选择只是备忘。
+                    const activeHere = state.runtimeMode === "bundled" && item.active;
+                    return (
+                      <li className={`dsh-version-item${activeHere ? " active" : ""}`} key={item.version}>
+                        <div className="dsh-version-main">
+                          <strong>{item.version}</strong>
+                          <span className="dsh-version-meta">
+                            {formatDshSize(item.size_bytes)}
+                            {item.installed_at ? ` · ${formatDshTime(item.installed_at)}` : ""}
+                          </span>
+                          {!item.compatible ? <em className="dsh-version-flag warn">{t("advanced.dshVersionIncompatible")}</em> : null}
+                          {activeHere ? <em className="dsh-version-flag">{t("advanced.dshVersionActive")}</em> : null}
+                        </div>
+                        <div className="dsh-version-actions">
+                          {/* 正在用的那一份不再给「使用」按钮：标记已经说了同一件事。 */}
+                          {activeHere ? null : (
+                            <button
+                              className="toolbar-button"
+                              disabled={state.busy || pendingRuntime !== null}
+                              aria-busy={pendingRuntime === `bundled:${item.version}`}
+                              onClick={() => void handleSelectRuntime(`bundled:${item.version}`)}
+                            >
+                              {runtimeUseLabel(`bundled:${item.version}`)}
+                            </button>
+                          )}
+                          <button
+                            className="toolbar-button"
+                            disabled={state.busy || item.active || state.dshVersions.length <= 1}
+                            title={item.active ? t("advanced.dshVersionActive") : state.dshVersions.length <= 1 ? t("advanced.dshVersionSingle") : undefined}
+                            onClick={() => void removeDshVersion(item.version)}
+                          >
+                            {t("advanced.dshVersionRemove")}
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {state.dshVersions.length === 1 ? (
+                  <p className="setting-note dsh-version-single">{t("advanced.dshVersionSingle")}</p>
+                ) : null}
+              </>
+            )}
+            {/* 锁定了旧版本时给一条回到「最高版本」的路：否则自动更新装了新版本也不会切过去。 */}
+            {state.runtime?.bundled_version &&
+            state.runtime?.active_dsh_version &&
+            state.runtime.bundled_version !== state.runtime.active_dsh_version ? (
+              <button
+                className="toolbar-button dsh-version-follow"
+                disabled={state.busy}
+                onClick={() => void setActiveDshVersion(null)}
+              >
+                {t("advanced.dshVersionFollowLatest")}
+              </button>
+            ) : null}
+
+            {bundledInstallOpen ? (
+              <div className="dsh-install-panel runtime-install-panel">
+                <div className="dsh-install-row">
+                  <label htmlFor="dsh-bundled-version">{t("advanced.systemDshVersionSelect")}</label>
+                  <select
+                    id="dsh-bundled-version"
+                    className="dsh-install-select"
+                    value={selectedVersion}
+                    disabled={versionsLoading || bundledInstalling || versionOptions.length === 0}
+                    onChange={(e) => setSelectedVersion(e.target.value)}
+                  >
+                    {versionOptions.length === 0 ? (
+                      <option value="">
+                        {versionsLoading
+                          ? t("advanced.systemDshVersionLoading")
+                          : t("advanced.systemDshVersionEmpty")}
+                      </option>
+                    ) : (
+                      versionOptions.map((option) => (
+                        <option key={option.version} value={option.version}>
+                          {versionOptionLabel(option)}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    className="toolbar-button"
+                    disabled={versionsLoading || bundledInstalling}
+                    aria-busy={versionsLoading}
+                    onClick={() => void loadVersionOptions()}
+                  >
+                    {versionsLoading
+                      ? t("advanced.systemDshVersionLoading")
+                      : t("advanced.systemDshVersionRefresh")}
+                  </button>
+                </div>
+                {selectedVersionOption && !selectedVersionOption.compatible ? (
+                  <p className="setting-note dsh-install-warning" role="alert">
+                    {t("advanced.systemDshInstallIncompatibleWarning")}
+                  </p>
+                ) : null}
+                {versionsError ? (
+                  <p className="setting-note dsh-install-error" role="alert">
+                    {versionsError}
+                  </p>
+                ) : null}
+                <div className="dsh-install-actions">
+                  <button
+                    type="button"
+                    className="toolbar-button"
+                    disabled={bundledInstalling || versionsLoading || !selectedVersion}
+                    aria-busy={bundledInstalling}
+                    onClick={() => void handleInstallBundledVersion()}
+                  >
+                    {bundledInstalling
+                      ? t("advanced.systemDshInstalling")
+                      : t("advanced.systemDshInstallSubmit")}
+                  </button>
+                  {bundledInstalling && bundledProgress ? (
+                    <span className="dsh-install-progress" role="status">
+                      {bundledProgress}
+                    </span>
+                  ) : null}
+                </div>
+                <p className="setting-note dsh-install-hint">
+                  {t("advanced.bundledDshInstallHint")}
+                </p>
+              </div>
+            ) : null}
+            </section>
+
+            <section className="runtime-card">
+              <header className="runtime-card-head">
+                <strong>{t("advanced.dshRuntimeSystemGroup")}</strong>
+                <button
+                  type="button"
+                  className="toolbar-button runtime-card-action"
+                  aria-expanded={installOpen}
+                  disabled={state.busy || systemPathBusy !== null}
+                  onClick={toggleInstallPanel}
+                >
+                  {installOpen
+                    ? t("advanced.systemDshInstallCollapse")
+                    : t("advanced.systemDshInstallToggle")}
+                </button>
+              </header>
+            {state.systemDshVersions.length === 0 ? (
+              <p className="setting-note dsh-version-empty">{t("advanced.systemDshVersionsEmpty")}</p>
+            ) : (
+              <ul className="dsh-version-list" id="system-dsh-version-list">
+                {state.systemDshVersions.map((item) => {
+                  const activeHere = state.runtimeMode === "system" && item.active;
+                  return (
+                    <li className={`dsh-version-item${activeHere ? " active" : ""}`} key={item.path}>
+                      <div className="dsh-version-main">
+                        <strong>{item.version || t("advanced.runtimeUnknown")}</strong>
+                        <span className="dsh-version-meta dsh-version-path" title={item.path}>
+                          {item.path}
+                        </span>
+                        <em className="dsh-version-flag">{t(`advanced.systemDshOrigin.${item.origin}`)}</em>
+                        {!item.compatible ? <em className="dsh-version-flag warn">{t("advanced.dshVersionIncompatible")}</em> : null}
+                        {activeHere ? <em className="dsh-version-flag">{t("advanced.dshVersionActive")}</em> : null}
+                      </div>
+                      <div className="dsh-version-actions">
+                        {activeHere ? null : (
+                          <button
+                            className="toolbar-button"
+                            disabled={state.busy || pendingRuntime !== null || systemPathBusy !== null}
+                            aria-busy={pendingRuntime === `system:${item.path}`}
+                            onClick={() => void handleSelectRuntime(`system:${item.path}`)}
+                          >
+                            {runtimeUseLabel(`system:${item.path}`)}
+                          </button>
+                        )}
+                        {item.custom ? (
+                          <button
+                            className="toolbar-button"
+                            disabled={state.busy || pendingRuntime !== null || systemPathBusy !== null}
+                            aria-busy={systemPathBusy === item.path}
+                            onClick={() => void handleRemoveSystemPath(item.path)}
+                          >
+                            {systemPathBusy === item.path
+                              ? t("advanced.systemDshRemoving")
+                              : t("advanced.systemDshRemove")}
+                          </button>
+                        ) : null}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {/* 自动探测不到时，可浏览选择或粘贴 dsh 路径；只存本应用偏好，不写系统环境变量。 */}
+            <div className="dsh-path-add">
+              <input
+                className="dsh-path-input"
+                type="text"
+                value={customDshPath}
+                placeholder={t("advanced.systemDshPathPlaceholder", { example: exampleDshPath })}
+                onChange={(e) => setCustomDshPath(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleAddSystemPath();
+                }}
+                disabled={systemPathBusy !== null}
+              />
+              <button
+                type="button"
+                className="toolbar-button"
+                disabled={state.busy || systemPathBusy !== null}
+                onClick={() => void handleBrowseSystemPath()}
+              >
+                {t("advanced.systemDshBrowse")}
+              </button>
+              <button
+                className="toolbar-button"
+                disabled={state.busy || systemPathBusy !== null || !customDshPath.trim()}
+                aria-busy={systemPathBusy === "add"}
+                onClick={() => void handleAddSystemPath()}
+              >
+                {systemPathBusy === "add"
+                  ? t("advanced.systemDshAdding")
+                  : t("advanced.systemDshAdd")}
+              </button>
+            </div>
+            <p className="setting-note dsh-path-add-hint">{t("advanced.systemDshAddHint")}</p>
+            {/* 从 npm/npmmirror 直接安装某个版本到自选目录，装完自动登记为系统 dsh。 */}
+            {installOpen ? (
+              <div className="dsh-install-panel runtime-install-panel">
+                  <div className="dsh-install-row">
+                    <label htmlFor="dsh-install-version">{t("advanced.systemDshVersionSelect")}</label>
+                    <select
+                      id="dsh-install-version"
+                      className="dsh-install-select"
+                      value={selectedVersion}
+                      disabled={versionsLoading || installing || versionOptions.length === 0}
+                      onChange={(e) => setSelectedVersion(e.target.value)}
+                    >
+                      {versionOptions.length === 0 ? (
+                        <option value="">
+                          {versionsLoading
+                            ? t("advanced.systemDshVersionLoading")
+                            : t("advanced.systemDshVersionEmpty")}
+                        </option>
+                      ) : (
+                        versionOptions.map((option) => (
+                          <option key={option.version} value={option.version}>
+                            {versionOptionLabel(option)}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      className="toolbar-button"
+                      disabled={versionsLoading || installing}
+                      aria-busy={versionsLoading}
+                      onClick={() => void loadVersionOptions()}
+                    >
+                      {versionsLoading
+                        ? t("advanced.systemDshVersionLoading")
+                        : t("advanced.systemDshVersionRefresh")}
+                    </button>
+                  </div>
+                  {selectedVersionOption && !selectedVersionOption.compatible ? (
+                    <p className="setting-note dsh-install-warning" role="alert">
+                      {t("advanced.systemDshInstallIncompatibleWarning")}
+                    </p>
+                  ) : null}
+                  {versionsError ? (
+                    <p className="setting-note dsh-install-error" role="alert">
+                      {versionsError}
+                    </p>
+                  ) : null}
+                  <div className="dsh-install-row">
+                    <label htmlFor="dsh-install-dir">{t("advanced.systemDshInstallDir")}</label>
+                    <input
+                      id="dsh-install-dir"
+                      className="dsh-path-input"
+                      type="text"
+                      value={installDir}
+                      placeholder={t("advanced.systemDshInstallDirPlaceholder")}
+                      onChange={(e) => setInstallDir(e.target.value)}
+                      disabled={installing}
+                    />
+                    <button
+                      type="button"
+                      className="toolbar-button"
+                      disabled={installing}
+                      onClick={() => void handleBrowseInstallDir()}
+                    >
+                      {t("advanced.systemDshInstallBrowse")}
+                    </button>
+                  </div>
+                  <div className="dsh-install-actions">
+                    <button
+                      type="button"
+                      className="toolbar-button"
+                      disabled={
+                        installing ||
+                        versionsLoading ||
+                        !selectedVersion ||
+                        !installDir.trim()
+                      }
+                      aria-busy={installing}
+                      onClick={() => void handleInstallToDir()}
+                    >
+                      {installing
+                        ? t("advanced.systemDshInstalling")
+                        : t("advanced.systemDshInstallSubmit")}
+                    </button>
+                    {installing && installProgress ? (
+                      <span className="dsh-install-progress" role="status">
+                        {installProgress}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="setting-note dsh-install-hint">
+                    {t("advanced.systemDshInstallHint")}
+                  </p>
+                </div>
+            ) : null}
+            <button
+              className="toolbar-button dsh-version-follow"
+              disabled={state.busy || redetecting}
+              aria-busy={redetecting}
+              onClick={() => void handleRedetectSystemDsh()}
             >
-              <option value="auto">{t("advanced.runtimeMode.auto")}</option>
-              <option value="bundled">{t("advanced.runtimeMode.bundled")}</option>
-              <option value="system">{t("advanced.runtimeMode.system")}</option>
-            </select>
-          </label>
+              {redetecting
+                ? t("advanced.systemDshRedetecting")
+                : t("advanced.systemDshRedetect")}
+            </button>
+            {state.systemDshVersions.length > 0 ? (
+              <p className="setting-note dsh-version-hint">{t("advanced.systemDshMore")}</p>
+            ) : null}
+            </section>
+          </div>
           <div className="setting-row stacked">
             <span>
               <strong>{t("advanced.runtimeSource")}</strong>
@@ -1499,6 +2278,42 @@ function AdvancedTab() {
               {t("advanced.openLogsDir")}
             </button>
           </div>
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.autoFallbackOnBroken")}</strong>
+              <small>{t("advanced.autoFallbackOnBrokenDesc")}</small>
+            </span>
+            <input
+              type="checkbox"
+              id="auto-fallback-on-broken-toggle"
+              checked={state.autoFallbackOnBroken}
+              onChange={(e) => void setAutoFallbackOnBroken(e.target.checked)}
+            />
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.autoFallbackOnHang")}</strong>
+              <small>{t("advanced.autoFallbackOnHangDesc")}</small>
+            </span>
+            <input
+              type="checkbox"
+              id="auto-fallback-on-hang-toggle"
+              checked={state.autoFallbackOnHang}
+              onChange={(e) => void setAutoFallbackOnHang(e.target.checked)}
+            />
+          </label>
+          <label className="setting-row">
+            <span>
+              <strong>{t("advanced.retryOnStartupHang")}</strong>
+              <small>{t("advanced.retryOnStartupHangDesc")}</small>
+            </span>
+            <input
+              type="checkbox"
+              id="retry-on-startup-hang-toggle"
+              checked={state.retryOnStartupHang}
+              onChange={(e) => void setRetryOnStartupHang(e.target.checked)}
+            />
+          </label>
         </div>
         <p className="setting-note" id="runtime-install-status">
           {state.runtime?.message || (state.runtime?.available ? t("runtime.ready") : t("runtime.installHint"))}
@@ -1572,6 +2387,97 @@ function AdvancedTab() {
           </div>
         </div>
         <p className="setting-note" id="proxy-note">{t("advanced.proxyNote")}</p>
+
+        <div className="settings-section-heading">{t("advanced.section.npmRegistry")}</div>
+        <div className="settings-group">
+          {state.npmRegistries.map((registry, index) => (
+            <div className="setting-row npm-registry-row" key={`${registry.id || registry.url}-${index}`} data-npm-registry={registry.id || registry.url}>
+              <span>
+                <strong>
+                  {registry.name}
+                  {registry.builtin ? <em className="npm-registry-badge">{t("advanced.npmRegistry.builtin")}</em> : null}
+                </strong>
+                <small>{registry.url}</small>
+              </span>
+              <span className="npm-registry-actions">
+                <button
+                  className="toolbar-button"
+                  id={`npm-registry-up-${registry.id || index}`}
+                  disabled={index === 0}
+                  title={t("advanced.npmRegistry.moveUp")}
+                  onClick={() => moveRegistry(index, -1)}
+                >
+                  ↑
+                </button>
+                <button
+                  className="toolbar-button"
+                  id={`npm-registry-down-${registry.id || index}`}
+                  disabled={index === state.npmRegistries.length - 1}
+                  title={t("advanced.npmRegistry.moveDown")}
+                  onClick={() => moveRegistry(index, 1)}
+                >
+                  ↓
+                </button>
+                <label className="npm-registry-toggle" title={t("advanced.npmRegistry.enabledHint")}>
+                  <input
+                    type="checkbox"
+                    id={`npm-registry-enabled-${registry.id || index}`}
+                    checked={registry.enabled}
+                    onChange={(e) => toggleRegistry(registry.id, e.target.checked)}
+                  />
+                  <span>{t("advanced.npmRegistry.enabled")}</span>
+                </label>
+                {registry.builtin ? null : (
+                  <button
+                    className="toolbar-button"
+                    id={`npm-registry-remove-${registry.id || index}`}
+                    onClick={() => removeRegistry(registry.id)}
+                  >
+                    {t("advanced.npmRegistry.remove")}
+                  </button>
+                )}
+              </span>
+            </div>
+          ))}
+          <div className="setting-row stacked">
+            <span>
+              <strong>{t("advanced.npmRegistry.add")}</strong>
+              <small>{t("advanced.npmRegistry.addDesc")}</small>
+            </span>
+            <span className="npm-registry-add">
+              <input
+                type="text"
+                id="npm-registry-name-input"
+                placeholder={t("advanced.npmRegistry.namePlaceholder")}
+                value={registryDraft.name}
+                onChange={(e) => setRegistryDraft({ ...registryDraft, name: e.target.value })}
+              />
+              <input
+                type="text"
+                id="npm-registry-url-input"
+                placeholder="https://registry.example.com"
+                value={registryDraft.url}
+                spellCheck={false}
+                onChange={(e) => setRegistryDraft({ ...registryDraft, url: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") addRegistry();
+                }}
+              />
+              <button
+                className="toolbar-button"
+                id="npm-registry-add-button"
+                disabled={!registryDraft.url.trim()}
+                onClick={addRegistry}
+              >
+                {t("advanced.npmRegistry.addButton")}
+              </button>
+              <button className="toolbar-button" id="npm-registry-reset-button" onClick={() => void resetNpmRegistries()}>
+                {t("advanced.npmRegistry.reset")}
+              </button>
+            </span>
+          </div>
+        </div>
+        <p className="setting-note" id="npm-registry-note">{t("advanced.npmRegistry.note")}</p>
 
         <div className="settings-section-heading">{t("advanced.section.notify")}</div>
         <div className="settings-group">

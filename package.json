@@ -1,7 +1,17 @@
 {
-  "name": "deepseek-harness-desk",
+  "name": "wall-deepseek-harness-desk",
   "private": true,
   "version": "0.0.6",
+  "license": "MIT",
+  "author": "sduwall",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sduwall/wall-deepseek-harness-desk.git"
+  },
+  "homepage": "https://github.com/sduwall/wall-deepseek-harness-desk",
+  "bugs": {
+    "url": "https://github.com/sduwall/wall-deepseek-harness-desk/issues"
+  },
   "type": "module",
   "packageManager": "pnpm@11.21.0",
   "engines": {
@@ -15,6 +25,9 @@
     "version:set": "node ./scripts/set-version.mjs",
     "build": "pnpm run clean:packages && tauri build",
     "build:debug": "pnpm run clean:packages && tauri build --debug",
+    "bundle:runtime": "node ./scripts/bundle-runtime.mjs --with-runtime",
+    "build:bundled": "pnpm run clean:packages && node ./scripts/bundle-runtime.mjs --with-runtime --build",
+    "build:bundled:debug": "pnpm run clean:packages && node ./scripts/bundle-runtime.mjs --with-runtime --build --debug",
     "test:zoom": "node tests/zoom.test.js",
     "test:i18n": "node tests/i18n.test.mjs",
     "test:macos-process-label": "node tests/macos-process-label.test.mjs",
@@ -34,6 +47,7 @@
     "test:dsh-compat": "node tests/dsh-compat.test.mjs",
     "test:install-proxy": "node tests/install-proxy-contract.test.mjs",
     "test:download": "node tests/node-download-resilience.test.mjs",
+    "test:bundle-runtime": "node tests/bundle-runtime.test.mjs",
     "test:recipe-cloud": "node tests/recipe-cloud.test.mjs",
     "test:catalog-push": "node tests/catalog-push.test.mjs",
     "test:notification-center": "node tests/notification-center.test.mjs",
@@ -43,13 +57,14 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "recharts": "^2.13.0"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2",
+    "@tauri-apps/cli": "^2.13.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",

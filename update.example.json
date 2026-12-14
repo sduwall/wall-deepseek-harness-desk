@@ -1,6 +1,6 @@
 {
   "provider": "gitee",
   "owner": "sduwall",
-  "repo": "deepseek-harness-desk",
+  "repo": "wall-deepseek-harness-desk",
   "access_token": "粘贴你的 Gitee 私人令牌（scope: projects）"
 }

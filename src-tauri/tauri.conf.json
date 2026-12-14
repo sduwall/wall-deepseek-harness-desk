@@ -2,8 +2,8 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Wall Harness Desk",
   "version": "0.0.6",
-  "identifier": "com.deepseek.harnessdesk",
-  "mainBinaryName": "deepseek-harness-desk",
+  "identifier": "com.sduwall.wall-deepseek-harness-desk",
+  "mainBinaryName": "wall-deepseek-harness-desk",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "beforeBuildCommand": "pnpm build:ui",
@@ -40,6 +40,8 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "sduwall",
+    "copyright": "Copyright (c) 2026 sduwall; original work Copyright (c) 2026 misswell (MIT)",
     "resources": {
       "../dist": "dist"
     },

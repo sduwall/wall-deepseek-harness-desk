@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clear-install-history"
+description = "Enables the clear_install_history command without any pre-configured scope."
+commands.allow = ["clear_install_history"]
+
+[[permission]]
+identifier = "deny-clear-install-history"
+description = "Denies the clear_install_history command without any pre-configured scope."
+commands.deny = ["clear_install_history"]

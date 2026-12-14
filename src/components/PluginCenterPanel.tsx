@@ -3,8 +3,11 @@ import { useHarness } from "../store";
 import type { InstalledSkill, PluginInfo } from "../types";
 import { InstalledTab } from "./PluginsPanel";
 import { MarketTab } from "./MarketPanel";
+import { LocalCapabilityTab } from "./LocalCapabilityTab";
+import { NpmSearchTab } from "./NpmSearchTab";
+import { InstallHistoryTab } from "./InstallHistoryTab";
 
-// 插件中心：原「插件管理」与「插件市场」融合为一个面板、两个 tab。
+// 插件中心：已安装 / 插件市场（管控端目录）/ 本地安装 / npm 搜索 / 安装记录 五个 tab。
 // 已装插件列表在这里统一加载一次，两个 tab 共享；安装 / 卸载后统一刷新，
 // 避免两个独立面板各自持有状态导致「市场显示已装、管理里已卸载」的不同步窗口。
 export function PluginCenterPanel() {
@@ -126,6 +129,27 @@ export function PluginCenterPanel() {
           >
             {t("pluginCenter.tabMarket")}
           </button>
+          <button
+            id="plugin-center-tab-local"
+            className={`cap-seg-btn${tab === "local" ? " active" : ""}`}
+            onClick={() => selectPluginCenterTab("local")}
+          >
+            {t("pluginCenter.tabLocal")}
+          </button>
+          <button
+            id="plugin-center-tab-npm"
+            className={`cap-seg-btn${tab === "npm" ? " active" : ""}`}
+            onClick={() => selectPluginCenterTab("npm")}
+          >
+            {t("pluginCenter.tabNpm")}
+          </button>
+          <button
+            id="plugin-center-tab-history"
+            className={`cap-seg-btn${tab === "history" ? " active" : ""}`}
+            onClick={() => selectPluginCenterTab("history")}
+          >
+            {t("pluginCenter.tabHistory")}
+          </button>
         </div>
         <span className="recipe-note">{t("pluginCenter.hint")}</span>
       </div>
@@ -133,6 +157,12 @@ export function PluginCenterPanel() {
       <div className="plugin-center-body">
         {tab === "installed" ? (
           <InstalledTab plugins={plugins} skills={skills} loading={loading} refreshing={refreshing} onRefresh={refresh} />
+        ) : tab === "local" ? (
+          <LocalCapabilityTab installedNames={installedNames} onInstalled={() => { void refresh(); }} />
+        ) : tab === "npm" ? (
+          <NpmSearchTab installedNames={installedNames} onInstalled={() => { void refresh(); }} />
+        ) : tab === "history" ? (
+          <InstallHistoryTab />
         ) : (
           <MarketTab installedNames={installedNames} onInstalled={() => { void refresh(); }} />
         )}

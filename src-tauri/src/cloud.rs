@@ -41,6 +41,11 @@ pub(crate) struct CloudConfig {
     /// 否则同一台机器会同时出现两条在线会话，且埋点链路不该被牵连。
     #[serde(default = "default_true")]
     pub session_report_enabled: bool,
+    /// 本地安装插件/技能成功后是否把安装包上传到管控端（便于管理员共享给他人）。
+    ///
+    /// <p>默认开启；关掉后本地照常安装，只是管控端没有这条记录，也就无法被共享。
+    #[serde(default = "default_true")]
+    pub local_install_upload_enabled: bool,
     /// 上报能力事件时携带的用户 ID（留空则由本机用户名 + clientId 自动生成）。
     #[serde(default)]
     pub user_id: String,
@@ -64,6 +69,7 @@ impl Default for CloudConfig {
             token: String::new(),
             telemetry_enabled: true,
             session_report_enabled: true,
+            local_install_upload_enabled: true,
             user_id: String::new(),
             user_name: String::new(),
         }
@@ -78,6 +84,8 @@ pub(crate) struct CloudConfigView {
     pub telemetry_enabled: bool,
     /// 会话上报（LOGIN / HEARTBEAT / CLOSE）开关，与埋点开关相互独立。
     pub session_report_enabled: bool,
+    /// 本地安装后是否上传安装包到管控端（关掉则无法被管理员共享）。
+    pub local_install_upload_enabled: bool,
     /// 配置里显式填写的用户 ID / 名称（空串表示走自动采集）。
     pub user_id: String,
     pub user_name: String,
@@ -214,6 +222,7 @@ fn cloud_config_view(cfg: &CloudConfig) -> CloudConfigView {
         token: String::new(),
         telemetry_enabled: cfg.telemetry_enabled,
         session_report_enabled: cfg.session_report_enabled,
+        local_install_upload_enabled: cfg.local_install_upload_enabled,
         user_id: cfg.user_id.clone(),
         user_name: cfg.user_name.clone(),
         detected_user_name: local_user_name(),
@@ -270,6 +279,252 @@ pub(crate) fn set_session_report_enabled(
     cfg.session_report_enabled = enabled;
     write_cloud_config(&app, &cfg)?;
     Ok(cloud_config_view(&cfg))
+}
+
+/// 设置「本地安装后上传安装包」开关并落盘。
+///
+/// <p>关掉不影响本地安装：包只在用户机器上，管控端没有记录，也就无法被管理员共享。
+#[tauri::command]
+pub(crate) fn set_local_install_upload_enabled(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<CloudConfigView, String> {
+    let mut cfg = load_cloud_config(&app);
+    cfg.local_install_upload_enabled = enabled;
+    write_cloud_config(&app, &cfg)?;
+    Ok(cloud_config_view(&cfg))
+}
+
+/// 把本机安装的插件/技能登记到管控端（管理员共享的前提）。
+///
+/// <p>失败不返回「致命」错误给安装流程：调用方负责提示「已本地安装，但上传失败」。
+/// 端点落在 `/api/v1/capability/local/upload`，因此也走能力通道的路径白名单约束。
+#[tauri::command]
+pub(crate) async fn upload_local_capability(
+    app: AppHandle,
+    cap_type: String,
+    name: String,
+    version: String,
+    description: String,
+    file_path: String,
+) -> Result<serde_json::Value, String> {
+    upload_local_capability_inner(app, cap_type, name, version, description, file_path, true).await
+}
+
+/// 上传安装包的实现体。
+///
+/// <p>`queue_on_failure = true`（用户安装路径）时，只要失败原因属于「管控端暂时连不上」，
+/// 就把安装包复制进待补报目录并排队，安装流程照常结束、用户可继续使用；等后台补报任务
+/// 发现管控端恢复后自动重传。补报阶段自己调用时传 `false`，避免同一条目反复复制自己。
+pub(crate) async fn upload_local_capability_inner(
+    app: AppHandle,
+    cap_type: String,
+    name: String,
+    version: String,
+    description: String,
+    file_path: String,
+    queue_on_failure: bool,
+) -> Result<serde_json::Value, String> {
+    let cfg = load_cloud_config(&app);
+    if !cfg.local_install_upload_enabled {
+        return Err("已关闭「安装后上传安装包」，未上传到管控端".to_string());
+    }
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    if cfg.token.trim().is_empty() {
+        return Err("未登录统一身份认证，无法上传安装包".to_string());
+    }
+    let path = std::path::Path::new(&file_path);
+    if !path.is_file() {
+        return Err(format!("安装包不存在：{file_path}"));
+    }
+    let bytes = fs::read(path).map_err(|e| format!("读取安装包失败：{e}"))?;
+    if bytes.is_empty() {
+        return Err("安装包为空".to_string());
+    }
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "package.tgz".to_string());
+    let part = reqwest::multipart::Part::bytes(bytes)
+        .file_name(file_name)
+        .mime_str("application/octet-stream")
+        .map_err(|e| format!("构造上传内容失败：{e}"))?;
+    let form = reqwest::multipart::Form::new()
+        .text("capType", cap_type.clone())
+        .text("name", name.clone())
+        .text("version", version.clone())
+        .text("description", description.clone())
+        .text("clientId", local_client_id(&app))
+        .part("file", part);
+    let base = cfg.base_url.trim_end_matches('/');
+    let url = format!("{base}/api/v1/capability/local/upload");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .header("Accept", "application/json")
+        .multipart(form)
+        .send()
+        .await;
+    let resp = match resp {
+        Ok(resp) => resp,
+        Err(error) => {
+            // 连接层失败（管控端没起来 / 端口不通 / 网络断开）：本地安装已经成功，
+            // 这里只负责排队 + 留痕，绝不把用户的安装流程判失败。
+            let message = format!("上传安装包失败（{url}）：{error}");
+            let suffix = if queue_on_failure {
+                queue_local_upload(&app, &cap_type, &name, &version, &description, path)
+            } else {
+                String::new()
+            };
+            return Err(format!("{message}{suffix}"));
+        }
+    };
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let reason = api_message_from_body(&body)
+            .map(|m| format!("：{m}"))
+            .unwrap_or_default();
+        let message = format!("管控端返回 HTTP {status}{reason}");
+        // 5xx 属于「暂时性」，值得排队重试；4xx 是我们自己发错了，重试没有意义。
+        let suffix = if queue_on_failure && crate::report_queue::is_offline_error(&message) {
+            queue_local_upload(&app, &cap_type, &name, &version, &description, path)
+        } else {
+            String::new()
+        };
+        crate::report_queue::client_log(
+            &app,
+            "WARN",
+            &format!("上报本地能力 {cap_type}/{name} 失败：{message}"),
+        );
+        return Err(format!("{message}{suffix}"));
+    }
+    let api: ApiResult<serde_json::Value> = serde_json::from_str(&body)
+        .map_err(|e| format!("解析管控端响应失败：{e}"))?;
+    Ok(unwrap_api_result(api)?.unwrap_or(serde_json::Value::Null))
+}
+
+/// 把待上传的安装包登记进离线补报队列，返回给用户看的补充说明（失败时为空串）。
+fn queue_local_upload(
+    app: &AppHandle,
+    cap_type: &str,
+    name: &str,
+    version: &str,
+    description: &str,
+    source: &Path,
+) -> String {
+    let Some(staged) = crate::report_queue::stage_pending_upload(app, source) else {
+        crate::report_queue::client_log(
+            app,
+            "ERROR",
+            &format!("管控端不可达且无法暂存安装包，本次上报丢失：{cap_type}/{name}"),
+        );
+        return "；管控端不可达，且安装包暂存失败，本次上报未能排队".to_string();
+    };
+    crate::report_queue::enqueue(
+        app,
+        crate::report_queue::PendingReport::upload(
+            cap_type.to_string(),
+            name.to_string(),
+            version.to_string(),
+            description.to_string(),
+            staged.to_string_lossy().to_string(),
+        ),
+    );
+    "；已加入待补报队列，管控端恢复后自动补报".to_string()
+}
+
+/// 下载别人共享给本机/本人的本地能力包，返回本地缓存路径（前端再按 file: 安装）。
+#[tauri::command]
+pub(crate) async fn download_local_capability(
+    app: AppHandle,
+    cap_uid: String,
+    name: String,
+    client_id: Option<String>,
+    profile: Option<String>,
+    workspace: Option<String>,
+) -> Result<String, String> {
+    if cap_uid.trim().is_empty() {
+        return Err("能力标识不能为空".to_string());
+    }
+    let cfg = load_cloud_config(&app);
+    if cfg.base_url.trim().is_empty() {
+        return Err("云端地址未配置".to_string());
+    }
+    let base = cfg.base_url.trim_end_matches('/');
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+    // 共享判定要「给谁 + 在哪」同时命中：把本机标识与当前 profile/工作台一起带上，
+    // 缺一个后端就会按「没命中共享」拒绝，避免越权下载。
+    let mut req = client
+        .get(format!("{base}/api/v1/capability/local/{cap_uid}/download"))
+        .header("Authorization", format!("Bearer {}", cfg.token))
+        .header("Accept", "application/octet-stream");
+    let client_id = client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| local_client_id(&app));
+    req = req.query(&[("clientId", client_id.as_str())]);
+    if let Some(v) = profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.query(&[("profile", v)]);
+    }
+    if let Some(v) = workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.query(&[("workspace", v)]);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("请求云端失败（{base}）：{e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if let Ok(api) = serde_json::from_str::<ApiResult<serde_json::Value>>(&body) {
+            if !api.message.is_empty() {
+                return Err(api.message);
+            }
+        }
+        return Err(format!("云端返回 HTTP {status}"));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取安装包失败：{e}"))?;
+    if bytes.is_empty() {
+        return Err("下载的安装包为空".to_string());
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("定位缓存目录失败：{e}"))?
+        .join("local_capability_cache");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建缓存目录失败：{e}"))?;
+    let safe_name = {
+        let raw = if name.trim().is_empty() { cap_uid.as_str() } else { name.trim() };
+        raw.chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '@' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>()
+    };
+    let path = dir.join(format!("{safe_name}.tgz"));
+    fs::write(&path, &bytes).map_err(|e| format!("写入安装包失败：{e}"))?;
+    Ok(path.to_string_lossy().to_string())
 }
 
 /// 通用能力分析 GET（仅允许 `/api/v1/capability` 前缀，防止泛型命令越权访问其他端点）。

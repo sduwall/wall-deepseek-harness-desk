@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-system-dsh-path"
+description = "Enables the remove_system_dsh_path command without any pre-configured scope."
+commands.allow = ["remove_system_dsh_path"]
+
+[[permission]]
+identifier = "deny-remove-system-dsh-path"
+description = "Denies the remove_system_dsh_path command without any pre-configured scope."
+commands.deny = ["remove_system_dsh_path"]

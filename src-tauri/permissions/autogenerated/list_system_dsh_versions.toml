@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-system-dsh-versions"
+description = "Enables the list_system_dsh_versions command without any pre-configured scope."
+commands.allow = ["list_system_dsh_versions"]
+
+[[permission]]
+identifier = "deny-list-system-dsh-versions"
+description = "Denies the list_system_dsh_versions command without any pre-configured scope."
+commands.deny = ["list_system_dsh_versions"]

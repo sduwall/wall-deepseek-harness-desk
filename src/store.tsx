@@ -55,6 +55,15 @@ import type {
   InstalledSkills,
   InstallOutcome,
   CapabilitySnapshotReport,
+  LocalCapabilityItem,
+  LocalSkillInstallResult,
+  LocalInstallOutcome,
+  NpmPackageHit,
+  NpmRegistry,
+  DshVersionInfo,
+  SystemDshVersionInfo,
+  DshVersionOption,
+  InstallHistoryEntry,
 } from "./types";
 
 const ZOOM_STORAGE_KEY = "uiZoom";
@@ -67,6 +76,13 @@ const ONBOARDING_STORAGE_KEY = "onboardingSeen";
 const ONBOARDING_OPT_OUT_KEY = "onboardingOptOut";
 const NOTIFICATIONS_STORAGE_KEY = "notificationCenter";
 const NOTIFICATIONS_MAX = 200; // 历史通知最多保留条数，避免 localStorage 无限增长
+
+// npm 仓库默认顺序（与后端 `NpmRegistryConfig::default()` 保持一致）：
+// 先 npmmirror，搜不到再走 npm 官方。仅用于首帧占位，真实值来自后端 npm.json。
+const DEFAULT_NPM_REGISTRIES: NpmRegistry[] = [
+  { id: "npmmirror", name: "npmmirror", url: "https://registry.npmmirror.com", enabled: true, builtin: true },
+  { id: "npmjs", name: "npm 官方", url: "https://registry.npmjs.org", enabled: true, builtin: true },
+];
 
 // A6 跨设备继续：导出/导入时迁移的应用偏好键（均为 localStorage 键名）。
 const EXPORT_PREFS_KEYS = [
@@ -135,6 +151,9 @@ interface StoreState {
   frameUrl: string;
   framePid: number | null;
   frameUnloaded: boolean;
+  // 运行时切换（停止旧进程+冷启动新进程）进行中。期间主动卸载 iframe，
+  // 避免旧 dsh 页面在服务重启的几十秒里疯狂重连占满渲染进程、导致窗口未响应。
+  runtimeSwitching: boolean;
   appUpdate: AppUpdateStatus | null;
   dshUpdate: DshUpdateStatus | null;
   updateSource: UpdateSourceView | null;
@@ -170,13 +189,25 @@ interface StoreState {
   compatFixOpen: boolean;
   recipesOpen: boolean;
   pluginCenterOpen: boolean;
-  pluginCenterTab: "installed" | "market";
+  pluginCenterTab: "installed" | "market" | "local" | "npm" | "history";
   capabilityOpen: boolean;
   safeMode: boolean;
   /** 运行 dsh 时用哪一份：auto（内置优先）/ bundled（只用内置）/ system（只用系统环境）。 */
   runtimeMode: RuntimeMode;
+  /** 切换到系统 dsh 时明确损坏是否自动回退一次；权威值在后端偏好，默认 true。 */
+  autoFallbackOnBroken: boolean;
+  /** 切换到系统 dsh 时静默超时是否自动回退一次；权威值在后端偏好，默认 true。 */
+  autoFallbackOnHang: boolean;
+  /** 普通启动/重启遇静默超时是否按既有策略重试（默认 3 次）；关闭则首次超时直接失败。 */
+  retryOnStartupHang: boolean;
+  /** 已安装的内置 dsh 版本列表（多版本并存，顺序为从新到旧）。 */
+  dshVersions: DshVersionInfo[];
+  /** 本机可用的系统 / 自定义 dsh 列表（DSH_BIN、PATH、npm 全局）。 */
+  systemDshVersions: SystemDshVersionInfo[];
   /** 客户端出网代理配置（null 表示还没从后端读回来）。 */
   proxyConfig: ProxyConfig | null;
+  /** npm 仓库列表（顺序即优先级；插件中心 npm 搜索按此顺序找包）。 */
+  npmRegistries: NpmRegistry[];
   onboardingOpen: boolean;
   recipeProgress: Record<string, PluginInstallStatus[]>;
   profiles: string[];
@@ -272,6 +303,7 @@ function createInitialState(): StoreState {
     frameUrl: "",
     framePid: null,
     frameUnloaded: false,
+    runtimeSwitching: false,
     appUpdate: null,
     dshUpdate: null,
     updateSource: null,
@@ -311,8 +343,18 @@ function createInitialState(): StoreState {
     // 初值以后端 runtime-preference.json 为准（initialize 时会拉取并对齐），
     // 这里先用 localStorage 兜底，避免首帧闪烁。
     runtimeMode: normalizeRuntimeMode(localStorage.getItem("runtimeMode")),
+    // 权威值以后端 runtime-preference.json 为准（initialize 时拉取），首帧先按默认开启。
+    autoFallbackOnBroken: true,
+    autoFallbackOnHang: true,
+    retryOnStartupHang: true,
+    // 已装的内置 dsh 版本列表由后端扫描 runtime/dsh/ 得到，首帧为空，进设置页时拉取。
+    dshVersions: [],
+    // 系统 dsh 列表要探测版本号（每份一次子进程），首帧为空，进设置页时拉取。
+    systemDshVersions: [],
     // 代理配置以后端 proxy.json 为准（initialize 时拉取），默认跟随系统。
     proxyConfig: { mode: "system", url: "" },
+    // npm 仓库顺序以后端 npm.json 为准（initialize 时拉取），首帧先用默认口径兜底。
+    npmRegistries: DEFAULT_NPM_REGISTRIES,
     // 欢迎页随版本与本机状态变化，默认每次启动都展示；只有用户勾选「以后不再显示」
     // 才彻底静默（设置页随时可手动打开）。
     onboardingOpen: localStorage.getItem(ONBOARDING_OPT_OUT_KEY) !== "true",
@@ -341,7 +383,7 @@ interface StoreContextValue {
   call: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
   // actions
   startHarness: () => Promise<void>;
-  restartHarness: () => Promise<void>;
+  restartHarness: () => Promise<boolean>;
   stopHarness: () => Promise<void>;
   installRuntime: () => Promise<void>;
   checkAppUpdate: (interactive?: boolean) => Promise<AppUpdateStatus | null>;
@@ -382,11 +424,58 @@ interface StoreContextValue {
   openCapabilityAnalytics: () => void;
   /** 打开插件中心并定位到「市场」tab（兼容旧 open-market 入口）。 */
   openMarket: () => void;
-  /** 切换插件中心的 tab，两个 tab 共享同一份已装插件列表。 */
-  selectPluginCenterTab: (tab: "installed" | "market") => void;
-  installPlugin: (profile: string, spec: string, capCode: string) => Promise<InstallOutcome>;
+  /** 切换插件中心的 tab，五个 tab 共享同一份已装插件列表。 */
+  selectPluginCenterTab: (tab: "installed" | "market" | "local" | "npm" | "history") => void;
+  /** 本机安装历史（本地文件，不依赖管控端；最新在前）。 */
+  listInstallHistory: (limit?: number) => Promise<InstallHistoryEntry[]>;
+  /** 清空本机安装历史，返回删除条数（不动管控端已落库记录）。 */
+  clearInstallHistory: () => Promise<number>;
+  /** 搜索 npm 官方仓库（不依赖管控端，管控端连不上也能用）。 */
+  searchNpmPackages: (query: string, limit?: number) => Promise<NpmPackageHit[]>;
+  /** 下载 npm 包的 tarball 到本机缓存，返回本地绝对路径（供按本地插件上报）。 */
+  downloadNpmPackage: (name: string, version: string) => Promise<string>;
+  /** 安装 npm 包到当前 profile，并按「本地插件」上报管控端（离线则排队补报）。 */
+  installNpmPlugin: (hit: NpmPackageHit) => Promise<LocalInstallOutcome>;
+  installPlugin: (
+    profile: string,
+    spec: string,
+    capCode: string,
+    options?: {
+      capKind?: string;
+      capSource?: string;
+      /** 首选 npm 仓库根地址：只有「npm 搜索来源」的安装才带，其它安装不传。 */
+      registryUrl?: string | null;
+    }
+  ) => Promise<InstallOutcome>;
   /** 从云端分发中枢下载插件 .tgz 到本机缓存目录，返回本地绝对路径（供 file: 安装）。 */
   downloadPlugin: (capCode: string, version: string, capType?: string) => Promise<string>;
+  /** 把本机安装包登记到管控端（本地安装默认上传，开关可关）。 */
+  uploadLocalCapability: (
+    capType: "PLUGIN" | "SKILL",
+    name: string,
+    version: string,
+    description: string,
+    filePath: string
+  ) => Promise<unknown>;
+  /** 下载「共享给我的」本地能力包，返回本地缓存路径。 */
+  downloadLocalCapability: (capUid: string, name: string) => Promise<string>;
+  /** 拉取「我的 + 共享给我」的本地能力清单（按当前 profile / 工作台判定）。 */
+  listLocalCapabilities: () => Promise<LocalCapabilityItem[]>;
+  /** 从共享技能包（.tar.gz）安装技能。 */
+  installLocalSkillPackage: (
+    packagePath: string,
+    options?: { workspaceCode?: string | null }
+  ) => Promise<LocalSkillInstallResult>;
+  /** 本地装插件（.tgz）：先查同名再装，装完按开关上传。 */
+  installLocalPluginFromFile: (fileName: string, dataBase64: string) => Promise<LocalInstallOutcome>;
+  /** 本地装技能（选中目录的整棵文件树）：拷贝进技能根，装完按开关上传。 */
+  installLocalSkillFromFiles: (
+    files: Array<{ path: string; dataBase64: string }>
+  ) => Promise<LocalInstallOutcome>;
+  /** 下载并安装共享给我的本地能力。 */
+  installSharedLocalCapability: (item: LocalCapabilityItem) => Promise<LocalInstallOutcome>;
+  /** 卸载技能根下的本地技能。 */
+  removeLocalSkill: (name: string) => Promise<void>;
   importRecipe: (name: string, bundles: string[], targetCode?: string) => Promise<RecipeImportResult>;
   closePanels: () => void;
   /** 打开意见反馈面板（与设置/日志等面板互斥） */
@@ -409,8 +498,39 @@ interface StoreContextValue {
   setSafeMode: (enabled: boolean) => void;
   /** 切换「优先使用内置运行时」：持久化到后端并立即刷新运行时状态。 */
   setRuntimeMode: (mode: RuntimeMode) => Promise<void>;
+  /** 开关：系统 dsh 启动失败时是否自动回退到可用运行时并重试一次。 */
+  setAutoFallbackOnBroken: (enabled: boolean) => Promise<void>;
+  setAutoFallbackOnHang: (enabled: boolean) => Promise<void>;
+  setRetryOnStartupHang: (enabled: boolean) => Promise<void>;
+  /** 重新扫描 runtime/dsh/ 目录，刷新版本列表。 */
+  refreshDshVersions: () => Promise<void>;
+  /** 切换内置 dsh 使用的版本；null 表示跟随最高版本。 */
+  setActiveDshVersion: (version: string | null) => Promise<void>;
+  /** 删除某个已安装的内置 dsh 版本（当前使用的版本不可删）。 */
+  removeDshVersion: (version: string) => Promise<void>;
+  /** 安装并切到指定版本的内置 dsh；allowIncompatible=true 时仅警告、不拦截。 */
+  installDshVersion: (version: string, allowIncompatible?: boolean) => Promise<void>;
+  /** 重新探测本机可用的系统 dsh（DSH_BIN / PATH / npm 全局）。 */
+  refreshSystemDshVersions: () => Promise<void>;
+  /** 手动添加一个系统 dsh 可执行文件路径（只存应用偏好，不改系统环境变量）。 */
+  addSystemDshPath: (path: string) => Promise<void>;
+  /** 移除一个手动添加的系统 dsh 路径；若它正在使用则回退自动探测并重启。 */
+  removeSystemDshPath: (path: string) => Promise<void>;
+  /** 从 npm/npmmirror 拉取可安装的 dsh 版本（含发布时间/预发布/latest 标记）。 */
+  fetchDshVersionOptions: () => Promise<DshVersionOption[]>;
+  /** 把指定版本 npm 安装到用户自选目录，装完自动登记为系统 dsh；不自动切换。 */
+  installSystemDshToDir: (version: string, targetDir: string, registryUrl?: string) => Promise<string>;
+  /**
+   * 一次选定「实际跑哪一份 dsh」：`auto` / `bundled:<version>` / `system:<path>`。
+   * 来源与具体那一份一起写，设置页只需要这一张列表。
+   */
+  selectDshRuntime: (selection: string) => Promise<void>;
   /** 保存客户端出网代理配置：立即写入后端并生效，返回是否成功。 */
   saveProxyConfig: (config: ProxyConfig) => Promise<boolean>;
+  /** 保存 npm 仓库列表（顺序即优先级）。 */
+  saveNpmRegistries: (registries: NpmRegistry[]) => Promise<boolean>;
+  /** 恢复默认 npm 仓库顺序（npmmirror → npm 官方）。 */
+  resetNpmRegistries: () => Promise<boolean>;
   /** 从后端重新读取代理配置（设置页打开时对齐）。 */
   refreshProxyConfig: () => Promise<void>;
   profiles: string[];
@@ -500,6 +620,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     toastTimer: null as number | null,
     updateProgressTimer: null as number | null,
     automaticUpdateTimer: null as number | null,
+    logFlushTimer: null as number | null,
     catalogSyncStop: null as (() => void) | null,
     lastInteractionAt: Date.now(),
     lastRecycleAt: 0,
@@ -795,8 +916,21 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     patch({ pluginCenterOpen: true, pluginCenterTab: "market", compatFixOpen: false });
   }
 
-  function selectPluginCenterTab(tab: "installed" | "market"): void {
+  function selectPluginCenterTab(tab: "installed" | "market" | "local" | "npm" | "history"): void {
     patch({ pluginCenterOpen: true, pluginCenterTab: tab, compatFixOpen: false });
+  }
+
+  // ===== 本机安装历史（插件中心「安装记录」tab）=====
+  //
+  // 数据是 Rust 侧维护的本地流水（install_history.json），上报成功与否都记，
+  // 所以管控端连不上时也能回看「这台机器装过什么、从哪个仓库、花了多久」。
+
+  async function listInstallHistory(limit?: number): Promise<InstallHistoryEntry[]> {
+    return (await call("list_install_history", { limit: limit ?? null })) as InstallHistoryEntry[];
+  }
+
+  async function clearInstallHistory(): Promise<number> {
+    return (await call("clear_install_history", {})) as number;
   }
 
   // C3 收尾：把市场目录项安装到指定 profile（底层 dsh plugin --profile <name> add <spec>）。
@@ -807,9 +941,242 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   async function installPlugin(
     profile: string,
     spec: string,
-    capCode: string
+    capCode: string,
+    options?: { capKind?: string; capSource?: string; registryUrl?: string | null }
   ): Promise<InstallOutcome> {
-    return (await call("install_plugin", { name: profile, spec, capCode })) as InstallOutcome;
+    return (await call("install_plugin", {
+      name: profile,
+      spec,
+      capCode,
+      // 本地安装（含从管控端共享下载后再装）走 LOCAL_PLUGIN + capSource=LOCAL；
+      // 市场安装不传，保持既有 PLUGIN 口径。
+      capKind: options?.capKind ?? null,
+      capSource: options?.capSource ?? null,
+      // 只有 npm 搜索来源的安装才带仓库：传了 Rust 侧按「该仓库 → 其余启用仓库」取包，
+      // 不传则完全走 profile 里既有的 .npmrc（本地 .tgz / 市场包 / 共享包不受影响）。
+      registryUrl: options?.registryUrl ?? null,
+    })) as InstallOutcome;
+  }
+
+  // ===== npm 直连（不依赖管控端）=====
+  //
+  // 管控端没上架、或者管控端连不上时，用户仍然可以从 npm 官方仓库搜索并安装插件。
+  // 安装成功后按「本地插件」上报管控端：上报失败不影响使用，Rust 侧会写日志 + 排队补报。
+
+  async function searchNpmPackages(query: string, limit?: number): Promise<NpmPackageHit[]> {
+    const text = query.trim();
+    if (!text) return [];
+    return (await call("search_npm_packages", { query: text, limit: limit ?? null })) as NpmPackageHit[];
+  }
+
+  async function downloadNpmPackage(name: string, version: string): Promise<string> {
+    return (await call("download_npm_package", { name, version })) as string;
+  }
+
+  async function installNpmPlugin(hit: NpmPackageHit): Promise<LocalInstallOutcome> {
+    const profile = stateRef.current.activeProfile;
+    const name = hit.name;
+    try {
+      const installed = await listProfilePlugins(profile);
+      if (installed.plugins.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+        return { ok: false, name, message: `当前 profile 已装「${name}」，请先卸载后重装` };
+      }
+    } catch {
+      // 已装清单读取失败不阻塞：真正的冲突由 pnpm 报出来
+    }
+    const spec = hit.version ? `${name}@${hit.version}` : name;
+    const outcome = await installPlugin(profile, spec, name, {
+      capKind: "LOCAL_PLUGIN",
+      capSource: "LOCAL",
+      // 搜索结果来自哪个仓库，就从哪个仓库取包（其余启用仓库作为回落）。
+      registryUrl: hit.registryUrl ?? null,
+    });
+    if (!outcome.ok) {
+      return { ok: false, name, message: outcome.message ?? "安装失败" };
+    }
+    // 上报是可选的增强：先把 tarball 落一份到本机缓存，再交给管控端登记。
+    // 任何一步失败都只提示「待补报」，绝不动已经装好的插件。
+    let uploaded = false;
+    let uploadError: string | undefined;
+    try {
+      const pkg = await downloadNpmPackage(name, hit.version);
+      await uploadLocalCapability("PLUGIN", name, hit.version, hit.description, pkg);
+      uploaded = true;
+    } catch (error) {
+      uploadError = errorMessage(error);
+    }
+    return { ok: true, name, uploaded, uploadError };
+  }
+
+  // ===== 本地安装（非管控端目录的插件/技能） =====
+  //
+  // 这一组不做「必须成功」的强约束：本地安装本身优先，上传到管控端是可选增强。
+  // 上传失败只提示，不回滚本地安装。
+
+  async function uploadLocalCapability(
+    capType: "PLUGIN" | "SKILL",
+    name: string,
+    version: string,
+    description: string,
+    filePath: string
+  ): Promise<unknown> {
+    return await call("upload_local_capability", { capType, name, version, description, filePath });
+  }
+
+  async function downloadLocalCapability(capUid: string, name: string): Promise<string> {
+    return (await call("download_local_capability", {
+      capUid,
+      name,
+      clientId: null,
+      profile: stateRef.current.activeProfile || null,
+      workspace: stateRef.current.activeWorkspace || null,
+    })) as string;
+  }
+
+  async function listLocalCapabilities(): Promise<LocalCapabilityItem[]> {
+    const access = Object.fromEntries(await clientAccessQuery()) as Record<string, string>;
+    const query: [string, string][] = [];
+    if (access.clientId) query.push(["clientId", access.clientId]);
+    if (stateRef.current.activeProfile) query.push(["profile", stateRef.current.activeProfile]);
+    if (stateRef.current.activeWorkspace) query.push(["workspace", stateRef.current.activeWorkspace]);
+    return (await call("cloud_capability_get", {
+      path: "/api/v1/capability/local/available",
+      query,
+    })) as LocalCapabilityItem[];
+  }
+
+  async function installLocalSkillPackage(
+    packagePath: string,
+    options?: { workspaceCode?: string | null }
+  ): Promise<LocalSkillInstallResult> {
+    const workspaceCode =
+      options?.workspaceCode !== undefined
+        ? options.workspaceCode
+        : stateRef.current.activeWorkspace || null;
+    return (await call("install_local_skill_package", {
+      packagePath,
+      workspaceCode,
+      profile: stateRef.current.activeProfile,
+    })) as LocalSkillInstallResult;
+  }
+
+  /** 本地安装插件：暂存 .tgz → file: 安装 → 视开关决定是否上传管控端。 */
+  async function installLocalPluginFromFile(
+    fileName: string,
+    dataBase64: string
+  ): Promise<LocalInstallOutcome> {
+    const name = fileName.replace(/\.(tar\.gz|tgz)$/i, "").trim();
+    if (!name) {
+      return { ok: false, name: "", message: "无法从文件名识别插件名，请改成 <插件名>.tgz" };
+    }
+    const profile = stateRef.current.activeProfile;
+    try {
+      const installed = await listProfilePlugins(profile);
+      if (installed.plugins.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+        return {
+          ok: false,
+          name,
+          message: `当前 profile 已装同名插件「${name}」，请先卸载或改用不同名字的包`,
+        };
+      }
+    } catch {
+      // 读取已装清单失败不阻塞安装：真正的冲突会由 pnpm 报出来
+    }
+    const path = (await call("stage_local_file", { fileName, dataBase64 })) as string;
+    const outcome = await installPlugin(profile, `file:${path}`, name, {
+      capKind: "LOCAL_PLUGIN",
+      capSource: "LOCAL",
+    });
+    if (!outcome.ok) {
+      return { ok: false, name, message: outcome.message ?? "安装失败" };
+    }
+    let uploaded = false;
+    let uploadError: string | undefined;
+    try {
+      await uploadLocalCapability("PLUGIN", name, "", "", path);
+      uploaded = true;
+    } catch (error) {
+      uploadError = errorMessage(error);
+    }
+    return { ok: true, name, uploaded, uploadError };
+  }
+
+  /** 本地安装技能：把选中的目录文件暂存 → 拷进技能根 → 视开关上传 .tar.gz。 */
+  async function installLocalSkillFromFiles(
+    files: Array<{ path: string; dataBase64: string }>
+  ): Promise<LocalInstallOutcome> {
+    const profile = stateRef.current.activeProfile;
+    const workspaceCode = stateRef.current.activeWorkspace || null;
+    const staged = (await call("stage_local_skill", { files })) as {
+      dirName: string;
+      name: string;
+      version: string | null;
+      dirPath: string;
+      packagePath: string;
+    };
+    try {
+      const existing = await listInstalledSkills(workspaceCode);
+      if (existing.skills.some((s) => s.name.toLowerCase() === staged.dirName.toLowerCase())) {
+        return {
+          ok: false,
+          name: staged.name,
+          message: `技能根里已存在同名技能「${staged.dirName}」，请先卸载旧技能`,
+        };
+      }
+    } catch {
+      // 清单读取失败交给后端冲突检查兜底
+    }
+    await call("install_local_skill", {
+      sourceDir: staged.dirPath,
+      workspaceCode,
+      profile,
+    });
+    let uploaded = false;
+    let uploadError: string | undefined;
+    try {
+      await uploadLocalCapability("SKILL", staged.name, staged.version ?? "", "", staged.packagePath);
+      uploaded = true;
+    } catch (error) {
+      uploadError = errorMessage(error);
+    }
+    return { ok: true, name: staged.name, uploaded, uploadError };
+  }
+
+  /** 下载并安装「共享给我的」本地能力（插件走 file: 安装，技能走 tar 解到技能根）。 */
+  async function installSharedLocalCapability(item: LocalCapabilityItem): Promise<LocalInstallOutcome> {
+    try {
+      const pkg = await downloadLocalCapability(item.capUid, item.capName);
+      if (item.capType === "SKILL") {
+        await installLocalSkillPackage(pkg);
+        return { ok: true, name: item.capName };
+      }
+      const profile = stateRef.current.activeProfile;
+      const installed = await listProfilePlugins(profile);
+      if (installed.plugins.some((p) => p.name.toLowerCase() === item.capName.toLowerCase())) {
+        return {
+          ok: false,
+          name: item.capName,
+          message: `当前 profile 已装同名插件「${item.capName}」，请先卸载`,
+        };
+      }
+      // 共享下载后再装：埋点来源仍是「本地」，与用户口径一致。
+      const outcome = await installPlugin(profile, `file:${pkg}`, item.capName, {
+        capKind: "LOCAL_PLUGIN",
+        capSource: "LOCAL",
+      });
+      return { ok: outcome.ok, name: item.capName, message: outcome.message ?? undefined };
+    } catch (error) {
+      return { ok: false, name: item.capName, message: errorMessage(error) };
+    }
+  }
+
+  /** 卸载本地技能（技能根下的目录）。 */
+  async function removeLocalSkill(name: string): Promise<void> {
+    await call("uninstall_local_skill", {
+      name,
+      workspaceCode: stateRef.current.activeWorkspace || null,
+      profile: stateRef.current.activeProfile,
+    });
   }
 
   // 自研市场：从管控端分发中枢下载插件包到本机缓存，返回本地绝对路径。
@@ -858,6 +1225,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   async function loadLogs(): Promise<void> {
+    cancelLogFlush();
     try {
       const logs = (await call("harness_logs")) as HarnessLog[];
       patch({ logs: Array.isArray(logs) ? logs : [] });
@@ -866,12 +1234,37 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  function appendLog(log: HarnessLog): void {
+  // dsh 启动/重启时会逐行推送 harness-output（每秒可能数十行）。若每行都
+  // setState，Provider 下所有组件（含体积很大的设置面板）都会高频重渲染，切换
+  // 运行时期间点击关闭/按钮会被排队，表现为「点不动、像进程假死」。这里先入缓冲，
+  // 按 ~120ms 合并成一次状态更新；日志面板最多晚 120ms 显示，用户基本无感知。
+  const logBufferRef = useRef<HarnessLog[]>([]);
+
+  function flushLogBuffer(): void {
+    timers.current.logFlushTimer = null;
+    const batch = logBufferRef.current;
+    if (batch.length === 0) return;
+    logBufferRef.current = [];
     setState((prev) => {
-      const logs = [...prev.logs, log];
-      if (logs.length > 500) logs.shift();
+      const logs = prev.logs.concat(batch);
+      if (logs.length > 500) logs.splice(0, logs.length - 500);
       return { ...prev, logs };
     });
+  }
+
+  function cancelLogFlush(): void {
+    if (timers.current.logFlushTimer !== null) {
+      window.clearTimeout(timers.current.logFlushTimer);
+      timers.current.logFlushTimer = null;
+    }
+    logBufferRef.current = [];
+  }
+
+  function appendLog(log: HarnessLog): void {
+    logBufferRef.current.push(log);
+    if (timers.current.logFlushTimer === null) {
+      timers.current.logFlushTimer = window.setTimeout(flushLogBuffer, 120);
+    }
   }
 
   async function clearLogs(): Promise<void> {
@@ -881,6 +1274,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       setToast(errorMessage(error), true);
       return;
     }
+    cancelLogFlush();
     patch({ logs: [] });
   }
 
@@ -899,7 +1293,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   // Decide whether the iframe needs (re)navigation based on the latest status.
   function syncFrame(status: HarnessStatus | null): void {
     const s = stateRef.current;
-    if (!status?.running || !status.url) {
+    // ready === false：进程活着但 Web 服务还没起来（冷启动在构建 bundles）。
+    // 这时候挂 iframe 只会得到一张「反代 dsh 失败」，所以先不导航，等就绪再挂。
+    if (!status?.running || !status.url || status.ready === false) {
       if (s.frameUrl) patch({ frameUrl: "", framePid: null });
       return;
     }
@@ -929,12 +1325,19 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         // would make the iframe hit a 401 before self-healing. The awaited
         // start/restart command returns the finalized (token) url and drives
         // the transition; just mirror the raw status meanwhile.
-        if (stateRef.current.busy &&
-            (stateRef.current.busyOperation === "start")) {
+        // 切换运行时（runtimeSwitching）期间后端会先停旧进程再冷启动新进程，
+        // 轮询拿到的 running/url 会在 stop 间隙抖动。此时只镜像原始 status，
+        // 不切 phase、不 syncFrame/重挂 iframe，避免 iframe 反复重连占满渲染进程、
+        // 面板点击卡顿；最终状态由 selectDshRuntime 的 finally refreshStatus 校正。
+        if (
+          (stateRef.current.busy &&
+            stateRef.current.busyOperation === "start") ||
+          stateRef.current.runtimeSwitching
+        ) {
           patch({ status });
           return;
         }
-        patch({ status, phase: "running" });
+        patch({ status, phase: status.ready === false ? "starting" : "running" });
         if (!wasRunning) {
           // Switching from not-running/starting to running: clear the frame
           // marker so the iframe re-navigates even if the URL is unchanged.
@@ -965,6 +1368,16 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         return status;
       } catch (error) {
         const message = errorMessage(error);
+        // 后端在「关闭启动超时重试」时会带快速失败标记：首次超时即停止重试，
+        // 剥离控制标记后把干净的中文错误抛给外层展示。
+        if (message.includes("RUNTIME_STARTUP_HANG_NO_RETRY")) {
+          patch({ startupRetry: null });
+          throw new Error(
+            message.replace(/\[RUNTIME_STARTUP_HANG_NO_RETRY\]/g, "").trim(),
+          );
+        }
+        // 普通启动 / 重启沿用原有退避重试（STARTUP_ATTEMPTS 次）。主动切换运行时的
+        // 失败由后端切换命令内部按开关自动回退，不经过本重试循环。
         if (attempt >= STARTUP_ATTEMPTS) {
           patch({ startupRetry: null });
           throw error;
@@ -981,9 +1394,52 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  // 系统/自定义 dsh 明确损坏（后端返回 RUNTIME_SYSTEM_BROKEN 标记）时的自动恢复：
+  // 持久化切到「自动」→ 优先复用/解压离线内置包或已装托管版本，缺失再联网 →
+  // 用新运行时重启。恢复后 mode 已是 auto，且内置来源不会再打该标记，因此不会
+  // 形成重复恢复循环；用户仍可在设置里手动切回系统 dsh。
+  async function recoverBrokenSystemRuntime(hang = false): Promise<void> {
+    // hang=true：进程活着但静默不就绪（超时/锁/资源）；否则是入口损坏。两者措辞不同。
+    const recoveringKey = hang
+      ? "toast.systemRuntimeHangRecovering"
+      : "toast.systemRuntimeBrokenRecovering";
+    patch({
+      phase: "starting",
+      status: { running: false },
+      startupRetry: null,
+    });
+    setToast(t(recoveringKey));
+    void notifyUser(t("notify.appTitle"), t(recoveringKey));
+    try {
+      const runtime = (await call("recover_system_runtime")) as RuntimeStatus;
+      patch({ runtime, runtimeMode: "auto" });
+      // 与后端持久化保持一致，避免下次启动前端仍按旧的 system 初始值走。
+      localStorage.setItem("runtimeMode", "auto");
+      const status = await startWithRetry(() => call("start_harness") as Promise<HarnessStatus>);
+      if (status.ready === false) {
+        patch({ status, phase: "starting", startupRetry: null });
+        return;
+      }
+      patch({ status, phase: "running", startupRetry: null });
+      setToast(t("toast.systemRuntimeRecovered"));
+      void notifyUser(t("notify.appTitle"), t("toast.systemRuntimeRecovered"));
+    } catch (recoveryError) {
+      const message = errorMessage(recoveryError);
+      patch({
+        status: { running: false, error: message },
+        phase: "error",
+        startupRetry: null,
+      });
+      setToast(message, true);
+    }
+  }
+
   async function startHarness(): Promise<void> {
     const s = stateRef.current;
-    if (s.busy || s.status?.running) return;
+    // 运行时切换（select_dsh_runtime）正在 stop→start 时，禁止再并发启动：否则两个
+    // 启动流程竞争，可能在新进程刚 spawn（running 但 ready=false）时就提前发出
+    // 「Harness 已启动」通知，而界面仍停在「启动中」。
+    if (s.busy || s.status?.running || s.runtimeSwitching) return;
     patch({ phase: "starting", busy: true, busyOperation: "start", status: { running: false }, startupRetry: null });
     try {
       // 只有「自动 / 内置」模式才在启动时自动补装内置运行时；用户明确选了
@@ -994,16 +1450,33 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       }
       await call("set_safe_mode", { enabled: s.safeMode }).catch(() => {});
       const status = await startWithRetry(() => call("start_harness") as Promise<HarnessStatus>);
+      // running 只代表进程已拉起；Web 服务/ token 就绪（ready）才是真正可用。
+      // 若后端因并发启动等原因提前返回了 ready=false，保持「启动中」，不发完成通知，
+      // 由 2.5s 状态轮询在 ready 后切到运行态。
+      if (status.ready === false) {
+        patch({ status, phase: "starting", startupRetry: null });
+        return;
+      }
       patch({ status, phase: "running", startupRetry: null });
       setToast(t("toast.harnessStarted"));
       void notifyUser(t("notify.appTitle"), t("toast.harnessStarted"));
     } catch (error) {
+      const message = errorMessage(error);
+      // 仅当后端判定为「系统 dsh 明确损坏」且当前不是内置来源时自动恢复；
+      // 端口占用、profile 不兼容、启动超时等不带该标记，仍按普通错误展示。
+      if (
+        message.includes("RUNTIME_SYSTEM_BROKEN") &&
+        stateRef.current.runtimeMode !== "bundled"
+      ) {
+        await recoverBrokenSystemRuntime(message.includes("RUNTIME_SYSTEM_HANG"));
+        return;
+      }
       patch({
-        status: { running: false, error: errorMessage(error) },
+        status: { running: false, error: message },
         phase: "error",
         startupRetry: null,
       });
-      setToast(errorMessage(error), true);
+      setToast(message, true);
     } finally {
       patch({ busy: false, busyOperation: null });
       await loadLogs();
@@ -1012,9 +1485,11 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function restartHarness(): Promise<void> {
+  // 返回 true 表示本次重启因「系统 dsh 明确损坏」触发了自动回退（调用方不应再弹
+  // 「已切换/已重启」之类会覆盖恢复提示的 toast）。
+  async function restartHarness(): Promise<boolean> {
     const s = stateRef.current;
-    if (s.busy) return;
+    if (s.busy) return false;
     patch({ phase: "starting", busy: true, busyOperation: "start", status: { running: false }, startupRetry: null });
     try {
       await call("set_safe_mode", { enabled: s.safeMode }).catch(() => {});
@@ -1022,9 +1497,19 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       patch({ status, phase: "running", startupRetry: null });
       setToast(t("toast.harnessRestarted"));
       void notifyUser(t("notify.appTitle"), t("toast.harnessRestarted"));
+      return false;
     } catch (error) {
-      patch({ status: { running: false, error: errorMessage(error) }, phase: "error", startupRetry: null });
-      setToast(errorMessage(error), true);
+      const message = errorMessage(error);
+      if (
+        message.includes("RUNTIME_SYSTEM_BROKEN") &&
+        stateRef.current.runtimeMode !== "bundled"
+      ) {
+        await recoverBrokenSystemRuntime(message.includes("RUNTIME_SYSTEM_HANG"));
+        return true;
+      }
+      patch({ status: { running: false, error: message }, phase: "error", startupRetry: null });
+      setToast(message, true);
+      return false;
     } finally {
       patch({ busy: false, busyOperation: null });
       await loadLogs();
@@ -1130,7 +1615,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       const message = errorMessage(error);
       // 失败不再只靠瞬时 toast：把错误持久写进状态行，避免左侧一直停在“未检查”。
       patch({ appUpdate: { ...(stateRef.current.appUpdate || {}), available: false, status: message } });
-      setToast(message, true);
+      // 启动/定时检查是后台行为，失败不该弹「操作失败」打扰用户：
+      // 状态行已经写明原因，Rust 侧也已把带 cause 链的详情写进 logs/client.log。
+      // 只有用户主动点「检查更新」时才弹通知。
+      if (interactive) setToast(message, true);
       return null;
     } finally {
       patch({ appUpdateChecking: false });
@@ -1197,7 +1685,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       const message = errorMessage(error);
       patch({ dshUpdate: { ...(stateRef.current.dshUpdate || {}), available: false, status: message } });
-      setToast(message, true);
+      // 与 App 检查同口径：自动检查失败只落状态行，不弹错误通知。
+      if (interactive) setToast(message, true);
       return null;
     } finally {
       patch({ dshUpdateChecking: false });
@@ -1254,7 +1743,16 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     if (!appEnabled && !dshEnabled) return;
     const interval = UPDATE_INTERVALS[s.autoCheckInterval] || UPDATE_INTERVALS.hourly;
     timers.current.automaticUpdateTimer = window.setTimeout(async () => {
-      if (s.autoCheckApp) await checkAppUpdate(false);
+      // 启动瞬间网络/代理常常还没就绪（尤其是开机自启），首轮检查失败很常见。
+      // 自动检查不再弹通知，但仍补一次：60 秒后重试，避免「明明有网却一直显示检查失败」。
+      if (s.autoCheckApp) {
+        const first = await checkAppUpdate(false);
+        if (!first) {
+          window.setTimeout(() => {
+            void checkAppUpdate(false);
+          }, 60_000);
+        }
+      }
       if (s.autoCheckDsh) await checkDshUpdate(true, false);
       timers.current.automaticUpdateTimer = window.setInterval(async () => {
         if (stateRef.current.autoCheckApp) await checkAppUpdate(false);
@@ -1450,7 +1948,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   // 让启动页与设置页立刻反映新的 dsh 来源；Harness 正在跑就重启，否则它还会
   // 用旧的那份 dsh 跑着，用户会以为切换没生效。
   async function setRuntimeMode(mode: RuntimeMode): Promise<void> {
-    if (stateRef.current.busy) return;
+    if (stateRef.current.busy || stateRef.current.runtimeSwitching) return;
     try {
       const pref = (await call("set_runtime_preference", { mode })) as { mode?: RuntimeMode };
       const applied = normalizeRuntimeMode(pref?.mode ?? mode);
@@ -1458,13 +1956,248 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       localStorage.setItem("runtimeMode", applied);
       await refreshRuntime();
       if (stateRef.current.status?.running) {
-        await restartHarness();
-        setToast(t("toast.runtimeModeRestart"));
+        const recovered = await restartHarness();
+        // 已自动回退到可用运行时时，恢复函数自己会提示，这里不再覆盖成「已切换」。
+        if (!recovered) setToast(t("toast.runtimeModeRestart"));
       } else {
         setToast(t("toast.runtimeModeChanged"));
       }
     } catch (error) {
       setToast(errorMessage(error), true);
+    }
+  }
+
+  // 开关：主动切换到系统 dsh 时，明确损坏是否自动回退一次。
+  // 乐观更新，后端持久化失败时回滚；后端返回的最新值为准。
+  async function setAutoFallbackOnBroken(enabled: boolean): Promise<void> {
+    const previous = stateRef.current.autoFallbackOnBroken;
+    patch({ autoFallbackOnBroken: enabled });
+    try {
+      const pref = (await call("set_auto_fallback_on_broken", { enabled })) as {
+        auto_fallback_on_broken?: boolean;
+      } | null;
+      if (typeof pref?.auto_fallback_on_broken === "boolean") {
+        patch({ autoFallbackOnBroken: pref.auto_fallback_on_broken });
+      }
+    } catch (error) {
+      patch({ autoFallbackOnBroken: previous });
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  // 开关：主动切换到系统 dsh 时，静默超时是否自动回退一次（会话内仍只回退一次）。
+  async function setAutoFallbackOnHang(enabled: boolean): Promise<void> {
+    const previous = stateRef.current.autoFallbackOnHang;
+    patch({ autoFallbackOnHang: enabled });
+    try {
+      const pref = (await call("set_auto_fallback_on_hang", { enabled })) as {
+        auto_fallback_on_hang?: boolean;
+      } | null;
+      if (typeof pref?.auto_fallback_on_hang === "boolean") {
+        patch({ autoFallbackOnHang: pref.auto_fallback_on_hang });
+      }
+    } catch (error) {
+      patch({ autoFallbackOnHang: previous });
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  // 开关：普通启动/重启遇到静默超时是否按既有策略重试。关闭后后端返回快速失败标记，
+  // 前端首次超时即停止重试并直接展示错误。
+  async function setRetryOnStartupHang(enabled: boolean): Promise<void> {
+    const previous = stateRef.current.retryOnStartupHang;
+    patch({ retryOnStartupHang: enabled });
+    try {
+      const pref = (await call("set_retry_on_startup_hang", { enabled })) as {
+        retry_on_startup_hang?: boolean;
+      } | null;
+      if (typeof pref?.retry_on_startup_hang === "boolean") {
+        patch({ retryOnStartupHang: pref.retry_on_startup_hang });
+      }
+    } catch (error) {
+      patch({ retryOnStartupHang: previous });
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  // 内置 dsh 多版本：目录本来就是 runtime/dsh/<version>，后端扫描后返回列表，
+  // 「用哪一份」由 runtime-preference.json 的 dsh_version 决定。
+  async function refreshDshVersions(): Promise<void> {
+    try {
+      const versions = (await call("list_dsh_versions")) as DshVersionInfo[];
+      patch({ dshVersions: Array.isArray(versions) ? versions : [] });
+    } catch {
+      // 老后端没有该命令时保持空列表，设置页会退化成只显示单一版本。
+    }
+  }
+
+  // 切换内置版本：后端写偏好并按需重启 Harness，这里只同步前端状态。
+  async function setActiveDshVersion(version: string | null): Promise<void> {
+    if (stateRef.current.busy || stateRef.current.runtimeSwitching) return;
+    try {
+      await call("set_active_dsh_version", { version });
+      await Promise.all([refreshRuntime(), refreshDshVersions()]);
+      if (stateRef.current.status?.running) {
+        setToast(t("toast.dshVersionRestart"));
+      } else {
+        setToast(t("toast.dshVersionChanged"));
+      }
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  async function removeDshVersion(version: string): Promise<void> {
+    if (stateRef.current.busy) return;
+    try {
+      const versions = (await call("remove_dsh_version", { version })) as DshVersionInfo[];
+      patch({ dshVersions: Array.isArray(versions) ? versions : [] });
+      setToast(t("toast.dshVersionRemoved", { version }));
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  async function installDshVersion(version: string, allowIncompatible = false): Promise<void> {
+    if (stateRef.current.busy) return;
+    try {
+      await call("install_dsh_version", { version, allowIncompatible });
+      await Promise.all([refreshRuntime(), refreshDshVersions()]);
+      setToast(t("toast.dshVersionInstalled", { version }));
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  // 系统 dsh 也可能有多份（DSH_BIN、PATH 里不同目录、npm 全局各一份），
+  // 后端逐份探测版本；「用哪一份」由 runtime-preference.json 的 system_dsh_path 决定。
+  async function refreshSystemDshVersions(): Promise<void> {
+    try {
+      const versions = (await call("list_system_dsh_versions")) as SystemDshVersionInfo[];
+      patch({ systemDshVersions: Array.isArray(versions) ? versions : [] });
+    } catch {
+      // 老后端没有该命令时保持空列表，设置页只显示「自动选择」。
+    }
+  }
+
+  // 手动添加系统 dsh 路径：后端校验可执行、非内置并去重，只写应用偏好。
+  async function addSystemDshPath(path: string): Promise<void> {
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    try {
+      await call("add_system_dsh_path", { path: trimmed });
+      await refreshSystemDshVersions();
+      setToast(t("advanced.systemDshAdded"));
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  // 移除自定义路径；若删的是当前选中项，后端会回退自动探测并按需重启。
+  async function removeSystemDshPath(path: string): Promise<void> {
+    if (stateRef.current.busy) return;
+    try {
+      await call("remove_system_dsh_path", { path });
+      await Promise.all([refreshSystemDshVersions(), refreshRuntime()]);
+      setToast(t("advanced.systemDshRemoved"));
+    } catch (error) {
+      setToast(errorMessage(error), true);
+    }
+  }
+
+  // 从启用的 npm 仓库（默认 npmmirror 优先、npmjs 兜底）拉取全部已发布版本。
+  async function fetchDshVersionOptions(): Promise<DshVersionOption[]> {
+    const options = (await call("list_dsh_versions_for_install")) as DshVersionOption[];
+    return Array.isArray(options) ? options : [];
+  }
+
+  // 安装到自定义目录：后端用内置 Node 跑 npm --prefix，装完把 dsh 可执行文件
+  // 登记进自定义系统路径。这里不自动切换，用户在列表点「使用」才重启生效。
+  async function installSystemDshToDir(
+    version: string,
+    targetDir: string,
+    registryUrl?: string,
+  ): Promise<string> {
+    try {
+      const path = (await call("install_system_dsh_to_dir", {
+        version,
+        targetDir,
+        registryUrl: registryUrl ?? null,
+      })) as string;
+      await refreshSystemDshVersions();
+      setToast(t("advanced.systemDshInstalled", { version }));
+      return path;
+    } catch (error) {
+      setToast(errorMessage(error), true);
+      throw error;
+    }
+  }
+
+  // 统一的「运行用哪份 dsh」：一行一次选择，来源与具体版本/路径一起写，
+  // 后端只重启一次 Harness，前端再把三份列表和运行时状态刷新回来。
+  async function selectDshRuntime(selection: string): Promise<void> {
+    // 切换（尤其冷启动一个挂起的系统 dsh）可能持续数分钟；期间禁止再次触发，
+    // 否则并发的 stop/start 会叠加出大量子进程与探活请求。
+    if (stateRef.current.busy || stateRef.current.runtimeSwitching) return;
+    const wasRunning = stateRef.current.status?.running === true;
+    // 点击瞬间就卸载旧 iframe 并标记切换中：后端会先停掉旧 dsh、再冷启动新进程
+    // （可能 1–2 分钟）。这段时间旧 iframe 里的 dsh 页面会持续重连失败，可能占满
+    // WebView2 渲染进程，导致设置面板点击延迟、窗口标题栏显示「未响应」。先清空
+    // frameUrl 让 iframe 导航到空白页，切换结束、新进程就绪后再按新 token 挂回。
+    // 切换会先停旧进程再冷启动（数十秒）。立即进入 starting：关闭设置面板后，主界面
+    // 直接显示「正在启动」卡片，而不是先空白、或闪一下「已停止」再变成启动中。
+    patch({
+      runtimeSwitching: true,
+      frameUrl: "",
+      framePid: null,
+      ...(wasRunning ? { phase: "starting" as const } : {}),
+    });
+    try {
+      await call("select_dsh_runtime", { selection });
+      // 「当前使用」标记读的是 runtimeMode：这里必须把偏好重新读回来，
+      // 否则刚切换完列表还指着旧的来源（看起来像点了没生效）。
+      try {
+        const pref = (await call("get_runtime_preference")) as { mode?: RuntimeMode } | null;
+        const applied = normalizeRuntimeMode(pref?.mode);
+        patch({ runtimeMode: applied });
+        localStorage.setItem("runtimeMode", applied);
+      } catch {
+        // 老后端没有该命令：保留原来的 runtimeMode，只刷新列表。
+      }
+      await Promise.all([refreshRuntime(), refreshDshVersions(), refreshSystemDshVersions()]);
+      setToast(wasRunning ? t("toast.dshRuntimeRestart") : t("toast.dshRuntimeChanged"));
+    } catch (error) {
+      const message = errorMessage(error);
+      // 主动切到的系统/自定义版本若明确损坏：按既定策略持久化回退到自动来源并重启，
+      // 不停在错误页；finally 仍会复位切换态并刷新状态。
+      if (message.includes("RUNTIME_SYSTEM_BROKEN")) {
+        await recoverBrokenSystemRuntime(message.includes("RUNTIME_SYSTEM_HANG"));
+        await Promise.all([
+          refreshRuntime(),
+          refreshDshVersions(),
+          refreshSystemDshVersions(),
+        ]).catch(() => {});
+        return;
+      }
+      setToast(message, true);
+      // 偏好校验失败等场景下旧进程可能仍在运行：此时不切错误页，交给 finally 的
+      // refreshStatus 按真实状态恢复。只有进程确实没在跑时才落错误态，避免一直停在
+      // 「启动中」。
+      if (stateRef.current.status?.running !== true) {
+        patch({
+          phase: "error",
+          status: {
+            ...stateRef.current.status,
+            running: false,
+            error: errorMessage(error),
+          },
+        });
+      }
+    } finally {
+      patch({ runtimeSwitching: false });
+      // 后端命令在新进程健康检查通过后才返回；这里再拉一次状态，让 iframe 按新
+      // token/URL 重新挂载。若仍在冷启动（ready=false），后续状态轮询会自动挂载。
+      void refreshStatus();
     }
   }
 
@@ -1484,6 +2217,45 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       const saved = (await call("set_proxy_config", { config })) as ProxyConfig;
       patch({ proxyConfig: saved });
       setToast(t("toast.proxySaved"));
+      return true;
+    } catch (error) {
+      setToast(errorMessage(error), true);
+      return false;
+    }
+  }
+
+  // npm 仓库列表：顺序即优先级，后端每次搜索/下载都会读一次 npm.json，
+  // 所以保存后立即生效，不需要重启，也不需要给 Rust 侧加缓存。
+  async function refreshNpmRegistries(): Promise<void> {
+    try {
+      const config = (await call("get_npm_registry_config")) as { registries?: NpmRegistry[] } | null;
+      if (config?.registries?.length) patch({ npmRegistries: config.registries });
+    } catch {
+      // 老后端没有该命令时保持默认顺序，不打扰用户。
+    }
+  }
+
+  /** 保存 npm 仓库顺序/启用状态；后端会做地址与「至少启用一个」校验。 */
+  async function saveNpmRegistries(registries: NpmRegistry[]): Promise<boolean> {
+    try {
+      const saved = (await call("set_npm_registry_config", { config: { registries } })) as {
+        registries: NpmRegistry[];
+      };
+      patch({ npmRegistries: saved.registries });
+      setToast(t("toast.npmRegistrySaved"));
+      return true;
+    } catch (error) {
+      setToast(errorMessage(error), true);
+      return false;
+    }
+  }
+
+  /** 恢复默认仓库（npmmirror 优先，npm 官方兜底）。 */
+  async function resetNpmRegistries(): Promise<boolean> {
+    try {
+      const saved = (await call("reset_npm_registry_config")) as { registries: NpmRegistry[] };
+      patch({ npmRegistries: saved.registries });
+      setToast(t("toast.npmRegistryReset"));
       return true;
     } catch (error) {
       setToast(errorMessage(error), true);
@@ -1926,9 +2698,22 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     scheduleAutomaticUpdateChecks();
   }
 
+  // 设置面板原先只有托盘菜单能打开（窗口里没有任何入口），加一个通用的
+  // Ctrl/Cmd + , —— 和大多数桌面应用一致，也不用先去摸托盘。
+  function handleSettingsShortcut(event: KeyboardEvent): void {
+    const isComma = event.key === "," || event.key === "，" || event.code === "Comma";
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && isComma) {
+      event.preventDefault();
+      patch({ settingsOpen: true });
+    }
+  }
+
   function bindFrameZoomShortcuts(frameWindow: Window | null): void {
     try {
       frameWindow?.addEventListener("keydown", handleZoomShortcut as EventListener, true);
+      // iframe 是同源的，但里面的按键不会冒泡到父窗口：设置快捷键也绑一份进去，
+      // 否则焦点在 Harness 界面里时按 Ctrl+, 没反应。
+      frameWindow?.addEventListener("keydown", handleSettingsShortcut as EventListener, true);
     } catch {
       // Cross-origin Harness frames do not expose their event target; the
       // native menu accelerators still handle shortcuts while the frame is focused.
@@ -1939,6 +2724,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     window.addEventListener("keydown", handleZoomShortcut as EventListener, true);
+    // 设置快捷键（Ctrl/Cmd + ,）见 handleSettingsShortcut。
+    window.addEventListener("keydown", handleSettingsShortcut as EventListener, true);
     const interactionHandler = () => {
       timers.current.lastInteractionAt = Date.now();
     };
@@ -1947,6 +2734,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     }
     return () => {
       window.removeEventListener("keydown", handleZoomShortcut as EventListener, true);
+      window.removeEventListener("keydown", handleSettingsShortcut as EventListener, true);
       for (const eventName of INTERACTION_EVENTS) {
         window.removeEventListener(eventName, interactionHandler);
       }
@@ -2002,7 +2790,12 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
             });
             if (progress.error) setToast(progress.error, true);
           }
-          void refreshRuntime();
+          // npm 安装会逐行推送进度：若每条都 invoke runtime_status，会形成 IPC 风暴并
+          // 让整棵设置树高频重渲染，表现为按钮/关闭点不动、像进程假死。进度文本已由
+          // 上面的 patch/setUpdateProgress 实时更新，这里只在结束或失败时同步一次状态。
+          if (progress.done === true || progress.error) {
+            void refreshRuntime();
+          }
         });
         const unsubOpenSettings = await listen("open-settings", () => patch({ settingsOpen: true }));
         const unsubZoomIn = await listen("zoom-in", () =>
@@ -2172,12 +2965,24 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       await loadUpdateSource();
       // 代理配置的权威值在后端 proxy.json：读回来让设置页显示真实设置。
       await refreshProxyConfig();
+      // npm 仓库顺序同理（npm.json），首帧用的是内置默认口径。
+      await refreshNpmRegistries();
       // 运行时来源偏好的权威值在后端 runtime-preference.json，这里拉取对齐，
       // 避免 localStorage 兜底值与后端不一致导致启动页来源显示错误。
       try {
-        const pref = (await call("get_runtime_preference")) as { mode?: RuntimeMode };
+        const pref = (await call("get_runtime_preference")) as {
+          mode?: RuntimeMode;
+          auto_fallback_on_broken?: boolean;
+          auto_fallback_on_hang?: boolean;
+          retry_on_startup_hang?: boolean;
+        };
         const runtimeMode = normalizeRuntimeMode(pref?.mode);
-        patch({ runtimeMode });
+        patch({
+          runtimeMode,
+          autoFallbackOnBroken: pref?.auto_fallback_on_broken ?? true,
+          autoFallbackOnHang: pref?.auto_fallback_on_hang ?? true,
+          retryOnStartupHang: pref?.retry_on_startup_hang ?? true,
+        });
         localStorage.setItem("runtimeMode", runtimeMode);
       } catch {
         /* 后端不可用时保留 localStorage 兜底值，不阻塞启动 */
@@ -2195,7 +3000,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
 
       const s = stateRef.current;
       if (s.status?.running) {
-        patch({ phase: "running" });
+        // 启动时后端可能已经在冷启动 dsh：running 但未就绪时仍显示「启动中」，等刷新轮询就绪。
+        patch({ phase: s.status.ready === false ? "starting" : "running" });
       } else {
         await startHarness();
       }
@@ -2267,7 +3073,18 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     openMarket,
     selectPluginCenterTab,
     installPlugin,
+    searchNpmPackages,
+    downloadNpmPackage,
+    installNpmPlugin,
     downloadPlugin,
+    uploadLocalCapability,
+    downloadLocalCapability,
+    listLocalCapabilities,
+    installLocalSkillPackage,
+    installLocalPluginFromFile,
+    installLocalSkillFromFiles,
+    installSharedLocalCapability,
+    removeLocalSkill,
     importRecipe,
     closePanels,
     openFeedback,
@@ -2280,7 +3097,22 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     setMemorySaverRecycle,
     setSafeMode,
     setRuntimeMode,
+    setAutoFallbackOnBroken,
+    setAutoFallbackOnHang,
+    setRetryOnStartupHang,
+    refreshDshVersions,
+    setActiveDshVersion,
+    removeDshVersion,
+    installDshVersion,
+    refreshSystemDshVersions,
+    addSystemDshPath,
+    removeSystemDshPath,
+    fetchDshVersionOptions,
+    installSystemDshToDir,
+    selectDshRuntime,
     saveProxyConfig,
+    saveNpmRegistries,
+    resetNpmRegistries,
     refreshProxyConfig,
     profiles: state.profiles,
     activeProfile: state.activeProfile,
@@ -2296,6 +3128,8 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     refreshWorkspaces,
     setWorkspaceDisabledPluginIds,
     reportCapabilitySnapshot,
+    listInstallHistory,
+    clearInstallHistory,
     refreshProfiles,
     setNotifyEnabled,
     setNotifyTask,

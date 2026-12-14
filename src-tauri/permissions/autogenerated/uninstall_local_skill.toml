@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-uninstall-local-skill"
+description = "Enables the uninstall_local_skill command without any pre-configured scope."
+commands.allow = ["uninstall_local_skill"]
+
+[[permission]]
+identifier = "deny-uninstall-local-skill"
+description = "Denies the uninstall_local_skill command without any pre-configured scope."
+commands.deny = ["uninstall_local_skill"]

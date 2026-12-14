@@ -184,6 +184,15 @@ pub fn dsh_candidates(app: Option<&AppHandle>) -> Vec<PathBuf> {
         }
     }
 
+    // 用户在设置页手动添加的系统 dsh（独立 npm prefix / 任意目录）。
+    // 放在托管内置之后、PATH 扫描之前：auto 模式仍保持「内置优先」，
+    // 但这些显式路径会排在普通 PATH 候选前面。
+    if let Some(app) = app {
+        for custom in &load_runtime_preference(app).custom_system_dsh_paths {
+            push_unique(&mut candidates, PathBuf::from(custom));
+        }
+    }
+
     let mut search_directories = Vec::new();
     if let Some(path) = env::var_os("PATH") {
         search_directories.extend(env::split_paths(&path));
@@ -231,7 +240,8 @@ pub(crate) fn dsh_command(app: &AppHandle) -> Option<DshCommand> {
     // - system：只用系统环境里的 dsh（DSH_BIN → PATH），忽略内置那份；
     // - auto：内置优先，没有才回退（历史行为）。
     let candidates = match runtime_mode(app) {
-        RuntimeMode::Bundled => managed_dsh_version_paths(Some(app))
+        // 内置模式：用户锁定的版本优先，其余从新到旧（历史行为是「最高版本胜出」）。
+        RuntimeMode::Bundled => active_managed_dsh_version_paths(Some(app))
             .into_iter()
             .flat_map(|(_, version_dir)| {
                 managed_dsh_names()
@@ -239,9 +249,8 @@ pub(crate) fn dsh_command(app: &AppHandle) -> Option<DshCommand> {
                     .map(move |name| version_dir.join("node_modules/.bin").join(name))
             })
             .collect::<Vec<_>>(),
-        RuntimeMode::System => dsh_candidates(Some(app))
+        RuntimeMode::System => selected_system_dsh(app)
             .into_iter()
-            .filter(|candidate| !is_managed_candidate(app, candidate))
             .collect::<Vec<_>>(),
         RuntimeMode::Auto => dsh_candidates(Some(app)),
     };
@@ -253,8 +262,91 @@ pub(crate) fn dsh_command(app: &AppHandle) -> Option<DshCommand> {
 }
 
 
+/// 「系统 dsh」模式实际要跑的那份：偏好里选过的路径优先，否则按
+/// DSH_BIN → PATH / npm 全局的顺序取第一个可执行的。
+///
+/// 选过的路径被删掉或指向内置目录时自动忽略，免得一个坏偏好把运行时卡死。
+pub(crate) fn selected_system_dsh(app: &AppHandle) -> Option<PathBuf> {
+    if let Some(path) = load_runtime_preference(app).system_dsh_path {
+        let chosen = PathBuf::from(path);
+        if is_executable(&chosen) && !is_managed_candidate(app, &chosen) {
+            return Some(chosen);
+        }
+    }
+    dsh_candidates(Some(app))
+        .into_iter()
+        .filter(|candidate| !is_managed_candidate(app, candidate))
+        .find(|candidate| is_executable(candidate))
+}
+
+
+/// 列出本机能被「系统 dsh」用到的每一份 dsh：版本、路径、来源、是否当前在用。
+///
+/// 系统的 dsh 没有 `runtime/dsh/<version>` 那种目录可枚举，只能从 DSH_BIN、
+/// PATH 与 npm 全局目录里找可执行文件再一个个探测版本；探测失败也照样列出来
+/// （用户至少能看到路径并选它），只是版本显示为未知。
+pub(crate) fn system_dsh_versions(app: &AppHandle) -> Vec<SystemDshVersionInfo> {
+    let active = selected_system_dsh(app).map(|path| normalize_path(&path));
+    let custom_paths: Vec<PathBuf> = load_runtime_preference(app)
+        .custom_system_dsh_paths
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    let mut seen = Vec::new();
+    let mut versions = Vec::new();
+    for candidate in dsh_candidates(Some(app)) {
+        if is_managed_candidate(app, &candidate) || !is_executable(&candidate) {
+            continue;
+        }
+        let normalized = normalize_path(&candidate);
+        if seen.contains(&normalized) {
+            continue;
+        }
+        seen.push(normalized.clone());
+        let is_custom = custom_paths
+            .iter()
+            .any(|custom| normalize_path(custom) == normalized);
+        let version = dsh_probe_version(&candidate);
+        versions.push(SystemDshVersionInfo {
+            compatible: version
+                .as_deref()
+                .map(is_compatible_dsh_version)
+                .unwrap_or(true),
+            active: active.as_ref().is_some_and(|current| current == &normalized),
+            origin: if is_custom {
+                "custom".to_string()
+            } else {
+                system_dsh_origin(&candidate)
+            },
+            path: candidate.to_string_lossy().into_owned(),
+            version,
+            custom: is_custom,
+        });
+    }
+    versions
+}
+
+
+/// 系统 dsh 的来源标识：`dsh_bin` / `npm_global` / `path`（前端负责翻译）。
+fn system_dsh_origin(program: &Path) -> String {
+    if let Some(value) = env::var_os("DSH_BIN") {
+        if normalize_path(&PathBuf::from(value)) == normalize_path(program) {
+            return "dsh_bin".to_string();
+        }
+    }
+    #[cfg(windows)]
+    if let Some(app_data) = env::var_os("APPDATA") {
+        let npm_root = normalize_path(&PathBuf::from(app_data).join("npm"));
+        if normalize_path(program).starts_with(&npm_root) {
+            return "npm_global".to_string();
+        }
+    }
+    "path".to_string()
+}
+
+
 /// 该候选是否落在应用托管的 runtime 目录内（用于「只用系统 dsh」时剔除内置）。
-fn is_managed_candidate(app: &AppHandle, candidate: &Path) -> bool {
+pub(crate) fn is_managed_candidate(app: &AppHandle, candidate: &Path) -> bool {
     let normalized = normalize_path(candidate);
     managed_dsh_version_paths(Some(app))
         .into_iter()
@@ -304,7 +396,7 @@ pub(crate) fn dsh_source(app: &AppHandle, command: Option<&DshCommand>) -> Runti
 
 
 /// 规范化路径用于比较：转为绝对路径并统一大小写（Windows 盘符不敏感）。
-fn normalize_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -354,14 +446,124 @@ pub(crate) fn dsh_supports_no_open_for_command(command: &DshCommand, app: &AppHa
 }
 
 
+/// `dsh --version` 探测的最长等待。挂起的 shim（例如全局 npm 版本在当前
+/// 环境下启动即阻塞、不退出也不输出）不能让 `output()` 永久挂住命令线程，
+/// 否则每次状态/版本列表刷新都会泄漏一个 cmd + node 进程。
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+/// 成功探测结果缓存时长：版本号很少变化，避免轮询/版本列表反复起子进程。
+const VERSION_PROBE_TTL_OK: Duration = Duration::from_secs(120);
+/// 失败/超时结果缓存时长：短一些，用户修复后能较快重试，但不在坏路径上高频拉起。
+const VERSION_PROBE_TTL_FAIL: Duration = Duration::from_secs(20);
+
+#[derive(Clone)]
+struct VersionProbeCacheEntry {
+    version: Option<String>,
+    expires_at: Instant,
+}
+
+static VERSION_PROBE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, VersionProbeCacheEntry>>,
+> = std::sync::OnceLock::new();
+
+fn version_probe_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, VersionProbeCacheEntry>> {
+    VERSION_PROBE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cached_version_probe(program: &Path) -> Option<Option<String>> {
+    let key = normalize_path(program);
+    let now = Instant::now();
+    let mut cache = version_probe_cache().lock().ok()?;
+    if let Some(entry) = cache.get(&key) {
+        if entry.expires_at > now {
+            return Some(entry.version.clone());
+        }
+        cache.remove(&key);
+    }
+    None
+}
+
+fn store_version_probe(program: &Path, version: Option<String>) {
+    let key = normalize_path(program);
+    let ttl = if version.is_some() {
+        VERSION_PROBE_TTL_OK
+    } else {
+        VERSION_PROBE_TTL_FAIL
+    };
+    if let Ok(mut cache) = version_probe_cache().lock() {
+        cache.insert(
+            key,
+            VersionProbeCacheEntry {
+                version,
+                expires_at: Instant::now() + ttl,
+            },
+        );
+    }
+}
+
 /// Read the version of a non-managed `dsh` binary by running `dsh --version`
 /// once and parsing the trailing token. Returns `None` on any failure (bad
-/// exit, unparsable output) so the caller can keep the safe default.
+/// exit, unparsable output, timeout) so the caller can keep the safe default.
+///
+/// Results are cached per normalized path, and every probe is bounded by
+/// [`VERSION_PROBE_TIMEOUT`]; a timed-out probe is killed together with its
+/// process tree so a hanging shim cannot leak cmd/node processes.
 pub(crate) fn dsh_probe_version(program: &Path) -> Option<String> {
-    let mut probe = hidden_command(program);
+    if let Some(cached) = cached_version_probe(program) {
+        return cached;
+    }
+    let result = probe_version_uncached(program);
+    store_version_probe(program, result.clone());
+    result
+}
+
+fn probe_version_uncached(program: &Path) -> Option<String> {
+    // 内置 dsh 的入口是 `.cmd` 垫片，直接执行会失败（os error 193），
+    // 探活也必须换成 `node <包>/lib/bin.js`，否则「切换内置版本」后
+    // 「当前生效版本」永远显示未知。
+    let mut probe = if is_windows_script_command(program) {
+        match script_entry(program) {
+            Some((node, bin_js)) => {
+                let mut command = hidden_command(&node);
+                command.arg(bin_js);
+                command
+            }
+            None => hidden_command(program),
+        }
+    } else {
+        hidden_command(program)
+    };
     probe.arg("--version");
     apply_no_window(&mut probe);
-    let output = probe.output().ok()?;
+    probe
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    // 不能用 `output()`：挂起的 shim 会让它永不返回。spawn 后在独立线程 wait，
+    // 主线程用 recv_timeout 兜底；超时则按进程树杀掉（.cmd 会派生 node）。
+    let child = match probe.spawn() {
+        Ok(child) => child,
+        Err(_) => return None,
+    };
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let output = child.wait_with_output();
+        let _ = tx.send(output);
+    });
+
+    let output = match rx.recv_timeout(VERSION_PROBE_TIMEOUT) {
+        Ok(Ok(output)) => output,
+        Ok(Err(_)) => return None,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            terminate_dsh_web_process(pid);
+            // 给 wait 线程一点时间回收，避免僵尸；不影响本次结果。
+            let _ = rx.recv_timeout(Duration::from_millis(500));
+            return None;
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+    };
+
     if !output.status.success() {
         return None;
     }
@@ -674,6 +876,63 @@ pub fn dsh_web_arguments_with_patches(
 }
 
 
+/// 是否是 Windows 上的 `.cmd` / `.bat` 垫片。
+///
+/// 这类文件不能被 CreateProcess 直接执行（os error 193），启动与探活都要先换成
+/// `node <包>/lib/bin.js`。
+fn is_windows_script_command(program: &Path) -> bool {
+    cfg!(windows)
+        && program
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(extension.to_ascii_lowercase().as_str(), "cmd" | "bat")
+            })
+}
+
+
+/// 从垫片路径反推它所在包的 `node_modules` 目录。
+///
+/// 两种布局都要支持：
+/// - npm 全局安装：`%APPDATA%\npm\dsh.cmd` 与 `node_modules` 同级；
+/// - npm 装进项目目录（应用托管的内置 dsh）：`<版本>\node_modules\.bin\dsh.cmd`
+///   在 `.bin` 下，`node_modules` 要再上跳一层。
+fn script_node_modules(program: &Path) -> Option<PathBuf> {
+    let directory = program.parent()?;
+    let in_bin = directory
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(".bin"));
+    if in_bin {
+        directory.parent().map(Path::to_path_buf)
+    } else {
+        Some(directory.to_path_buf())
+    }
+}
+
+
+/// 垫片对应的真实入口：`(node 可执行文件, 包内 bin.js)`。
+///
+/// 找不到包内 `bin.js` 时返回 None，让调用方退回旧行为（按 `.cmd` 与
+/// `node_modules` 同级去拼）。node 优先用包内自带的，没有就用应用托管的 Node。
+fn script_entry(program: &Path) -> Option<(PathBuf, PathBuf)> {
+    let node_modules = script_node_modules(program)?;
+    let bin_js = node_modules.join("@deepseek-ai").join("dsh").join("lib").join("bin.js");
+    if !bin_js.is_file() {
+        return None;
+    }
+    let bundled_node = node_modules.join("node.exe");
+    let node = if bundled_node.is_file() {
+        bundled_node
+    } else {
+        managed_node_bin_directories(None)
+            .into_iter()
+            .map(|directory| directory.join("node.exe"))
+            .find(|candidate| candidate.is_file())?
+    };
+    Some((node, bin_js))
+}
+
+
 /// 启动 dsh 子进程，可附加额外的 patch 覆盖层（如工作台隔离层）。
 ///
 /// dsh 的 patch 层按「bundles → profile → home → 命令行 overlays」顺序叠加，
@@ -689,24 +948,31 @@ pub(crate) fn spawn_dsh_with_patches(
     workspace_code: &str,
     client_id: &str,
 ) -> std::io::Result<Child> {
-    let is_windows_script = cfg!(windows)
-        && command
-            .program
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                matches!(extension.to_ascii_lowercase().as_str(), "cmd" | "bat")
-            });
+    let is_windows_script = is_windows_script_command(&command.program);
 
     let mut process = if is_windows_script {
-        let dsh_root = command.program.parent().unwrap();
-        let bin_js = dsh_root.join("node_modules").join("@deepseek-ai").join("dsh").join("lib").join("bin.js");
-        let node_exe = dsh_root.join("node.exe");
-        let managed_node = managed_node_bin_directories(Some(app)).first().map(|dir| dir.join("node.exe"));
-        let node = if node_exe.exists() { node_exe } else { managed_node.unwrap_or_else(|| PathBuf::from("node")) };
-        let mut process = hidden_command(&node);
-        process.arg(&bin_js);
-        process
+        // 优先按「垫片所在包的 node_modules」找真实入口。
+        // 旧写法假定 `dsh.cmd` 与 `node_modules` 同级（npm 全局装的 `%APPDATA%\npm\dsh.cmd`
+        // 就是这样），但应用托管的那份是 npm 装进版本目录的产物，垫片落在
+        // `<版本>\node_modules\.bin\dsh.cmd`，再拼一次 node_modules 就成了
+        // `.bin\node_modules\@deepseek-ai\dsh\lib\bin.js`，dsh 一启动就 MODULE_NOT_FOUND。
+        match script_entry(&command.program) {
+            Some((node, bin_js)) => {
+                let mut process = hidden_command(&node);
+                process.arg(&bin_js);
+                process
+            }
+            None => {
+                let dsh_root = command.program.parent().unwrap();
+                let bin_js = dsh_root.join("node_modules").join("@deepseek-ai").join("dsh").join("lib").join("bin.js");
+                let node_exe = dsh_root.join("node.exe");
+                let managed_node = managed_node_bin_directories(Some(app)).first().map(|dir| dir.join("node.exe"));
+                let node = if node_exe.exists() { node_exe } else { managed_node.unwrap_or_else(|| PathBuf::from("node")) };
+                let mut process = hidden_command(&node);
+                process.arg(&bin_js);
+                process
+            }
+        }
     } else {
         hidden_command(&command.program)
     };
@@ -1040,6 +1306,9 @@ pub(crate) fn snapshot(state: &HarnessState) -> HarnessStatus {
 
     HarnessStatus {
         running,
+        // 进程活着但还在冷启动（建 bundle / 加载插件）时是 false：前端据此
+        // 保持「启动中」并且先不挂 Web UI，避免 iframe 提前命中反代失败。
+        ready: running && state.harness_ready.load(Ordering::Acquire),
         // 端口一经选定（无论 dsh 是否已就绪）就公开给前端，启动过程中即可
         // 显示当前端口；停止或退出后归零，前端显示 “—”。
         port: (port > 0).then_some(port),
@@ -1068,7 +1337,67 @@ pub(crate) fn snapshot(state: &HarnessState) -> HarnessStatus {
 }
 
 
+/// 停止 Harness 后确认其监听端口已释放。
+///
+/// `taskkill /T`（Windows）/ 进程组 TERM（Unix）通常会立刻关闭监听 socket，但
+/// 偶尔会有脱离进程树的 dsh worker 仍占着端口（下次启动 EADDRINUSE），或端口处于
+/// 短暂 TIME_WAIT。处理顺序：
+/// 1. 先短轮询等待端口可绑定——正常情况下第一次检查就通过，不拖慢停止；
+/// 2. 仍被占用时，复用启动前的 dsh 进程识别逻辑清理残留的 dsh web 进程（只匹配
+///    本应用管理的 dsh 命令行与端口区间，不会杀无关程序），再等一轮；
+/// 3. 最终仍不可用只记录告警（可能是 TIME_WAIT 或外部程序占用），不阻塞停止；
+///    下次启动本就会 reap 残留并在 PORT_START..=PORT_END 间自动选端口。
+fn confirm_port_released_after_stop(app: &AppHandle, state: &HarnessState, port: u16) {
+    if port == 0 {
+        return;
+    }
+    let wait_available = |timeout_ms: u64| -> bool {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        loop {
+            if is_port_available(port) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    if wait_available(2000) {
+        return;
+    }
+
+    // 端口仍被占用：尝试清理脱离进程树的 dsh web 残留。
+    let reaped = reap_existing_dsh_web_processes(app);
+    if !reaped.is_empty() {
+        emit_log(
+            app,
+            &state.logs,
+            "desk",
+            format!("停止后端口 {port} 仍被占用，已清理残留 dsh 进程：{reaped:?}"),
+        );
+    }
+
+    if wait_available(1500) {
+        emit_log(app, &state.logs, "desk", format!("端口 {port} 已释放。"));
+    } else {
+        emit_log(
+            app,
+            &state.logs,
+            "desk",
+            format!(
+                "端口 {port} 暂时无法绑定（可能处于 TIME_WAIT 或被其他程序占用）；下次启动会自动清理残留并在 {PORT_START}–{PORT_END} 中选择可用端口。"
+            ),
+        );
+    }
+}
+
 pub(crate) fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
+    // 停掉即不再「就绪」：重启/自愈期间界面要回到「启动中」，别留着旧的就绪态。
+    state.harness_ready.store(false, Ordering::Release);
+    // 先记下停止前的端口，供杀进程后确认释放（随后会把 state.port 清零）。
+    let stopped_port = state.port.load(Ordering::Relaxed);
     let mut stopped_pid = None;
     if let Ok(mut guard) = state.child.lock() {
         if let Some(mut child) = guard.take() {
@@ -1113,6 +1442,9 @@ pub(crate) fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
             format!("已停止 Harness（pid {pid}）"),
         );
     }
+
+    // 确认监听端口已释放，避免残留 worker 导致下次启动 EADDRINUSE。
+    confirm_port_released_after_stop(app, state, stopped_port);
 }
 
 
@@ -1201,6 +1533,273 @@ fn spawn_workspace_compat_report(app: &AppHandle, state: &HarnessState, profile:
     });
 }
 
+/// 系统/自定义 dsh 明确损坏时，后端在启动失败错误里携带的稳定机器可读标记。
+/// 前端据此触发「持久化切到自动来源 + 离线优先/联网安装 + 重启」的恢复流程；
+/// 前端不要匹配中文文案，只匹配这个常量。
+pub(crate) const SYSTEM_RUNTIME_BROKEN_MARKER: &str = "RUNTIME_SYSTEM_BROKEN";
+
+/// 系统/自定义 dsh 进程能被拉起、但在静默宽限内端口无任何 HTTP 响应且未输出
+/// `dsh web:`（Web 依赖挂起、锁等待、CPU/内存耗尽等）。与「明确损坏」区分：损坏是
+/// 入口缺失/无法执行，挂起是启动期卡住。两者都走自动恢复通道，但静默挂起在一次
+/// 应用会话内只自动回退一次（见 `hang_auto_fallback_used`），避免反复冷启动形成循环。
+pub(crate) const SYSTEM_RUNTIME_HANG_MARKER: &str = "RUNTIME_SYSTEM_HANG";
+
+/// 普通启动 / 重启遇到静默超时、且用户关闭了「启动超时自动重试」时，后端在错误里
+/// 携带的前端控制标记：前端 `startWithRetry` 据此立即停止退避重试、直接展示失败。
+/// 该标记不能加入 `strip_runtime_recovery_markers`（前端要先识别），由前端抛出前剥离。
+pub(crate) const STARTUP_HANG_NO_RETRY_MARKER: &str = "RUNTIME_STARTUP_HANG_NO_RETRY";
+
+/// 会话已自动回退过一次后，把错误里的机器可读恢复标记剥掉，使前端/崩溃守护不再
+/// 触发第二次自动恢复；中文说明保留并直接展示给用户。
+fn strip_runtime_recovery_markers(message: &str) -> String {
+    message
+        .replace(&format!("[{SYSTEM_RUNTIME_BROKEN_MARKER}]"), "")
+        .replace(&format!("[{SYSTEM_RUNTIME_HANG_MARKER}]"), "")
+        .trim()
+        .to_string()
+}
+
+/// 进程能被拉起但「启动后立即退出」时，判断是否为 dsh 入口自身损坏。
+///
+/// 只认最确定的入口级信号：Node 找不到 dsh 核心模块（且带核心入口特征，避免把
+/// 工作台插件缺失误判成运行时损坏），或 Windows 的 `.cmd` shim 已失效（命令/路径
+/// 不存在）。端口占用、profile 不兼容、启动超时等不在此列，不会触发自动切换。
+fn detect_broken_entry_stderr(stderr: &str) -> Option<&'static str> {
+    let lower = stderr.to_lowercase();
+    let module_missing = lower.contains("cannot find module")
+        || lower.contains("module_not_found")
+        || lower.contains("cannot find package");
+    // requireStack 为空、错误路径指向 @deepseek-ai/dsh 或其 bin.js，才是入口缺失。
+    let core_entry = lower.contains("@deepseek-ai/dsh")
+        || lower.contains("lib/bin.js")
+        || lower.contains("requirestack: []");
+    if module_missing && core_entry {
+        return Some("入口模块缺失（MODULE_NOT_FOUND）");
+    }
+    if lower.contains("is not recognized as an internal or external command")
+        || lower.contains("不是内部或外部命令")
+        || lower.contains("the system cannot find the file")
+        || lower.contains("the system cannot find the path")
+        || lower.contains("系统找不到指定的文件")
+        || lower.contains("系统找不到指定的路径")
+    {
+        return Some("可执行文件或其路径不存在");
+    }
+    None
+}
+
+/// `spawn` 阶段就失败（进程根本没起来）时，判断是否为可执行文件缺失/无权限。
+fn detect_unexecutable_spawn_error(error: &str) -> Option<&'static str> {
+    let lower = error.to_lowercase();
+    if lower.contains("no such file or directory")
+        || lower.contains("the system cannot find the file")
+        || lower.contains("the system cannot find the path")
+        || lower.contains("系统找不到指定的文件")
+        || lower.contains("系统找不到指定的路径")
+        || lower.contains("program not found")
+    {
+        return Some("可执行文件或其路径不存在");
+    }
+    if lower.contains("permission denied")
+        || lower.contains("eacces")
+        || lower.contains("拒绝访问")
+    {
+        return Some("没有执行或读取权限");
+    }
+    None
+}
+
+/// 综合判断本轮退出是否为「系统/自定义 dsh 明确损坏」：来源非内置，且累积 stderr
+/// 命中入口模块缺失 / shim 失效。供启动失败分支与崩溃自愈守护共用，避免两处判定
+/// 不一致。spawn 阶段就失败（ENOENT/EACCES）没有 stderr，由调用方另行置位。
+pub(crate) fn current_exit_is_broken(
+    app: &AppHandle,
+    state: &HarnessState,
+    command: Option<&DshCommand>,
+) -> bool {
+    if dsh_source(app, command) == RuntimeSource::Bundled {
+        return false;
+    }
+    let stderr = state
+        .last_stderr
+        .lock()
+        .map(|buf| buf.clone())
+        .unwrap_or_default();
+    detect_broken_entry_stderr(&stderr).is_some()
+}
+
+/// 启动 Harness。
+///
+/// `auto_recover` 区分调用场景：
+/// - `true`：用户主动「切换」运行时（select / set path / remove / set version）。系统
+///   dsh 明确损坏或静默超时时，按用户开关自动切到自动来源、离线优先准备可用运行时
+///   并重试一次；静默超时在一次应用会话内只回退一次。
+/// - `false`：普通启动 / 重启（含开机自启）。不自动更改来源，剥离机器标记后把错误
+///   交给前端原有退避重试与崩溃自愈守护，避免在用户没有要求切换时擅自改来源。
+///
+/// 恢复与安装均幂等，并发调用由 lifecycle / install 锁收敛。
+pub(crate) async fn start_with_broken_runtime_recovery(
+    app: &AppHandle,
+    state: &HarnessState,
+    auto_recover: bool,
+) -> Result<HarnessStatus, String> {
+    match start_harness_inner(app, state).await {
+        Ok(status) => Ok(status),
+        Err(first) => {
+            if !first.contains(SYSTEM_RUNTIME_BROKEN_MARKER) {
+                return Err(first);
+            }
+            let is_hang = first.contains(SYSTEM_RUNTIME_HANG_MARKER);
+
+            // 普通启动 / 重启：不自动回退。默认剥离恢复标记，前端按原有退避重试处理；
+            // 若用户关闭了「启动超时自动重试」，则对静默超时保留快速失败标记，让前端
+            // 首次判定超时即停止重试（中文原因仍保留，标记由前端展示前剥离）。
+            if !auto_recover {
+                if is_hang && !crate::runtime::retry_on_startup_hang_enabled(app) {
+                    let clean = strip_runtime_recovery_markers(&first);
+                    emit_log(
+                        app,
+                        &state.logs,
+                        "desk",
+                        "用户已关闭启动超时自动重试，本次超时不重试，直接返回失败。",
+                    );
+                    return Err(format!("[{STARTUP_HANG_NO_RETRY_MARKER}] {clean}"));
+                }
+                return Err(strip_runtime_recovery_markers(&first));
+            }
+
+            // 切换场景：按失败类型读取用户开关（明确损坏 / 静默超时相互独立）。
+            if !crate::runtime::auto_fallback_enabled(app, is_hang) {
+                let message = strip_runtime_recovery_markers(&first);
+                emit_log(
+                    app,
+                    &state.logs,
+                    "desk",
+                    if is_hang {
+                        "用户已关闭「超时自动回退」，切换失败直接返回错误。"
+                    } else {
+                        "用户已关闭「损坏自动回退」，切换失败直接返回错误。"
+                    },
+                );
+                return Err(message);
+            }
+
+            // 静默挂起：一次应用会话只自动回退一次（仅切换路径会走到这里）。swap 返回
+            // 旧值，若此前已用过，说明 recover 后仍未就绪（或 auto 也回落到系统 dsh
+            // 再次挂起），此时剥离恢复标记直接报错，不再 recover/重启，杜绝循环。
+            if is_hang
+                && state
+                    .hang_auto_fallback_used
+                    .swap(true, Ordering::AcqRel)
+            {
+                let message = strip_runtime_recovery_markers(&first);
+                emit_log(
+                    app,
+                    &state.logs,
+                    "desk",
+                    "系统 dsh 启动超时，且本会话已自动切换过一次，不再重复自动切换。",
+                );
+                return Err(message);
+            }
+
+            emit_log(
+                app,
+                &state.logs,
+                "desk",
+                if is_hang {
+                    "系统 dsh 启动超时/无响应，开始自动切换到可用运行时…"
+                } else {
+                    "系统 dsh 损坏，开始自动切换到可用运行时…"
+                },
+            );
+            if let Err(recover_error) =
+                crate::runtime::recover_system_runtime_inner(app, state, is_hang).await
+            {
+                // 后端已尝试过自动恢复（无论成败），剥离机器标记，避免前端 catch 再兜底
+                // 触发一次重复切换/下载；原始中文原因与恢复失败原因一并展示。
+                return Err(format!(
+                    "{}；自动切换运行时失败：{recover_error}",
+                    strip_runtime_recovery_markers(&first)
+                ));
+            }
+            // 复位崩溃计数与自动安全模式，避免自愈守护与恢复后的首次启动竞争。
+            state.consecutive_crashes.store(0, Ordering::Release);
+            state.safe_mode_auto.store(false, Ordering::Release);
+            start_harness_inner(app, state).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod broken_runtime_detection_tests {
+    use super::{
+        detect_broken_entry_stderr, detect_unexecutable_spawn_error,
+        strip_runtime_recovery_markers, SYSTEM_RUNTIME_BROKEN_MARKER,
+        SYSTEM_RUNTIME_HANG_MARKER,
+    };
+
+    #[test]
+    fn detects_missing_core_module_from_real_shim_error() {
+        // 复现本机损坏的 .bin/dsh.cmd：shim 把路径拼成 .bin\node_modules\...，
+        // Node 报 Cannot find module 且指向 @deepseek-ai/dsh 的入口。
+        let stderr = "Error: Cannot find module '@deepseek-ai/dsh/lib/bin.js'\n\
+             Require stack:\n- ";
+        assert!(detect_broken_entry_stderr(stderr).is_some());
+    }
+
+    #[test]
+    fn does_not_treat_missing_plugin_module_as_runtime_broken() {
+        // 工作台插件缺失：既没有 @deepseek-ai/dsh / lib/bin.js，也不是空 requireStack。
+        let stderr = "Error: Cannot find module 'some-workspace-plugin'\n\
+             Require stack:\n- /app/plugins/index.js";
+        assert!(detect_broken_entry_stderr(stderr).is_none());
+    }
+
+    #[test]
+    fn does_not_flag_port_profile_or_timeout() {
+        assert!(detect_broken_entry_stderr("EADDRINUSE: port 3080 already in use").is_none());
+        assert!(detect_broken_entry_stderr("profile is not a web type").is_none());
+        assert!(detect_broken_entry_stderr("timed out waiting for ready").is_none());
+    }
+
+    #[test]
+    fn detects_windows_shim_missing() {
+        assert!(
+            detect_broken_entry_stderr("'dsh' is not recognized as an internal or external command")
+                .is_some()
+        );
+        assert!(detect_broken_entry_stderr("系统找不到指定的文件。").is_some());
+    }
+
+    #[test]
+    fn detects_spawn_enoent_and_eacces() {
+        assert!(
+            detect_unexecutable_spawn_error("No such file or directory (os error 2)").is_some()
+        );
+        assert!(
+            detect_unexecutable_spawn_error("Permission denied (os error 13)").is_some()
+        );
+        // 端口占用等运行期错误不属于「无法执行」。
+        assert!(detect_unexecutable_spawn_error("address already in use").is_none());
+    }
+
+    #[test]
+    fn strips_recovery_markers_but_keeps_human_message() {
+        let raw = format!(
+            "[{SYSTEM_RUNTIME_BROKEN_MARKER}][{SYSTEM_RUNTIME_HANG_MARKER}] 系统 dsh 启动超时"
+        );
+        assert_eq!(
+            strip_runtime_recovery_markers(&raw),
+            "系统 dsh 启动超时"
+        );
+        // 没有恢复标记的普通错误原样返回（trim 掉首尾空白）。
+        assert_eq!(
+            strip_runtime_recovery_markers("  端口被占用  "),
+            "端口被占用"
+        );
+    }
+}
+
 pub(crate) async fn start_harness_inner(
     app: &AppHandle,
     state: &HarnessState,
@@ -1218,6 +1817,8 @@ pub(crate) async fn start_harness_inner(
 
     set_last_error(state, None);
     set_exit_code(state, None);
+    // 新一轮启动：清除上一轮的损坏熔断标记；若本轮再次明确损坏，会在失败分支重新置位。
+    state.runtime_broken.store(false, Ordering::Release);
 
     let Some(command) = dsh_command(app) else {
         // 按用户选择的来源给出各自的补救路径，避免「明明装了系统 dsh 却说找不到」。
@@ -1354,6 +1955,9 @@ pub(crate) async fn start_harness_inner(
         buf.clear();
     }
     state.web_server_announced.store(false, Ordering::Release);
+    // 新进程从「未就绪」开始：上一次的 ready 不能继承，否则冷启动期间界面会
+    // 以为已经能用，提前挂上 Web UI。
+    state.harness_ready.store(false, Ordering::Release);
     // 每次启动递增代际号：被强杀进程遗留的 stdout 读取线程会因代际过期而
     // 拒绝再写入 web_token / 端口，避免旧 token 污染新进程导致探活 401、自愈
     // 卡死。同时清空上一代残留的 token，使新进程的读取线程能重新捕获自己的
@@ -1414,7 +2018,23 @@ pub(crate) async fn start_harness_inner(
     )
     .map_err(|error| {
         state.port.store(0, Ordering::Relaxed);
-        let message = format!("启动 dsh 失败：{error}");
+        // 仅当实际来源不是内置、且 spawn 错误明确指向可执行文件缺失/无权限时，
+        // 才打上「可自动恢复」标记；其余启动错误保持原文，避免误切换来源。
+        let source = dsh_source(app, Some(&command));
+        let reason = if source != RuntimeSource::Bundled {
+            detect_unexecutable_spawn_error(&error.to_string())
+        } else {
+            None
+        };
+        if reason.is_some() {
+            state.runtime_broken.store(true, Ordering::Release);
+        }
+        let message = match reason {
+            Some(reason) => format!(
+                "[{SYSTEM_RUNTIME_BROKEN_MARKER}] 系统 dsh 无法启动（{reason}）：{error}"
+            ),
+            None => format!("启动 dsh 失败：{error}"),
+        };
         set_last_error(state, Some(message.clone()));
         message
     })?;
@@ -1471,11 +2091,22 @@ pub(crate) async fn start_harness_inner(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| format!("创建鉴权健康检查客户端失败：{error}"))?;
-    // 冷启动时 dsh 可能需要构建 client bundles，耗时可能超过 60s；放宽到
-    // 120s 避免把仍在初始化的 dsh 误杀（误杀会清空构建缓存、下次仍超时）。
-    let deadline = Instant::now() + Duration::from_secs(120);
+    // 冷启动时 dsh 可能要构建 client bundles，实测系统 dsh 首次启动能到 90s 以上；
+    // 之前 120s 上限 + 60s「没打印 dsh web: 就当不是 Web」的宽限，会在真正的
+    // 慢冷启动上抢先杀掉进程（杀掉后下次还得重来）。这里把两者分开：
+    // - 明确是 TUI/CLI 型的 profile：短宽限快速失败（本来也内嵌不了）；
+    // - 其余 profile：宽限放到 READY_DEADLINE_SECS，且只要端口已经回过任何 HTTP
+    //   响应，就认定「Web 服务是活的」，不再按「没打印 dashboard 行」判死。
+    let deadline = Instant::now() + Duration::from_secs(READY_DEADLINE_SECS);
     let start = Instant::now();
     let mut last_detail_log = Instant::now() - Duration::from_secs(10);
+    let grace = Duration::from_secs(if is_cli_profile_name(&profile) {
+        CLI_PROFILE_GRACE_SECS
+    } else {
+        NON_WEB_PROBE_GRACE_SECS
+    });
+    // 本轮之前是否有过任何 HTTP 响应（含 401 / 404）：有就说明 Web 服务已在监听。
+    let mut web_responded = false;
 
     loop {
         if !snapshot(state).running {
@@ -1498,7 +2129,29 @@ pub(crate) async fn start_harness_inner(
                 emit_log(app, &state.logs, "desk", &message);
                 return Err(message);
             }
-            let message = "dsh 启动后立即退出，请查看日志获取详细信息。".to_string();
+            // 进程已退出且不是 CLI 型 profile：再看 stderr 是否为系统 dsh 入口
+            // 自身损坏（模块缺失 / shim 失效）。仅非内置来源才标记可自动恢复，
+            // 内置运行时损坏时不应把来源切走（切走也没有别的可用版本）。
+            let stderr_tail = state
+                .last_stderr
+                .lock()
+                .map(|buf| buf.clone())
+                .unwrap_or_default();
+            let source = dsh_source(app, Some(&command));
+            let broken_reason = if source != RuntimeSource::Bundled {
+                detect_broken_entry_stderr(&stderr_tail)
+            } else {
+                None
+            };
+            if broken_reason.is_some() {
+                state.runtime_broken.store(true, Ordering::Release);
+            }
+            let message = match broken_reason {
+                Some(reason) => format!(
+                    "[{SYSTEM_RUNTIME_BROKEN_MARKER}] 系统 dsh 无法运行（{reason}），将自动切换到可用运行时。"
+                ),
+                None => "dsh 启动后立即退出，请查看日志获取详细信息。".to_string(),
+            };
             // 工作台场景：多半是工作台配的插件包与本机 dsh 版本不兼容，回报给管控端。
             spawn_workspace_compat_report(app, state, &profile);
             set_last_error(state, Some(message.clone()));
@@ -1513,29 +2166,6 @@ pub(crate) async fn start_harness_inner(
         // （如 dsh-tui）时，它才真正不提供 Web。因此这里不做任何拦截，放行给下面基于
         // `web_server_announced` 的宽限/兜底判定统一裁决。该 stderr 行本身已由读取器
         // 记入运行日志，用户可在日志里看到具体被跳过了哪个插件。
-
-        // 宽限判定：启动已超过 NON_WEB_PROBE_GRACE_SECS，但 dsh 从未打印过
-        // `dsh web:` 这一行——说明这个 profile 没有以 Web 服务模式启动、本应用无法
-        // 内嵌其界面。dsh 一旦就绪，必然自己打印 `dsh web: http://127.0.0.1:<port>/`
-        // 并带上真实端口与鉴权 token，这是 dsh 直接给出的权威信号，无需再主动探测
-        // 端口。覆盖两类情况：纯终端/TUI 型 profile（tui / wall-acp），以及 Web
-        // 依赖未能正常启动的 profile（如 wall-web 在本机静默挂起、永不打印此行）。
-        // 与"插件包不兼容"信号互补：后者秒级确定，这里覆盖"兼容但确实没起 Web"的
-        // 情形。置 last_profile_is_web=false 使崩溃自愈守护跳过自动重启/安全模式，
-        // 避免把永不就绪的进程空转。
-        let non_web_by_grace = Instant::now().duration_since(start)
-            >= Duration::from_secs(NON_WEB_PROBE_GRACE_SECS)
-            && !state.web_server_announced.load(Ordering::Acquire);
-        if non_web_by_grace {
-            state.last_profile_is_web.store(false, Ordering::Release);
-            let message = format!(
-                "profile「{profile}」在 {NON_WEB_PROBE_GRACE_SECS} 秒内未以 Web 服务模式启动（dsh 未输出 `dsh web:` 行），本应用无法内嵌其界面。可能是终端 / TUI 型 profile，或其 Web 服务未能正常启动；如需使用请在终端直接运行 dsh 排查。"
-            );
-            stop_harness_inner(app, state);
-            set_last_error(state, Some(message.clone()));
-            emit_log(app, &state.logs, "desk", &message);
-            return Err(message);
-        }
 
         // 每轮用 dsh 实际监听端口构造探活 URL：dsh 可能忽略我们传入的 --port，
         // 改用自身默认端口（如内置 web 默认 3080），此时 stdout 读取器已把真实
@@ -1557,30 +2187,93 @@ pub(crate) async fn start_harness_inner(
                     Ok(response) if response.status() == reqwest::StatusCode::SEE_OTHER => {
                         (true, "auth 303".to_string())
                     }
-                    Ok(response) => (
-                        false,
-                        format!("已捕获 token，但 /?token=T 返回 {}", response.status()),
-                    ),
+                    Ok(response) => {
+                        web_responded = true;
+                        (
+                            false,
+                            format!("已捕获 token，但 /?token=T 返回 {}", response.status()),
+                        )
+                    }
                     Err(error) => (false, format!("auth 探活失败：{error}")),
                 }
             }
             None => match client.get(&url).send().await {
-                Ok(response) if response.status().is_success() => (true, "root 200".to_string()),
-                Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => (
-                    false,
-                    "root 返回 401（鉴权版 dsh 已响应，但 stdout 尚未捕获 token）".to_string(),
-                ),
-                Ok(response) => (false, format!("root 返回 {}", response.status())),
+                Ok(response) if response.status().is_success() => {
+                    web_responded = true;
+                    (true, "root 200".to_string())
+                }
+                Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                    web_responded = true;
+                    (
+                        false,
+                        "root 返回 401（鉴权版 dsh 已响应，但 stdout 尚未捕获 token）".to_string(),
+                    )
+                }
+                Ok(response) => {
+                    web_responded = true;
+                    (false, format!("root 返回 {}", response.status()))
+                }
                 Err(error) => (false, format!("root 探活失败：{error}")),
             },
         };
 
         if ready {
+            state.harness_ready.store(true, Ordering::Release);
             emit_log(app, &state.logs, "desk", format!("Harness 已就绪：{url}"));
             // 服务能起来，但工作台的某些插件包可能已被 dsh 跳过（stderr 里有
             // `skipping profile bundle`）：对用户是「插件没生效」，对管控端是区间配错。
             spawn_workspace_compat_report(app, state, &profile);
             return Ok(snapshot(state));
+        }
+
+        // 宽限判定：超时仍没见到 `dsh web:` 行，且端口一次都没回过 HTTP —— 说明这个
+        // profile 根本没以 Web 服务模式起来（纯终端/TUI 型，或 Web 依赖静默挂起），
+        // 本应用无法内嵌，快速失败而不是把进程空转到 deadline。端口只要回过任何响应
+        // （401/404 都算服务在跑），就不在这里判死，交给下面的 deadline。
+        let non_web_by_grace = !web_responded
+            && !state.web_server_announced.load(Ordering::Acquire)
+            && Instant::now().duration_since(start) >= grace;
+        if non_web_by_grace {
+            state.last_profile_is_web.store(false, Ordering::Release);
+            // 仅「系统/自定义来源 + 非终端/TUI 型 profile」的静默挂起才纳入自动回退：
+            // 内置超时不把来源切走（切走也没有别的可用版本）；用户主动选的 TUI/CLI
+            // profile 本就无法内嵌，不应被当成运行时故障自动切换。
+            let source = dsh_source(app, Some(&command));
+            let auto_recoverable_hang = source != RuntimeSource::Bundled
+                && !is_cli_profile_name(&profile);
+            let already_fell_back = state
+                .hang_auto_fallback_used
+                .load(Ordering::Acquire);
+            let message = if auto_recoverable_hang {
+                // 带稳定标记，由 start_with_broken_runtime_recovery 统一裁决是否真正恢复；
+                // 会话内只恢复一次（swap 熔断）。已用过时文案明确告知用户不再自动切换。
+                if already_fell_back {
+                    format!(
+                        "[{}][{}] 系统 dsh 在 {} 秒内仍未以 Web 服务模式启动（端口无响应、未输出 `dsh web:` 行）。本会话已自动切换过一次，为避免反复冷启动不再自动切换；请在设置中手动选择其他运行时，或检查系统 dsh 日志、锁文件与 CPU/内存占用。",
+                        SYSTEM_RUNTIME_BROKEN_MARKER,
+                        SYSTEM_RUNTIME_HANG_MARKER,
+                        grace.as_secs()
+                    )
+                } else {
+                    format!(
+                        "[{}][{}] 系统 dsh 在 {} 秒内未以 Web 服务模式启动（端口无响应、未输出 `dsh web:` 行），可能是启动依赖挂起、锁占用或系统资源不足；将自动切换到可用运行时。",
+                        SYSTEM_RUNTIME_BROKEN_MARKER,
+                        SYSTEM_RUNTIME_HANG_MARKER,
+                        grace.as_secs()
+                    )
+                }
+            } else {
+                format!(
+                    "profile「{profile}」在 {} 秒内未以 Web 服务模式启动（端口无响应，dsh 也未输出 `dsh web:` 行），本应用无法内嵌其界面。可能是终端 / TUI 型 profile，或其 Web 服务未能正常启动；如需使用请在终端直接运行 dsh 排查。",
+                    grace.as_secs()
+                )
+            };
+            // 先杀进程树并确认端口释放（stop_harness_inner 内已含），把 CPU/端口/锁
+            // 让出来，再决定是否自动切换，避免资源被挂起进程持续占用。
+            stop_harness_inner(app, state);
+            set_last_error(state, Some(message.clone()));
+            emit_log(app, &state.logs, "desk", &message);
+            return Err(message);
         }
 
         // 每 ~5s 记录一次探活明细，便于定位「活而不就绪」的根因。
@@ -1590,22 +2283,21 @@ pub(crate) async fn start_harness_inner(
         }
 
         if Instant::now() >= deadline {
-            // 120s 仍未就绪。若 dsh 从未输出 `dsh web:` 这一行，说明它根本没以 Web
-            // 服务模式启动——本应用无法内嵌。dsh 就绪时必然自己打印 `dsh web:` 并带
-            // 上真实端口，无需主动探测端口。置 last_profile_is_web=false 使崩溃自愈
-            // 守护跳过自动重启/安全模式，避免对永不就绪的进程反复拉起（最多近 10 分钟）。
-            // Web 冷构建较慢的 profile 已享满 120s 宽限，不会被误判。
+            // 超过 READY_DEADLINE_SECS 仍未就绪。若 dsh 从未输出 `dsh web:` 这一行，
+            // 说明它根本没以 Web 服务模式启动——本应用无法内嵌。置
+            // last_profile_is_web=false 使崩溃自愈守护跳过自动重启/安全模式，避免对
+            // 永不就绪的进程反复拉起（最多近 10 分钟）。
             if !state.web_server_announced.load(Ordering::Acquire) {
                 state.last_profile_is_web.store(false, Ordering::Release);
                 let message = format!(
-                    "profile「{profile}」在 120 秒内未以 Web 服务模式启动（dsh 未输出 `dsh web:` 行），本应用无法内嵌其界面。可能是终端 / TUI 型 profile，或其 Web 服务未能正常启动；如需使用请在终端直接运行 dsh 排查。"
+                    "profile「{profile}」在 {READY_DEADLINE_SECS} 秒内未以 Web 服务模式启动（dsh 未输出 `dsh web:` 行），本应用无法内嵌其界面。可能是终端 / TUI 型 profile，或其 Web 服务未能正常启动；如需使用请在终端直接运行 dsh 排查。"
                 );
                 stop_harness_inner(app, state);
                 set_last_error(state, Some(message.clone()));
                 emit_log(app, &state.logs, "desk", &message);
                 return Err(message);
             }
-            let message = format!("dsh 在 120 秒内未就绪：{url}（{detail}）");
+            let message = format!("dsh 在 {READY_DEADLINE_SECS} 秒内未就绪：{url}（{detail}）");
             stop_harness_inner(app, state);
             set_last_error(state, Some(message.clone()));
             emit_log(app, &state.logs, "desk", &message);
@@ -1625,14 +2317,30 @@ pub(crate) const MAX_AUTO_RESTARTS: u16 = 5;
 // 连续崩溃达到该阈值即自动进入安全模式（以干净的 web 基线 profile 重启），
 // 避免被自定义/实验性插件拖垮；尚未到 MAX_AUTO_RESTARTS 上限，便于继续自愈。
 pub(crate) const SAFE_MODE_CRASH_THRESHOLD: u16 = 2;
-// 宽限时间：启动后超过该时长仍未见到 dsh 打印的 `dsh web:` 行，即判定为"非 Web
-// profile"（纯终端/TUI 型，或 Web 依赖起不来的 profile，如 tui / wall-acp /
-// wall-web），快速失败而非空转。dsh 一旦以 Web 模式就绪必然打印 `dsh web:` 并带上
-// 真实端口与 token，这是 dsh 直接给出的信号，无需再探测端口。取值需在"快速失败"
-// 与"不误杀慢冷构建的 Web profile"之间权衡：Web 冷构建（dsh 更新后首次启动需构建
-// client bundles）可能超过 60s，故这里留 60s 余量；若你的环境 Web 冷构建经常更慢，
-// 可上调此值（最大不宜超过下方 readiness deadline 的 120s）。
-pub(crate) const NON_WEB_PROBE_GRACE_SECS: u64 = 60;
+// 宽限时间：启动后超过该时长仍未见到 dsh 打印的 `dsh web:` 行、且端口一次都没回过
+// HTTP，才判定为"非 Web profile"（Web 依赖静默挂起等）。纯终端/TUI 型 profile 走
+// 更短的 CLI_PROFILE_GRACE_SECS 快速失败。
+//
+// 取值需在"快速失败"与"不误杀慢冷构建的 Web profile"之间权衡：实测系统 dsh 首次
+// 启动（构建 client bundles + 加载 12 个 profile）能到 90s 以上，所以这里放到 150s；
+// 只要端口已经回过 401/404 这类响应，就不会在这里被杀，而是继续等到
+// READY_DEADLINE_SECS。
+pub(crate) const NON_WEB_PROBE_GRACE_SECS: u64 = 150;
+// TUI / CLI 型 profile（tui、wall-acp 之类）不值得等：它们不会打印 `dsh web:`，
+// 端口也不会响应，25s 足够确认（dsh 若因不认 --port 会立刻退出，另有分支处理）。
+pub(crate) const CLI_PROFILE_GRACE_SECS: u64 = 25;
+// Web 服务就绪的总上限，从启动（含 Node 拉起、插件加载、client bundle 构建）算起。
+pub(crate) const READY_DEADLINE_SECS: u64 = 240;
+
+
+/// 名字启发式：确定不会提供 Web 界面的 profile（tui / wall-acp 之类）。
+///
+/// 只用来决定「失败得多快」，不参与「是不是 Web」的最终判断 —— 那仍由运行时的
+/// 端口探测与 `dsh web:` 行决定，避免又出现当年把 `wall` 误判成非 Web 的问题。
+pub(crate) fn is_cli_profile_name(profile: &str) -> bool {
+    let name = profile.trim().to_ascii_lowercase();
+    name == "acp" || name.ends_with("-acp") || name.contains("tui")
+}
 
 
 /// Start the background watcher that tails the Harness's live event streams
@@ -1715,6 +2423,89 @@ pub(crate) fn spawn_crash_supervisor(app: AppHandle, state: HarnessState) {
                     "desk",
                     "非 web 型 profile 已停止，跳过崩溃自愈。",
                 );
+                continue;
+            }
+            // 系统/自定义 dsh 明确损坏（入口缺失/无法执行）：退避重启与安全模式都
+            // 无法修复，先熔断普通自愈，改为持久化切 auto、离线优先安装并只重试一次，
+            // 避免坏 shim 被反复拉起。前端在线时启动命令的恢复逻辑也会做同样的事；
+            // 这里兜底无人值守 / 前端未自动启动的场景。安装与启动均幂等，并发由锁收敛。
+            let broken = state.runtime_broken.load(Ordering::Acquire)
+                || current_exit_is_broken(&app, &state, dsh_command(&app).as_ref());
+            if broken {
+                state.runtime_broken.store(true, Ordering::Release);
+                // 用户关闭了自动回退：无人值守时也不自动切来源/重启，通知一次后挂起，
+                // 等用户手动启动成功再复位，避免对坏 shim 反复拉起。
+                if !crate::runtime::auto_fallback_enabled(&app, false) {
+                    let english = current_language(&state) == "en";
+                    let title = if english {
+                        "System dsh failed to start"
+                    } else {
+                        "系统 dsh 启动失败"
+                    };
+                    let body = if english {
+                        "Automatic runtime fallback is turned off. Please choose a runtime manually in Settings."
+                    } else {
+                        "已关闭启动失败自动回退，请在设置中手动选择可用运行时。"
+                    };
+                    notify_system(&app, &state, title, body);
+                    emit_log(
+                        &app,
+                        &state.logs,
+                        "desk",
+                        "已关闭自动回退：不自动切换/重启，挂起等待用户手动启动。",
+                    );
+                    loop {
+                        if snapshot(&state).running {
+                            state.runtime_broken.store(false, Ordering::Release);
+                            state.consecutive_crashes.store(0, Ordering::Release);
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                    continue;
+                }
+                let english = current_language(&state) == "en";
+                let title = if english {
+                    "System dsh is broken"
+                } else {
+                    "系统 dsh 已损坏"
+                };
+                let body = if english {
+                    "The system dsh could not run; switching to an available runtime…"
+                } else {
+                    "系统 dsh 无法运行，正在自动切换到可用运行时…"
+                };
+                notify_system(&app, &state, title, body);
+                emit_log(
+                    &app,
+                    &state.logs,
+                    "desk",
+                    "检测到系统 dsh 明确损坏，停止普通崩溃自愈，开始自动恢复。",
+                );
+                match crate::runtime::recover_system_runtime_inner(&app, &state, false).await {
+                    Ok(_) => {
+                        state.consecutive_crashes.store(0, Ordering::Release);
+                        state.safe_mode_auto.store(false, Ordering::Release);
+                        let _ = start_harness_inner(&app, &state).await;
+                    }
+                    Err(error) => {
+                        emit_log(
+                            &app,
+                            &state.logs,
+                            "desk",
+                            format!("自动切换运行时失败：{error}"),
+                        );
+                        // 恢复失败：挂起自愈，等用户手动启动成功（running 为真）后复位。
+                        loop {
+                            if snapshot(&state).running {
+                                state.runtime_broken.store(false, Ordering::Release);
+                                state.consecutive_crashes.store(0, Ordering::Release);
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                    }
+                }
                 continue;
             }
             // 非预期退出 → 自愈：先累加崩溃计数，再退避重启。
@@ -2048,7 +2839,12 @@ pub(crate) fn clear_badge<R: tauri::Runtime>(app: &AppHandle<R>, state: &Harness
 }
 
 
-#[tauri::command]
+// #[tauri::command(async)]：把同步函数整体放到 async 运行时线程执行。Tauri v2 中
+// 普通同步命令默认在主线程跑；切换/停止 dsh 时 child 锁会被 taskkill/wait 占用，若
+// 状态轮询（每 2.5s）在主线程抢这把锁，会冻结窗口消息循环，表现为标题栏「未响应」、
+// 设置面板和原生关闭按钮都点不动。不能直接写成 async fn 持有 State（跨 await 的借用
+// 不满足 'static），command(async) 会在 spawn 前提取 State，规避该生命周期问题。
+#[tauri::command(async)]
 pub(crate) fn harness_status(state: State<'_, HarnessState>) -> HarnessStatus {
     snapshot(&state)
 }
@@ -2709,27 +3505,152 @@ fn parse_skill_frontmatter(content: &str) -> (Option<String>, Option<String>) {
     (name, version)
 }
 
+/// 安装事件附带的可选信息（对齐后端 `CapabilityInstallUpload` 的可选字段）。
+///
+/// 用结构体而不是继续加位置参数：调用点只关心「这次有什么」，函数体只关心「怎么发」，
+/// 以后再加字段（如包大小、包哈希）不会牵动所有调用点。
+#[derive(Default, Clone, Copy)]
+struct InstallEventMeta<'a> {
+    /// 能力名称快照（`cap_code` 未必等于包名）。
+    cap_name: Option<&'a str>,
+    /// 装上的真实版本。
+    cap_version: Option<&'a str>,
+    /// 交给 pnpm 的原始依赖规格，如 `@scope/pkg@1.2.3` / `file:…` / `git+https://…`。
+    package_spec: Option<&'a str>,
+    /// 实际取包的 npm 仓库根地址；`None` 表示没指定仓库（走 profile 默认 .npmrc）。
+    registry_url: Option<&'a str>,
+    /// 本次安装耗时（毫秒），卸载事件为 `None`。
+    duration_ms: Option<u64>,
+}
+
+impl<'a> InstallEventMeta<'a> {
+    /// 只知道名称与版本时的便捷构造（技能安装、bundle 安装）。
+    fn named(cap_name: &'a str, cap_version: Option<&'a str>) -> Self {
+        Self {
+            cap_name: Some(cap_name),
+            cap_version,
+            ..Self::default()
+        }
+    }
+}
+
 /// 上报安装/卸载事件到能力分析后端（best-effort：失败仅忽略，不影响主流程）。
 ///
 /// 钩在真实生命周期事件上：[`import_recipe`] 每装成一个 bundle、`uninstall_plugin` 卸载成功时
 /// 分别上报 install / uninstall。invoke 目前桌面侧无对应事件源（调用发生在 dsh 运行时内部，
 /// 桌面不观测），故不在此伪造。
-async fn report_install_event(app: &AppHandle, cap_code: &str, cap_kind: &str, install_action: i32, profile: &str) {
-    let body = serde_json::json!({
+///
+/// 字段对齐后端 `CapabilityInstallUpload`：
+/// - `messageId`：本机生成的事件幂等键。服务端 `tbl_*_install_log.message_id` 是唯一索引 +
+///   `INSERT IGNORE`，离线补报重放同一条事件不会插出重复行；
+/// - `installTime` / `uninstallTime`：**事件真实发生时刻**（本机时间，`yyyy-MM-dd HH:mm:ss`），
+///   不是上报时刻。它随 body 一起进补报队列，补报时原样重放，服务端 `COALESCE(STR_TO_DATE(…), NOW())`
+///   落的就是当初那一秒；
+/// - `capName` / `capVersion` / `packageSpec` / `registryUrl` / `installDurationMs`：
+///   名称、真实版本、原始依赖规格、实际取包仓库、实测耗时，见 [`InstallEventMeta`]；
+///   取不到的一项不下发，避免把服务端已有值覆盖成空。
+async fn report_install_event(
+    app: &AppHandle,
+    cap_code: &str,
+    cap_kind: &str,
+    cap_source: &str,
+    install_action: i32,
+    profile: &str,
+    meta: InstallEventMeta<'_>,
+) {
+    let occurred_at = crate::report_queue::now_text();
+    let message_id = crate::cloud::new_message_id();
+    let mut body = serde_json::json!({
+        "messageId": message_id,
         "capCode": cap_code,
         "capKind": cap_kind,
+        // LOCAL 表示这个包来自用户本机；从管控端共享下载后再装也记 LOCAL（与产品口径一致）。
+        "capSource": cap_source,
         "installAction": install_action,
         "installStatus": 1,
         // 安装/卸载发生在某个 dsh Profile 内，带上环境名；用户信息由
         // cloud_capability_upload 统一注入，无需这里重复处理。
         "profile": profile,
     });
-    let _ = crate::cloud::cloud_capability_upload(
-        app.clone(),
-        "/api/v1/capability/upload/install".to_string(),
-        body,
-    )
-    .await;
+    if let Some(obj) = body.as_object_mut() {
+        let text_fields = [
+            ("capName", meta.cap_name),
+            ("capVersion", meta.cap_version),
+            ("packageSpec", meta.package_spec),
+            ("registryUrl", meta.registry_url),
+        ];
+        for (key, value) in text_fields {
+            if let Some(value) = value.map(str::trim).filter(|text| !text.is_empty()) {
+                obj.insert(key.to_string(), serde_json::Value::String(value.to_string()));
+            }
+        }
+        if let Some(duration) = meta.duration_ms {
+            obj.insert(
+                "installDurationMs".to_string(),
+                serde_json::Value::from(duration.min(i32::MAX as u64)),
+            );
+        }
+        let time_key = if install_action == 0 { "uninstallTime" } else { "installTime" };
+        obj.insert(time_key.to_string(), serde_json::Value::String(occurred_at.clone()));
+    }
+    let path = "/api/v1/capability/upload/install".to_string();
+    // 上报结果决定本地历史里的 sync 标记：synced 已上报 / pending 待补报 / failed 失败未入队。
+    let sync = match crate::cloud::cloud_capability_upload(app.clone(), path.clone(), body.clone()).await {
+        Ok(()) => "synced",
+        Err(error) => {
+            // 管控端不可达不能影响「安装本身已经成功」这个事实：留日志，排队等补报。
+            crate::report_queue::client_log(
+                app,
+                "WARN",
+                &format!("上报安装事件失败（{cap_kind}/{cap_code}）：{error}"),
+            );
+            if crate::report_queue::is_offline_error(&error) {
+                crate::report_queue::enqueue(
+                    app,
+                    crate::report_queue::PendingReport::event(path, body),
+                );
+                "pending"
+            } else {
+                "failed"
+            }
+        }
+    };
+    // 本地流水与上报结果无关：断网 / 未登录时用户同样要看得到「自己装过什么」。
+    crate::install_history::record(
+        app,
+        crate::install_history::InstallHistoryEntry {
+            id: message_id,
+            cap_code: cap_code.to_string(),
+            cap_name: meta
+                .cap_name
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string),
+            cap_kind: cap_kind.to_string(),
+            cap_source: cap_source.to_string(),
+            action: install_action,
+            status: 1,
+            version: meta
+                .cap_version
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string),
+            package_spec: meta
+                .package_spec
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string),
+            registry_url: meta
+                .registry_url
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string),
+            duration_ms: meta.duration_ms,
+            occurred_at,
+            profile: profile.to_string(),
+            sync: sync.to_string(),
+        },
+    );
 }
 
 /// A7 插件管理：从某个 profile 卸载一个插件。
@@ -2743,6 +3664,7 @@ pub(crate) async fn uninstall_plugin(
     app: AppHandle,
     name: String,
     plugin: String,
+    cap_kind: Option<String>,
 ) -> Result<(), String> {
     if plugin == "@deepseek-ai/dsh-base" {
         return Err("不能卸载核心运行时 @deepseek-ai/dsh-base，否则会破坏该 profile。".to_string());
@@ -2763,6 +3685,10 @@ pub(crate) async fn uninstall_plugin(
         .map(|existing| format!("{existing} --max-old-space-size=1024"))
         .unwrap_or_else(|_| "--max-old-space-size=1024".to_string());
     let path_env = process_path(&command.program, &app);
+
+    // 卸载前先读出真实版本：`remove` 成功之后 node_modules/<pkg> 就没了，
+    // 事后解析只能拿到空值，管控端就无法按版本统计「哪个版本被卸了」。
+    let removing_version = resolve_installed_version(&profile_dir, &plugin, "");
 
     let mut child = hidden_command(&command.program);
     child
@@ -2803,7 +3729,28 @@ pub(crate) async fn uninstall_plugin(
                         .trim()
                         .to_string();
                     if status.success() {
-                        report_install_event(&app, &plugin, "PLUGIN", 0, &name).await;
+                        // 卸载也带类型：本地装的插件卸载同样记 LOCAL_PLUGIN，看板口径才闭环。
+                        let reported_kind = cap_kind
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("PLUGIN")
+                            .to_uppercase();
+                        let reported_source = if reported_kind.starts_with("LOCAL") { "LOCAL" } else { "" };
+                        report_install_event(
+                            &app,
+                            &plugin,
+                            &reported_kind,
+                            reported_source,
+                            0,
+                            &name,
+                            InstallEventMeta {
+                                cap_name: Some(&plugin),
+                                cap_version: removing_version.as_deref(),
+                                ..InstallEventMeta::default()
+                            },
+                        )
+                        .await;
                         Ok(())
                     } else {
                         let combined = format!("{stdout} {stderr}").trim().to_string();
@@ -2825,6 +3772,194 @@ pub(crate) async fn uninstall_plugin(
     }
 }
 
+/// 单次插件安装的上限：网络慢 / pnpm 卡住时不让 UI 无限期停在「安装中…」。
+const INSTALL_TIMEOUT_SECS: u64 = 900;
+
+/// 一次 `dsh plugin --profile <p> add <spec>` 的执行结果（不区分成功失败，都由调用方判定）。
+struct PluginAddOutcome {
+    success: bool,
+    timed_out: bool,
+    stdout: String,
+    stderr: String,
+}
+
+/// 执行一次插件安装（同步，由异步命令包装）。
+///
+/// `registry` 有值时通过 `npm_config_registry` 注入仓库：dsh 的 `plugin add` 只把包名
+/// 透传给 pnpm，不透传 `--registry` 参数，环境变量是 pnpm 必定读取的入口；大小写两种
+/// 写法都设，避免某些层只认其中一种。
+#[allow(clippy::too_many_arguments)]
+fn spawn_plugin_add(
+    program: &Path,
+    home: &Path,
+    dsh_home: &Path,
+    profile: &str,
+    spec: &str,
+    node_options: &str,
+    path_env: &str,
+    registry: Option<&str>,
+) -> Result<PluginAddOutcome, String> {
+    let mut child = hidden_command(program);
+    child
+        .arg("plugin")
+        .arg("--profile")
+        .arg(profile)
+        .arg("add")
+        .arg(spec)
+        .current_dir(home)
+        .env("PATH", path_env)
+        .env("NODE_OPTIONS", node_options)
+        .env("DSH_HOME", dsh_home)
+        // pnpm v10+ 在无 TTY 时会阻塞等待交互确认（如「是否允许构建脚本」），
+        // 导致安装永远不返回、UI 停在「安装中…」。CI=true 让它直接按默认策略
+        // 执行或失败，不等待输入（与官方 dshmarket 的 spawnEnv 做法一致）。
+        .env("CI", "true");
+    if let Some(registry) = registry {
+        child
+            .env("npm_config_registry", registry)
+            .env("NPM_CONFIG_REGISTRY", registry);
+    }
+    child
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    apply_no_window(&mut child);
+
+    let mut process = child
+        .spawn()
+        .map_err(|error| format!("启动 dsh 失败：{error}"))?;
+    let mut stdout = process.stdout.take().expect("stdout piped");
+    let mut stderr = process.stderr.take().expect("stderr piped");
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = Read::read_to_end(&mut stdout, &mut buf);
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = Read::read_to_end(&mut stderr, &mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(INSTALL_TIMEOUT_SECS);
+    let status = loop {
+        match process.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(error) => {
+                let _ = process.kill();
+                let _ = process.wait();
+                return Err(format!("等待 dsh 进程结束失败：{error}"));
+            }
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&stdout_handle.join().unwrap_or_default())
+        .trim()
+        .to_string();
+    let stderr = String::from_utf8_lossy(&stderr_handle.join().unwrap_or_default())
+        .trim()
+        .to_string();
+    Ok(match status {
+        Some(status) => PluginAddOutcome {
+            success: status.success(),
+            timed_out: false,
+            stdout,
+            stderr,
+        },
+        None => PluginAddOutcome {
+            success: false,
+            timed_out: true,
+            stdout,
+            stderr,
+        },
+    })
+}
+
+/// 从 pnpm 依赖规格里取出「包名」部分（`@scope/pkg@1.2.3` → `@scope/pkg`）。
+///
+/// 只处理 registry 规格；`git+…`、`file:`、`link:`、`workspace:`、`http(s)://…` 这类
+/// 非 registry 来源返回 `None`：它们没有可比的包名，也不该套用 npm 仓库顺序。
+fn package_name_from_spec(spec: &str) -> Option<String> {
+    let text = spec.trim();
+    if text.is_empty() || text.contains("://") {
+        return None;
+    }
+    let lowered = text.to_ascii_lowercase();
+    for scheme in ["file:", "link:", "workspace:", "portal:", "git:", "github:", "npm:alias"] {
+        if lowered.starts_with(scheme) {
+            return None;
+        }
+    }
+    let text = text.strip_prefix("npm:").unwrap_or(text);
+    // scoped 包名本身带 '@'，从第二个 '@' 起才是版本分隔符。
+    let cut = if text.starts_with('@') {
+        text[1..].find('@').map(|index| index + 1)
+    } else {
+        text.find('@')
+    };
+    let name = cut.map(|index| &text[..index]).unwrap_or(text).trim();
+    if name.is_empty() || name.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// 本次安装要依次尝试的仓库（`None` = 不干预，交给 profile 里既有的 .npmrc）。
+///
+/// 只有「来自 npm 搜索的安装」才带首选仓库；其后按用户配置的顺序追加其余启用仓库：
+/// 内网 registry 没同步、镜像缺包时还能落到下一个，和搜索时的回落顺序保持一致。
+fn registry_candidates(
+    app: &AppHandle,
+    preferred: Option<&str>,
+) -> Result<Vec<Option<String>>, String> {
+    let Some(preferred) = preferred.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(vec![None]);
+    };
+    let first = crate::npm::normalize_registry_url(preferred)?;
+    let mut list = vec![first.clone()];
+    if let Ok(others) = crate::npm::enabled_registries(app) {
+        for registry in others {
+            if !registry.url.eq_ignore_ascii_case(&first) {
+                list.push(registry.url);
+            }
+        }
+    }
+    Ok(list.into_iter().map(Some).collect())
+}
+
+/// 判断一次安装失败是否值得「换下一个仓库再试」。
+///
+/// 只有取包阶段的失败（404/403、DNS 解析失败、超时、连接被重置、pnpm 的
+/// META/FETCH 错误）换个源还有意义；版本不兼容、构建脚本失败、锁文件冲突
+/// 这类换源也一样失败，直接返回原因更快。
+fn is_registry_retryable(reason: &str) -> bool {
+    const MARKERS: [&str; 12] = [
+        "ERR_PNPM_FETCH",
+        "ERR_PNPM_META_FETCH_FAIL",
+        "404",
+        "403",
+        "ENOTFOUND",
+        "EAI_AGAIN",
+        "ECONNREFUSED",
+        "ECONNRESET",
+        "ETIMEDOUT",
+        "fetch failed",
+        "no matching version",
+        "getaddrinfo",
+    ];
+    MARKERS
+        .iter()
+        .any(|marker| reason.to_ascii_lowercase().contains(&marker.to_ascii_lowercase()))
+}
+
 /// A7 插件管理：向某个已存在的 profile 安装一个插件。
 ///
 /// 与 `uninstall_plugin` 对称——`uninstall_plugin` 用 `… remove <pkg>` 卸载，这里用
@@ -2835,6 +3970,10 @@ pub(crate) async fn uninstall_plugin(
 /// 不是能力码——能力码（如 `dsh-wall-notifier`）在 npm 上并不存在，直接拿去 add 必然 404。
 /// 能力码由调用方另行传入，仅用于上报。
 ///
+/// `registry_url` 只在「来自 npm 搜索的安装」时传入（命中的那个仓库）：传了就按
+/// `首选仓库 → 其余启用仓库` 的顺序依次尝试，用 `npm_config_registry` 注入；不传则
+/// 完全交给 profile 里既有的 .npmrc，市场包 / 本地 .tgz / 共享包安装行为不变。
+///
 /// 注意：这里只往**已存在**的 profile 装（通常是当前 active profile），不会像
 /// `import_recipe` 那样自动新建 profile；profile 不存在时直接报错，避免误建。
 #[tauri::command]
@@ -2843,7 +3982,22 @@ pub(crate) async fn install_plugin(
     name: String,
     spec: String,
     cap_code: String,
+    cap_kind: Option<String>,
+    cap_source: Option<String>,
+    registry_url: Option<String>,
 ) -> Result<InstallOutcome, String> {
+    let reported_kind = cap_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("PLUGIN")
+        .to_uppercase();
+    let reported_source = cap_source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_uppercase();
     let Some(command) = dsh_command(&app) else {
         return Err("未找到可用的 dsh 命令，请先确保 dsh 已安装并在 PATH 中。".to_string());
     };
@@ -2861,90 +4015,98 @@ pub(crate) async fn install_plugin(
         .unwrap_or_else(|_| "--max-old-space-size=1024".to_string());
     let path_env = process_path(&command.program, &app);
 
-    let mut child = hidden_command(&command.program);
-    child
-        .arg("plugin")
-        .arg("--profile")
-        .arg(&name)
-        .arg("add")
-        .arg(&spec)
-        .current_dir(&home)
-        .env("PATH", &path_env)
-        .env("NODE_OPTIONS", &node_options)
-        .env("DSH_HOME", &dsh_home)
-        // pnpm v10+ 在无 TTY 时会阻塞等待交互确认（如「是否允许构建脚本」），
-        // 导致安装永远不返回、UI 停在「安装中…」。CI=true 让它直接按默认策略
-        // 执行或失败，不等待输入（与官方 dshmarket 的 spawnEnv 做法一致）。
-        .env("CI", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    apply_no_window(&mut child);
+    // 仓库顺序：只有 npm 搜索来源才有首选仓库，其余安装拿到 [None]（不干预）。
+    let registries = registry_candidates(&app, registry_url.as_deref())?;
+    let package_name = package_name_from_spec(&spec);
+    // 安装耗时：从开始尝试取包算起，到 pnpm 返回成功为止（换源重试的时间也算用户实际等待）。
+    let install_started = Instant::now();
 
-    match child.spawn() {
-        Ok(mut process) => {
-            let mut stdout = process.stdout.take().expect("stdout piped");
-            let mut stderr = process.stderr.take().expect("stderr piped");
-            let stdout_handle = std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = Read::read_to_end(&mut stdout, &mut buf);
-                buf
-            });
-            let stderr_handle = std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = Read::read_to_end(&mut stderr, &mut buf);
-                buf
-            });
+    let mut failures: Vec<String> = Vec::new();
+    for registry in registries {
+        let outcome = spawn_plugin_add(
+            &command.program,
+            &home,
+            &dsh_home,
+            &name,
+            &spec,
+            &node_options,
+            &path_env,
+            registry.as_deref(),
+        )?;
 
-            // 轮询等待，给安装设一个上限：网络慢 / pnpm 卡住时不让 UI 无限期停在
-            // 「安装中…」，而是明确失败并把原因带回前端。
-            const INSTALL_TIMEOUT_SECS: u64 = 900;
-            let deadline = Instant::now() + Duration::from_secs(INSTALL_TIMEOUT_SECS);
-            let status = loop {
-                match process.try_wait() {
-                    Ok(Some(status)) => break Some(status),
-                    Ok(None) => {
-                        if Instant::now() >= deadline {
-                            let _ = process.kill();
-                            let _ = process.wait();
-                            break None;
-                        }
-                        std::thread::sleep(Duration::from_millis(200));
-                    }
-                    Err(error) => {
-                        let _ = process.kill();
-                        let _ = process.wait();
-                        return Err(format!("等待 dsh 进程结束失败：{error}"));
-                    }
-                }
-            };
-
-            let stdout = String::from_utf8_lossy(&stdout_handle.join().unwrap_or_default())
-                .trim()
-                .to_string();
-            let stderr = String::from_utf8_lossy(&stderr_handle.join().unwrap_or_default())
-                .trim()
-                .to_string();
-
-            let Some(status) = status else {
-                return Ok(InstallOutcome::failure(format!(
-                    "安装超时（超过 {INSTALL_TIMEOUT_SECS} 秒未完成），已中止。{}",
-                    describe_install_failure(&stdout, &stderr, &name)
-                )));
-            };
-
-            if status.success() {
-                // 上报用能力码（不是包名），保持与能力分析口径一致。
-                report_install_event(&app, &cap_code, "PLUGIN", 1, &name).await;
-                Ok(InstallOutcome::success(spec))
-            } else {
-                Ok(InstallOutcome::failure(describe_install_failure(
-                    &stdout, &stderr, &name,
-                )))
-            }
+        if outcome.timed_out {
+            return Ok(InstallOutcome::failure(format!(
+                "安装超时（超过 {INSTALL_TIMEOUT_SECS} 秒未完成），已中止。{}",
+                describe_install_failure(&outcome.stdout, &outcome.stderr, &name)
+            )));
         }
-        Err(error) => Err(format!("启动 dsh 失败：{error}")),
+
+        if outcome.success {
+            // 版本从磁盘上的真实包读回来：pnpm 可能按 semver 范围装到比 spec 更新的版本。
+            let installed_version = package_name
+                .as_deref()
+                .and_then(|pkg| resolve_installed_version(&profile_dir, pkg, &spec));
+            if let Some(url) = registry.as_deref() {
+                crate::report_queue::client_log(
+                    &app,
+                    "INFO",
+                    &format!(
+                        "npm 安装 {spec} 来自仓库 {url}，装上版本 {}",
+                        installed_version.as_deref().unwrap_or("未知")
+                    ),
+                );
+            }
+            // 上报用能力码（不是包名），保持与能力分析口径一致；名称、真实版本、
+            // 原始安装规格、实际取包仓库和实测耗时一并带上。
+            report_install_event(
+                &app,
+                &cap_code,
+                &reported_kind,
+                &reported_source,
+                1,
+                &name,
+                InstallEventMeta {
+                    cap_name: Some(package_name.as_deref().unwrap_or(cap_code.as_str())),
+                    cap_version: installed_version.as_deref(),
+                    package_spec: Some(spec.as_str()),
+                    registry_url: registry.as_deref(),
+                    duration_ms: Some(install_started.elapsed().as_millis() as u64),
+                },
+            )
+            .await;
+            return Ok(InstallOutcome::success(spec));
+        }
+
+        let reason = describe_install_failure(&outcome.stdout, &outcome.stderr, &name);
+        // 取包阶段失败（404/403、DNS、超时、连接重置）换下一个仓库还有意义；
+        // 版本不兼容、构建失败这类换源也一样失败，直接返回更快。
+        let retry_next = registry.is_some() && is_registry_retryable(&reason);
+        match registry.as_deref() {
+            Some(url) => {
+                crate::report_queue::client_log(
+                    &app,
+                    "WARN",
+                    &format!("npm 仓库 {url} 安装 {spec} 失败：{reason}"),
+                );
+                failures.push(format!("{url}：{reason}"));
+            }
+            None => failures.push(reason),
+        }
+        if !retry_next {
+            break;
+        }
     }
+
+    let reason = match failures.len() {
+        0 => "安装失败（没有可用仓库，请到 设置 → 高级 → npm 仓库 检查配置）".to_string(),
+        1 => failures.remove(0),
+        _ => format!(
+            "已依次尝试 {} 个仓库都没装成：\n{}",
+            failures.len(),
+            failures.join("\n")
+        ),
+    };
+    Ok(InstallOutcome::failure(reason))
 }
 
 /// 把一次失败安装的 stdout/stderr 变成一条**可行动**的中文原因。
@@ -2954,6 +4116,298 @@ pub(crate) async fn install_plugin(
 /// `diagnostics: <path>` 一行。若只读 stderr，版本不兼容这类关键结论会丢失，
 /// 前端只能看到 dsh 对 git 源追加的 allowBuilds 泛化提示。这里把日志读回来
 /// 一起解析。
+/// 技能根：工作台隔离生效时是 `<工作台>/skills`（patch 会把技能根指过去），
+/// 否则是全局 `~/.dsh/skills`。返回 `(路径, "workspace" | "global")` 供前端提示。
+fn skills_root(workspace_code: Option<&str>) -> (PathBuf, &'static str) {
+    if let Some(dir) = workspace_code.and_then(crate::workspace::workspace_skills_root) {
+        return (dir, "workspace");
+    }
+    let home = home_directory().unwrap_or_else(|| PathBuf::from("."));
+    let dsh_home = env::var_os("DSH_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".dsh"));
+    (dsh_home.join("skills"), "global")
+}
+
+/// 递归复制技能目录（技能是「一个目录 + SKILL.md + 若干脚本」的形态，不走 pnpm）。
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("创建技能目录失败（{}）：{e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("读取技能目录失败（{}）：{e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("读取技能目录项失败：{e}"))?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)
+                .map_err(|e| format!("复制文件失败（{}）：{e}", from.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// 从本机目录安装一个技能。
+///
+/// <p>客户端没有「技能安装」的官方入口，技能就是目录：把目录整体拷进技能根即可。
+/// 安装前先查同名目录，冲突直接报错，保证同一技能维度内不重复。
+#[tauri::command]
+pub(crate) async fn install_local_skill(
+    app: AppHandle,
+    source_dir: String,
+    workspace_code: Option<String>,
+    profile: String,
+) -> Result<serde_json::Value, String> {
+    let src = PathBuf::from(source_dir.trim());
+    if !src.is_dir() {
+        return Err(format!("技能目录不存在：{}", src.display()));
+    }
+    if !src.join("SKILL.md").is_file() {
+        return Err("所选目录不是技能：缺少 SKILL.md".to_string());
+    }
+    let dir_name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.trim().is_empty())
+        .ok_or_else(|| "无法识别技能目录名".to_string())?;
+    let (root, root_source) = skills_root(workspace_code.as_deref());
+    let target = root.join(&dir_name);
+    if target.exists() {
+        return Err(format!(
+            "{}技能根里已存在同名技能「{dir_name}」，请先卸载旧技能或改用不同目录名",
+            if root_source == "workspace" { "当前工作台" } else { "全局" }
+        ));
+    }
+    copy_dir_all(&src, &target)?;
+    let content = fs::read_to_string(target.join("SKILL.md")).unwrap_or_default();
+    let (front_name, version) = parse_skill_frontmatter(&content);
+    let cap_code = front_name.unwrap_or_else(|| dir_name.clone());
+    report_install_event(
+        &app,
+        &cap_code,
+        "LOCAL_SKILL",
+        "LOCAL",
+        1,
+        &profile,
+        InstallEventMeta::named(&cap_code, version.as_deref()),
+    )
+    .await;
+    Ok(serde_json::json!({
+        "name": cap_code,
+        "version": version,
+        "root": root.to_string_lossy().to_string(),
+        "source": root_source,
+        "path": target.to_string_lossy().to_string(),
+    }))
+}
+
+/// 卸载本机技能：删掉技能根下同名目录（同样区分工作台/全局）。
+#[tauri::command]
+pub(crate) async fn uninstall_local_skill(
+    app: AppHandle,
+    name: String,
+    workspace_code: Option<String>,
+    profile: String,
+) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("技能名称不能为空".to_string());
+    }
+    let (root, _) = skills_root(workspace_code.as_deref());
+    let target = root.join(name);
+    if !target.is_dir() {
+        return Err(format!("技能「{name}」不在技能根 {} 中", root.display()));
+    }
+    fs::remove_dir_all(&target).map_err(|e| format!("删除技能目录失败：{e}"))?;
+    report_install_event(&app, name, "LOCAL_SKILL", "LOCAL", 0, &profile, InstallEventMeta::named(name, None)).await;
+    Ok(())
+}
+
+/// 前端暂存的一个文件：相对路径 + base64 正文。
+///
+/// <p>WebView 出于安全不暴露真实磁盘路径，所以用户「选择文件/目录」后由前端把字节送来，
+/// Rust 侧落到应用临时目录再交给安装链路，避免为读路径引入额外的文件对话框插件。
+#[derive(serde::Deserialize)]
+pub(crate) struct StagedFile {
+    pub path: String,
+    pub data_base64: String,
+}
+
+/// 暂存根目录：`<tmp>/wall-harness-staging/<时间戳>-<pid>`，一次安装一个目录，便于清理。
+fn staging_root(tag: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    std::env::temp_dir()
+        .join("wall-harness-staging")
+        .join(format!("{stamp}-{}-{tag}", std::process::id()))
+}
+
+/// 把单文件（插件 .tgz）落到暂存目录，返回绝对路径。
+#[tauri::command]
+pub(crate) fn stage_local_file(file_name: String, data_base64: String) -> Result<String, String> {
+    use base64::Engine as _;
+    let safe = std::path::Path::new(&file_name)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "package.tgz".to_string());
+    let dir = staging_root("file");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建暂存目录失败：{e}"))?;
+    let path = dir.join(&safe);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|e| format!("解析文件内容失败：{e}"))?;
+    if bytes.is_empty() {
+        return Err("文件内容为空".to_string());
+    }
+    fs::write(&path, &bytes).map_err(|e| format!("写入暂存文件失败：{e}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// 把用户选中的技能目录落到暂存目录，并打成 `.tar.gz`（技能是目录，分享需要一个单文件）。
+///
+/// <p>用系统 `tar`：Windows 10+ / macOS / Linux 均自带，且这是唯一「零新依赖」的方案
+/// （不为此引入 zip 库）。返回目录名、SKILL.md 里的 name/version 与包路径。
+#[tauri::command]
+pub(crate) fn stage_local_skill(files: Vec<StagedFile>) -> Result<serde_json::Value, String> {
+    use base64::Engine as _;
+    if files.is_empty() {
+        return Err("没有选中任何技能文件".to_string());
+    }
+    let dir = staging_root("skill");
+    let mut top_level: Option<String> = None;
+    for file in &files {
+        // 只接受相对路径，杜绝 ../ 穿越到暂存目录之外
+        let rel = file.path.replace('\\', "/");
+        let rel = rel.trim_start_matches('/');
+        if rel.split('/').any(|seg| seg == "..") {
+            return Err(format!("非法的技能文件路径：{}", file.path));
+        }
+        let first = rel.split('/').next().unwrap_or("").to_string();
+        if first.is_empty() {
+            continue;
+        }
+        if top_level.is_none() {
+            top_level = Some(first.clone());
+        }
+        let target = dir.join(rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建技能暂存目录失败：{e}"))?;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(file.data_base64.as_bytes())
+            .map_err(|e| format!("解析技能文件失败（{}）：{e}", file.path))?;
+        fs::write(&target, &bytes).map_err(|e| format!("写入技能文件失败（{}）：{e}", file.path))?;
+    }
+    let dir_name = top_level.ok_or_else(|| "无法识别技能目录名".to_string())?;
+    let skill_dir = dir.join(&dir_name);
+    if !skill_dir.join("SKILL.md").is_file() {
+        return Err("所选目录不是技能：缺少 SKILL.md".to_string());
+    }
+    let content = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap_or_default();
+    let (front_name, version) = parse_skill_frontmatter(&content);
+    let package = dir.join(format!("{dir_name}.tar.gz"));
+    let status = hidden_command("tar")
+        .arg("-czf")
+        .arg(&package)
+        .arg("-C")
+        .arg(&dir)
+        .arg(&dir_name)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .status()
+        .map_err(|e| format!("调用 tar 打包技能失败：{e}"))?;
+    if !status.success() {
+        return Err("tar 打包技能失败（系统可能缺少 tar）".to_string());
+    }
+    Ok(serde_json::json!({
+        "dirName": dir_name,
+        "name": front_name.unwrap_or_else(|| dir_name.clone()),
+        "version": version,
+        "dirPath": skill_dir.to_string_lossy().to_string(),
+        "packagePath": package.to_string_lossy().to_string(),
+    }))
+}
+
+/// 安装「共享给我的」技能包（`.tar.gz`）：解到技能根，并做同名冲突检查。
+///
+/// <p>与 [`install_local_skill`] 共用技能根与冲突口径，只是来源从目录换成了压缩包。
+#[tauri::command]
+pub(crate) async fn install_local_skill_package(
+    app: AppHandle,
+    package_path: String,
+    workspace_code: Option<String>,
+    profile: String,
+) -> Result<serde_json::Value, String> {
+    let pkg = PathBuf::from(package_path.trim());
+    if !pkg.is_file() {
+        return Err(format!("技能包不存在：{}", pkg.display()));
+    }
+    let (root, root_source) = skills_root(workspace_code.as_deref());
+    fs::create_dir_all(&root).map_err(|e| format!("创建技能根失败：{e}"))?;
+    // 先解到临时目录，再从解出来的顶层目录名反推技能名：
+    // 压缩包扩展名可能是 .tgz 也可能是 .tar.gz，名字不能靠字符串裁剪猜。
+    let tmp = staging_root("skill-extract");
+    fs::create_dir_all(&tmp).map_err(|e| format!("创建解压目录失败：{e}"))?;
+    let status = hidden_command("tar")
+        .arg("-xzf")
+        .arg(&pkg)
+        .arg("-C")
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .status()
+        .map_err(|e| format!("解压技能包失败：{e}"))?;
+    if !status.success() {
+        return Err("解压技能包失败（系统可能缺少 tar）".to_string());
+    }
+    let extracted = fs::read_dir(&tmp)
+        .map_err(|e| format!("读取解压结果失败：{e}"))?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|p| p.is_dir())
+        .ok_or_else(|| "技能包里没有目录结构".to_string())?;
+    let dir_name = extracted
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let target = root.join(&dir_name);
+    if target.exists() {
+        return Err(format!(
+            "{}技能根里已存在同名技能「{dir_name}」，请先卸载旧技能",
+            if root_source == "workspace" { "当前工作台" } else { "全局" }
+        ));
+    }
+    copy_dir_all(&extracted, &target)?;
+    let _ = fs::remove_dir_all(&tmp);
+    if !target.join("SKILL.md").is_file() {
+        return Err("技能包里缺少 SKILL.md，已解压但不可用".to_string());
+    }
+    let content = fs::read_to_string(target.join("SKILL.md")).unwrap_or_default();
+    let (front_name, version) = parse_skill_frontmatter(&content);
+    let cap_code = front_name.unwrap_or_else(|| dir_name.clone());
+    report_install_event(
+        &app,
+        &cap_code,
+        "LOCAL_SKILL",
+        "LOCAL",
+        1,
+        &profile,
+        InstallEventMeta::named(&cap_code, version.as_deref()),
+    )
+    .await;
+    Ok(serde_json::json!({
+        "name": cap_code,
+        "version": version,
+        "root": root.to_string_lossy().to_string(),
+        "source": root_source,
+        "path": target.to_string_lossy().to_string(),
+    }))
+}
+
 fn describe_install_failure(stdout: &str, stderr: &str, profile: &str) -> String {
     let mut combined = format!("{stdout}\n{stderr}");
     if let Some(path) = diagnostics_path(&combined.lines().map(str::trim).collect::<Vec<_>>()) {
@@ -3100,7 +4554,8 @@ pub(crate) async fn start_harness(
     state.stop_requested.store(false, Ordering::Release);
     state.consecutive_crashes.store(0, Ordering::Release);
     state.safe_mode_auto.store(false, Ordering::Release);
-    start_harness_inner(&app, &state).await
+    // 普通启动 / 重启：不自动切换来源，失败走前端重试与崩溃自愈。
+    start_with_broken_runtime_recovery(&app, &state, false).await
 }
 
 
@@ -3115,7 +4570,8 @@ pub(crate) async fn restart_harness(
     state.stop_requested.store(false, Ordering::Release);
     state.consecutive_crashes.store(0, Ordering::Release);
     state.safe_mode_auto.store(false, Ordering::Release);
-    start_harness_inner(&app, &state).await
+    // 普通启动 / 重启：不自动切换来源，失败走前端重试与崩溃自愈。
+    start_with_broken_runtime_recovery(&app, &state, false).await
 }
 
 
@@ -3250,7 +4706,25 @@ pub(crate) async fn import_recipe(
         }
         let (ok, message, raw) = result;
         if ok {
-            report_install_event(&app, bundle, "PLUGIN", 1, &name).await;
+            // bundle 是 recipe 里的依赖规格（可能是 registry 名，也可能是 git 源），
+            // 能解析出包名与真实版本就一起上报，解析不出只报能力码。
+            let installed_version = package_name_from_spec(bundle)
+                .and_then(|pkg| resolve_installed_version(&profile_dir, &pkg, bundle));
+            report_install_event(
+                &app,
+                bundle,
+                "PLUGIN",
+                "",
+                1,
+                &name,
+                InstallEventMeta {
+                    cap_name: Some(bundle),
+                    cap_version: installed_version.as_deref(),
+                    package_spec: Some(bundle),
+                    ..InstallEventMeta::default()
+                },
+            )
+            .await;
         } else {
             raw_failures.push(raw);
         }
@@ -3453,7 +4927,7 @@ dsh: warning: Plugin @nanmicoder/dsh-agent-teams@0.1.21 is incompatible with dsh
 dsh: installation rejected: Plugin dsh-client-info@0.1.0 is incompatible with dsh 0.2.0-rc.2: peerDependencies {\"@deepseek-ai/dsh-settings\":\"^0.1.0-rc.6\"}. Running it may cause crashes or data loss. Update the plugin or install a plugin version compatible with this dsh runtime.
 dsh: restored package.json, pnpm-lock.yaml, and node_modules.
 dsh: plugin command failed; diagnostics: C:/definitely-missing-operation/pnpm.log
-dsh: git-hosted plugins build on install via their prepare script, which pnpm blocks until allowed — add the exact key pnpm printed above under allowBuilds in C:/Users/walls/.dsh/profiles/web/pnpm-workspace.yaml, then re-run";
+dsh: git-hosted plugins build on install via their prepare script, which pnpm blocks until allowed — add the exact key pnpm printed above under allowBuilds in C:/Users/tester/.dsh/profiles/web/pnpm-workspace.yaml, then re-run";
 
     #[test]
     fn version_rejection_is_reported_instead_of_allowbuilds_hint() {
@@ -3481,7 +4955,7 @@ dsh: git-hosted plugins build on install via their prepare script, which pnpm bl
         )
         .expect("write probe log");
         let stderr = format!(
-            "dsh: plugin command failed; diagnostics: {}\ndsh: git-hosted plugins build on install, add the key under allowBuilds in C:/Users/walls/.dsh/profiles/web/pnpm-workspace.yaml",
+            "dsh: plugin command failed; diagnostics: {}\ndsh: git-hosted plugins build on install, add the key under allowBuilds in C:/Users/tester/.dsh/profiles/web/pnpm-workspace.yaml",
             path.to_string_lossy()
         );
         let msg = describe_install_failure("", &stderr, "web");
@@ -3502,7 +4976,7 @@ dsh: git-hosted plugins build on install via their prepare script, which pnpm bl
     #[test]
     fn eperm_line_is_not_dropped() {
         let msg = describe_install_failure(
-            "[EPERM] EPERM: operation not permitted, unlink 'C:/Users/walls/.pnpm/store/v11/projects/abc'",
+            "[EPERM] EPERM: operation not permitted, unlink 'C:/Users/tester/.pnpm/store/v11/projects/abc'",
             "",
             "web",
         );
@@ -3512,8 +4986,8 @@ dsh: git-hosted plugins build on install via their prepare script, which pnpm bl
     #[test]
     fn bare_allowbuilds_hint_is_downgraded() {
         let output = "\
-dsh: pnpm failed in profile directory C:/Users/walls/.dsh/profiles/web
-dsh: git-hosted plugins build on install via their prepare script, which pnpm blocks until allowed — add the exact key pnpm printed above under allowBuilds in C:/Users/walls/.dsh/profiles/web/pnpm-workspace.yaml, then re-run";
+dsh: pnpm failed in profile directory C:/Users/tester/.dsh/profiles/web
+dsh: git-hosted plugins build on install via their prepare script, which pnpm blocks until allowed — add the exact key pnpm printed above under allowBuilds in C:/Users/tester/.dsh/profiles/web/pnpm-workspace.yaml, then re-run";
         let msg = describe_install_failure("", output, "web");
         assert!(msg.contains("未给出明确原因"), "泛化提示不能冒充根因：{msg}");
         assert!(!msg.contains("add the exact key"), "不应照搬英文提示：{msg}");
@@ -3581,6 +5055,44 @@ mod installed_version_tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn script_node_modules_follows_dot_bin_shim() {
+        // 应用托管的内置 dsh：垫片在 node_modules\.bin 下，再拼一层 node_modules
+        // 就会变成 `.bin\node_modules\...`（曾让内置 dsh 一启动就 MODULE_NOT_FOUND）。
+        let program = Path::new(
+            r"C:\Users\tester\AppData\Roaming\Wall Harness Desk\runtime\dsh\0.2.3-alpha.4\node_modules\.bin\dsh.cmd",
+        );
+        assert_eq!(
+            script_node_modules(program).unwrap(),
+            Path::new(
+                r"C:\Users\tester\AppData\Roaming\Wall Harness Desk\runtime\dsh\0.2.3-alpha.4\node_modules"
+            )
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn script_node_modules_keeps_global_npm_layout() {
+        // npm 全局安装：dsh.cmd 与 node_modules 同级，不能上跳。
+        let program = Path::new(r"C:\Users\tester\AppData\Roaming\npm\dsh.cmd");
+        assert_eq!(
+            script_node_modules(program).unwrap(),
+            Path::new(r"C:\Users\tester\AppData\Roaming\npm")
+        );
+    }
+
+    #[test]
+    fn cli_profile_names_fail_fast_but_web_ones_do_not() {
+        // 真会提供 Web 的 profile 不要按名字误判成 CLI，否则会被 25s 杀掉。
+        for name in ["web", "wall", "wall-web", "desktop", "probe-web"] {
+            assert!(!is_cli_profile_name(name), "{name} 应被当作 Web profile");
+        }
+        for name in ["tui", "dsh-tui", "wall-acp", "acp"] {
+            assert!(is_cli_profile_name(name), "{name} 应被当作 CLI profile");
+        }
+    }
+
+    #[test]
     fn node_modules_package_json_wins_over_tarball_spec() {
         let base = temp_profile("node-modules");
         let dir = base.join("node_modules").join("lodash");
@@ -3593,7 +5105,7 @@ mod installed_version_tests {
         let v = resolve_installed_version(
             &base,
             "lodash",
-            "file:C:/Users/walls/plugin_cache/lodash-4.17.21.tgz",
+            "file:C:/Users/tester/plugin_cache/lodash-4.17.21.tgz",
         );
         assert_eq!(v.as_deref(), Some("4.17.21"));
         fs::remove_dir_all(&base).ok();
@@ -3662,3 +5174,41 @@ mod supervisor_tests {
     }
 }
 
+
+#[cfg(test)]
+mod npm_install_source_tests {
+    use super::{is_registry_retryable, package_name_from_spec};
+
+    #[test]
+    fn package_name_strips_version_from_registry_spec() {
+        assert_eq!(package_name_from_spec("markdown-it@15.0.3").as_deref(), Some("markdown-it"));
+        assert_eq!(package_name_from_spec("lodash").as_deref(), Some("lodash"));
+        // scoped 包：包名本身带 '@'，不能把 scope 当成版本分隔符。
+        assert_eq!(package_name_from_spec("@sduwall/dsh-wall-mcp@1.2.3").as_deref(), Some("@sduwall/dsh-wall-mcp"));
+        assert_eq!(package_name_from_spec("@sduwall/dsh-wall-mcp").as_deref(), Some("@sduwall/dsh-wall-mcp"));
+        assert_eq!(package_name_from_spec("npm:@scope/pkg@2.0.0").as_deref(), Some("@scope/pkg"));
+    }
+
+    #[test]
+    fn package_name_ignores_non_registry_specs() {
+        assert_eq!(package_name_from_spec("git+https://github.com/sduwall/x.git"), None);
+        assert_eq!(package_name_from_spec("file:../local/pkg.tgz"), None);
+        assert_eq!(package_name_from_spec("link:../pkg"), None);
+        assert_eq!(package_name_from_spec("workspace:*"), None);
+        assert_eq!(package_name_from_spec("   "), None);
+    }
+
+    #[test]
+    fn fetch_failures_are_retryable_on_next_registry() {
+        assert!(is_registry_retryable("ERR_PNPM_FETCH_404 GET https://registry.npmmirror.com/x: Not Found"));
+        assert!(is_registry_retryable("connect ETIMEDOUT 1.2.3.4:443"));
+        assert!(is_registry_retryable("getaddrinfo EAI_AGAIN registry.npmmirror.com"));
+    }
+
+    #[test]
+    fn version_conflicts_are_not_retried() {
+        // 版本不兼容 / 构建失败：换仓库一样失败，直接返回原因更快。
+        assert!(!is_registry_retryable("peer dep 版本冲突：需要 dsh >= 4，当前 3.9"));
+        assert!(!is_registry_retryable("ERR_PNPM_BUILD_FAILED 构建脚本执行失败"));
+    }
+}

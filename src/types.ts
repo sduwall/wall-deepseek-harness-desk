@@ -6,6 +6,11 @@ export type Lang = "zh" | "en";
 
 export interface HarnessStatus {
   running: boolean;
+  /**
+   * 进程活着且 Web 服务真的可用。冷启动（构建 client bundles）期间为 false：
+   * 此时不能挂 Web UI，否者 iframe 会停在反代失败页面。
+   */
+  ready?: boolean;
   url?: string;
   pid?: number;
   port?: number;
@@ -38,6 +43,11 @@ export interface RuntimeStatus {
    * source 是 system，但内置确实没装，入口不能消失。
    */
   bundled_version?: string | null;
+  /**
+   * 内置 dsh 当前被选中的版本（多版本并存时由用户指定；未指定等于已装的最高版本）。
+   * source 为 bundled 时与 version 相同；选「系统 dsh」时它只表示内置那份选的是谁。
+   */
+  active_dsh_version?: string | null;
   /** 内置 dsh 的兼容区间（客户端维护）：安装与更新只会选这个区间内的版本 */
   bundled_compatible_line?: string | null;
   /** 兼容区间的版本下界，与 bundled_compatible_line 合起来才是完整口径 */
@@ -64,9 +74,55 @@ export interface AppUpdateStatus {
 
 export interface DshUpdateStatus {
   available?: boolean;
+  /** 内置已安装的最高版本（更新比较口径），不是当前生效版本 */
   current_version?: string;
+  /** 当前实际生效的 dsh 版本（探测得到），来源见 active_source */
+  active_version?: string;
+  active_source?: RuntimeSource;
   latest_version?: string;
   status?: string;
+}
+
+/** 内置 dsh 的一个已安装版本（runtime/dsh/<version>） */
+export interface DshVersionInfo {
+  version: string;
+  path: string;
+  /** 目录 mtime，秒级时间戳 */
+  installed_at?: number;
+  size_bytes: number;
+  /** 是否在客户端兼容区间内 */
+  compatible: boolean;
+  /** 是否当前被选中 */
+  active: boolean;
+}
+
+/**
+ * 本机「系统 / 自定义」来源里被发现的一份 dsh。
+ * 系统的 dsh 没有版本目录可枚举，版本靠 `--version` 探测，可能未知。
+ */
+export interface SystemDshVersionInfo {
+  version?: string;
+  /** 可执行文件（Windows 上是 .cmd 垫片）的绝对路径 */
+  path: string;
+  /** 来源标识：dsh_bin / npm_global / path / custom，前端负责翻译 */
+  origin: string;
+  active: boolean;
+  compatible: boolean;
+  /** 是否由用户在设置页手动添加（可移除）；自动探测的行不可移除 */
+  custom?: boolean;
+}
+
+/** npm 上可安装的 dsh 版本（供「安装到本地目录」下拉使用）。 */
+export interface DshVersionOption {
+  version: string;
+  /** 发布时间 ISO 字符串，可能为空 */
+  date?: string;
+  /** 预发布版本（alpha/beta/rc 等） */
+  prerelease: boolean;
+  /** dist-tags.latest 指向的版本 */
+  latest: boolean;
+  /** 是否在当前客户端兼容区间内；仅提示，不阻止安装 */
+  compatible: boolean;
 }
 
 export interface UpdateSourceView {
@@ -239,4 +295,123 @@ export interface InstallOutcome {
   installed: string | null;
   // 失败原因 / 附加说明；成功时为空。
   message: string | null;
+}
+
+/**
+ * npm 官方仓库的一条搜索结果（后端 `search_npm_packages` 返回值）。
+ *
+ * 只保留列表卡片需要的字段：registry 的原始对象带着完整 readme / 依赖树，
+ * 直接透给前端既大又没必要。
+ */
+export interface NpmPackageHit {
+  /** 包名，可能是 @scope/name。 */
+  name: string;
+  /** 该包当前最新版本（安装规格会拼成 name@version）。 */
+  version: string;
+  description: string;
+  /** 发布者用户名（registry publisher.username）。 */
+  author: string;
+  /** 该版本发布时间（ISO 字符串，可能为空）。 */
+  date: string;
+  keywords: string[];
+  npmUrl: string;
+  homepage: string;
+  repository: string;
+  /** 命中该结果的仓库：npmmirror（优先）/ npmjs（镜像搜不到时的兜底）。 */
+  source?: string;
+  /** 命中该结果的仓库根地址：安装时用它当首选 registry，保证从同一个源取包。 */
+  registryUrl?: string;
+}
+
+/**
+ * npm 仓库条目（插件中心「npm 搜索」按列表顺序逐个尝试）。
+ *
+ * 顺序即优先级：默认 `npmmirror` → `npm 官方`，用户可在设置里上下调整。
+ */
+export interface NpmRegistry {
+  /** 稳定标识；内置项为 `npmmirror` / `npmjs`，自定义项由后端生成。 */
+  id: string;
+  name: string;
+  /** registry 根地址，只有 scheme + host（可带端口），不带路径。 */
+  url: string;
+  enabled: boolean;
+  /** 内置项不可删除，只能禁用或调整顺序。 */
+  builtin: boolean;
+}
+
+/** npm 仓库配置（对应客户端 `npm.json`）。 */
+export interface NpmRegistryConfig {
+  registries: NpmRegistry[];
+}
+
+/** 管控端「共享给我的 + 我自己上传的」本地能力条目。 */
+export interface LocalCapabilityItem {
+  capUid: string;
+  capType: "PLUGIN" | "SKILL";
+  capName: string;
+  capVersion: string;
+  description: string;
+  ownerName: string;
+  ownerClientId: string;
+  sizeBytes: number;
+  checksum: string;
+  shareScope: "PRIVATE" | "SHARED";
+  createTime: string;
+  /** 命中方式：OWNER 表示自己上传；其余为共享主体类型（CLIENT / USER / GROUP / ROLE）。 */
+  matchedBy?: string;
+  downloadPath?: string;
+}
+
+/** `install_local_skill` / `install_local_skill_package` 的结果。 */
+export interface LocalSkillInstallResult {
+  name: string;
+  version: string | null;
+  root: string;
+  /** workspace=装进工作台技能目录，global=装进全局技能目录。 */
+  source?: "workspace" | "global" | string;
+  path: string;
+}
+/**
+ * 本机安装历史的一条记录（插件中心「安装记录」tab）。
+ *
+ * 数据来自客户端 `<App 数据目录>/install_history.json`，与是否成功上报管控端无关：
+ * 断网 / 未登录时也能看到「自己在这台机器上装过什么、从哪个仓库装、花了多久」。
+ */
+export interface InstallHistoryEntry {
+  /** 事件幂等键，同时用作列表 key。 */
+  id: string;
+  /** 能力编码（插件包名 / 技能名）。 */
+  capCode: string;
+  /** 展示名称；与 capCode 相同时列表不重复渲染。 */
+  capName?: string | null;
+  capKind: "PLUGIN" | "SKILL" | string;
+  /** LOCAL 本机安装 / CATALOG 目录安装。 */
+  capSource: string;
+  /** 1 安装 / 0 卸载。 */
+  action: number;
+  /** 1 成功 / 0 失败。 */
+  status: number;
+  version?: string | null;
+  /** 交给 pnpm 的原始依赖规格，如 `pkg@1.2.3`。 */
+  packageSpec?: string | null;
+  /** 实际取包的仓库根地址；走 profile 默认 .npmrc 时为空。 */
+  registryUrl?: string | null;
+  /** 本机实测安装耗时（毫秒）；卸载记录为空。 */
+  durationMs?: number | null;
+  /** 事件发生时刻 `yyyy-MM-dd HH:mm:ss`。 */
+  occurredAt: string;
+  profile: string;
+  /** 上报状态：synced 已上报 / pending 待补报 / failed 上报失败。 */
+  sync: "synced" | "pending" | "failed" | string;
+}
+
+/** 本地安装（插件/技能）的统一结果：失败也返回，便于面板内联提示。 */
+export interface LocalInstallOutcome {
+  ok: boolean;
+  name: string;
+  message?: string;
+  /** 是否已把安装包上传到管控端（上传按钮关闭 / 未登录时为 false）。 */
+  uploaded?: boolean;
+  /** 上传失败原因：本地安装成功但共享前置条件没达成的提示。 */
+  uploadError?: string;
 }

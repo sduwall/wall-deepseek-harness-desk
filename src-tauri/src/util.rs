@@ -176,7 +176,7 @@ pub(crate) fn safe_asset_filename(name: &str) -> String {
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| !name.is_empty())
-        .unwrap_or("DeepSeekHarnessDesk-update")
+        .unwrap_or("WallHarnessDesk-update")
         .to_string()
 }
 

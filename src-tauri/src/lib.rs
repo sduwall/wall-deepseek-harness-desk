@@ -1,5 +1,8 @@
 use crate::prelude::*;
 
+// 前端资源（dist/）由 tauri::generate_context! 在编译期内嵌进可执行文件：
+// 只跑 `pnpm build:ui` 而 rustc 没有重新编译本 crate 时，跑起来的仍是旧的
+// 内嵌资源（页面看起来「改了没生效」）。改完前端要确认 lib.rs 也被重编。
 mod prelude;
 pub mod config;
 pub mod models;
@@ -22,6 +25,9 @@ pub mod workspace;
 pub mod platform;
 mod tray;
 mod proxy;
+pub mod npm;
+pub mod report_queue;
+pub mod install_history;
 
 use crate::models::*;
 use crate::dsh::*;
@@ -101,6 +107,7 @@ pub fn run() {
         dsh_path: Arc::new(Mutex::new(None)),
         web_token: Arc::new(Mutex::new(None)),
         web_server_announced: Arc::new(AtomicBool::new(false)),
+        harness_ready: Arc::new(AtomicBool::new(false)),
         harness_epoch: Arc::new(AtomicU64::new(0)),
         logs: Arc::new(Mutex::new(VecDeque::new())),
         last_error: Arc::new(Mutex::new(None)),
@@ -126,6 +133,8 @@ pub fn run() {
         running_profile: Arc::new(Mutex::new(String::new())),
         active_workspace: Arc::new(Mutex::new(String::new())),
         last_profile_is_web: Arc::new(AtomicBool::new(true)),
+        runtime_broken: Arc::new(AtomicBool::new(false)),
+        hang_auto_fallback_used: Arc::new(AtomicBool::new(false)),
         last_stderr: Arc::new(Mutex::new(String::new())),
         app_start_time: Arc::new(std::sync::atomic::AtomicI64::new(
             std::time::SystemTime::now()
@@ -142,6 +151,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .setup(|app| {
             // 先把出网代理铺进环境变量：必须在 sso / 遥测 / 自动更新等任何出网
@@ -184,6 +194,8 @@ pub fn run() {
                     cloud::run_telemetry_session(app_handle).await;
                 });
             }
+            // 离线补报：管控端不可达期间积压的安装事件 / 安装包，联网后自动补报。
+            report_queue::spawn_flusher(app.handle().clone());
             Ok(())
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -195,6 +207,11 @@ pub fn run() {
             }
             "zoom-reset" => {
                 let _ = app.emit("zoom-reset", ());
+            }
+            // 菜单栏「设置…」（CmdOrCtrl+,）：前端监听 open-settings 打开设置面板。
+            "app-settings" => {
+                show_main_window(app);
+                let _ = app.emit("open-settings", ());
             }
             _ => {}
         })
@@ -244,8 +261,22 @@ pub fn run() {
             dsh::harness_status,
             runtime::runtime_status,
             runtime::install_runtime,
+            runtime::recover_system_runtime,
             runtime::get_runtime_preference,
             runtime::set_runtime_preference,
+            runtime::set_auto_fallback_on_broken,
+            runtime::set_auto_fallback_on_hang,
+            runtime::set_retry_on_startup_hang,
+            runtime::list_dsh_versions,
+            runtime::set_active_dsh_version,
+            runtime::list_system_dsh_versions,
+            runtime::set_system_dsh_path,
+            runtime::add_system_dsh_path,
+            runtime::remove_system_dsh_path,
+            runtime::install_system_dsh_to_dir,
+            runtime::select_dsh_runtime,
+            runtime::remove_dsh_version,
+            update::install_dsh_version,
             net::get_proxy_config,
             net::set_proxy_config,
             langfuse::get_langfuse_config,
@@ -289,6 +320,11 @@ pub fn run() {
             dsh::list_installed_skills,
             dsh::uninstall_plugin,
             dsh::install_plugin,
+            dsh::install_local_skill,
+            dsh::uninstall_local_skill,
+            dsh::install_local_skill_package,
+            dsh::stage_local_file,
+            dsh::stage_local_skill,
             dsh::delete_profile,
             workspace::materialize_workspace,
             workspace::workspace_patch_path,
@@ -320,6 +356,9 @@ pub fn run() {
             cloud::feedback_download_attachment,
             cloud::set_telemetry_enabled,
             cloud::set_session_report_enabled,
+            cloud::set_local_install_upload_enabled,
+            cloud::upload_local_capability,
+            cloud::download_local_capability,
             cloud::cloud_capability_get,
             cloud::cloud_capability_upload,
             cloud::cloud_notice_get,
@@ -330,6 +369,16 @@ pub fn run() {
             ui_policy::ui_policy,
             cloud::get_client_context,
             cloud::download_plugin,
+            npm::search_npm_packages,
+            npm::download_npm_package,
+            npm::get_npm_registry_config,
+            npm::set_npm_registry_config,
+            npm::reset_npm_registry_config,
+            npm::list_dsh_versions_for_install,
+            report_queue::pending_report_count,
+            report_queue::flush_pending_reports,
+            install_history::list_install_history,
+            install_history::clear_install_history,
             sync::config_sync_upload,
             sync::config_sync_download,
             sync::get_device_id,

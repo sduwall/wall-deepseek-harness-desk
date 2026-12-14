@@ -15,7 +15,7 @@ permissions:
 
 env:
   RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
-  RELEASE_NAME: DeepSeek Harness Desk ${{ inputs.release_tag || github.ref_name }}
+  RELEASE_NAME: Wall Harness Desk ${{ inputs.release_tag || github.ref_name }}
   RELEASE_BODY: |
     Tauri v2 desktop release.
 

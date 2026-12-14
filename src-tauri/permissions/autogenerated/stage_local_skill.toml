@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stage-local-skill"
+description = "Enables the stage_local_skill command without any pre-configured scope."
+commands.allow = ["stage_local_skill"]
+
+[[permission]]
+identifier = "deny-stage-local-skill"
+description = "Denies the stage_local_skill command without any pre-configured scope."
+commands.deny = ["stage_local_skill"]

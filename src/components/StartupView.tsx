@@ -71,8 +71,15 @@ export function StartupView() {
           ? t("runtime.customDsh")
           : t("runtime.systemDsh");
 
-  const startDisabled = state.busy || running;
-  const startText = state.busy ? busyLabel : running ? t("common.started") : t("common.start");
+  // 运行时切换的 stop→start 期间禁用手动启动，避免并发启动导致通知提前、状态竞争。
+  const startDisabled = state.busy || running || state.runtimeSwitching;
+  const startText = state.busy
+    ? busyLabel
+    : state.runtimeSwitching
+      ? t("common.starting")
+      : running
+        ? t("common.started")
+        : t("common.start");
 
   return (
     <>

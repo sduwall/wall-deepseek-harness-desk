@@ -51,3 +51,23 @@ build-release/
 
 # WorkBuddy
 .workbuddy/
+
+# 可选的离线内置运行时（scripts/bundle-runtime.mjs 生成，数百 MB，不入库、不随开源发布）
+src-tauri/resources/bundled-runtime/
+
+# 本地在线更新配置（可能含 Gitee/GitHub 私人令牌，仅保留 *.example.json 模板）
+update.json
+
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# TypeScript 增量构建信息
+*.tsbuildinfo
+
+# 测试覆盖率
+coverage/
+
+# Local AI agent instructions (machine-specific); kept locally, not published
+AGENTS.md

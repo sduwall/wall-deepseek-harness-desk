@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-install-local-skill-package"
+description = "Enables the install_local_skill_package command without any pre-configured scope."
+commands.allow = ["install_local_skill_package"]
+
+[[permission]]
+identifier = "deny-install-local-skill-package"
+description = "Denies the install_local_skill_package command without any pre-configured scope."
+commands.deny = ["install_local_skill_package"]

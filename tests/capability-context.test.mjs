@@ -150,7 +150,9 @@ expect(cloud.includes("pub detected_user_name: String"), "设置页拿不到自�
 // (app, code, kind, source, action, profile)：判据改为「函数收 profile 入参 + body 里
 // 真的上报 profile + 至少有一条 install(Action=1) 事件」，而不是锁死某一行调用签名，
 // 否则以后再加参数又会误报。
-const installEventCalls = dsh.match(/report_install_event\(&app,[\s\S]{0,140}?\)\.await;/g) ?? [];
+// 形参现已扩到 (app, code, kind, source, action, profile, capName, capVersion)，
+// 调用点改成多行排版，因此判据取「调用可跨行 + 其中至少一条 install(Action=1)」。
+const installEventCalls = dsh.match(/report_install_event\(\s*&app,[\s\S]{0,240}?\)\s*\.await;/g) ?? [];
 expect(
   dsh.includes('"profile": profile') &&
     /fn report_install_event\(\s*app: &AppHandle,[\s\S]{0,320}?profile: &str,/.test(dsh) &&

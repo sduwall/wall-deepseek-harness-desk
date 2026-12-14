@@ -1,8 +1,14 @@
 [package]
-name = "deepseek-harness-desk"
+name = "wall-deepseek-harness-desk"
 version = "0.0.6"
 description = "Cross-platform DeepSeek Harness desktop client"
-authors = ["DeepSeek Harness Desk contributors"]
+authors = ["sduwall"]
+license = "MIT"
+repository = "https://github.com/sduwall/wall-deepseek-harness-desk"
+homepage = "https://github.com/sduwall/wall-deepseek-harness-desk"
+documentation = "https://github.com/sduwall/wall-deepseek-harness-desk#readme"
+keywords = ["tauri", "deepseek", "dsh", "desktop", "harness"]
+categories = ["gui", "development-tools"]
 edition = "2021"
 
 [features]
@@ -19,13 +25,13 @@ name = "tauri_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 # 显式声明 bin 并关闭其 test harness：cargo test 默认会为 bin 额外生成一个
-# 测试 exe，它已通过 tauri-build 的 resource.lib 拿到 Common-Controls v6
-# manifest；若 build.rs 再用 rustc-link-arg-tests 给它塞一份 manifest 会触发
-# CVT1100「资源重复」。关闭 bin 的 test harness 后，rustc-link-arg-tests 只
-# 作用于 lib 的单元测试 exe（缺 manifest 才在加载期 0xc0000139 崩的那个）与
-# 显式 [[test]] 目标，互不冲突。对 `cargo build`/`tauri build` 正式构建零影响。
+# 测试 exe，而本项目测试都放在 lib 单测与 tests/ 集成测试中，bin 无需测试目标。
+# Windows 的 Common-Controls v6 manifest 由 tauri-build 生成的 resource.lib
+# （全局 rustc-link-arg）统一提供给所有 target；build.rs 不再额外注入
+# /MANIFESTINPUT，否则会与 resource.lib 内已编译的 RT_MANIFEST 重复，导致
+# CVT1100/LNK1123。对 `cargo build`/`tauri build` 正式构建零影响。
 [[bin]]
-name = "deepseek-harness-desk"
+name = "wall-deepseek-harness-desk"
 path = "src/main.rs"
 test = false
 
@@ -55,6 +61,7 @@ network-interface = "2"
 # ring 原生提供 AES_256_GCM（ring::aead）+ SystemRandom 随机数。
 ring = "0.17"
 base64 = "0.22"
+tauri-plugin-dialog = "2.9.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

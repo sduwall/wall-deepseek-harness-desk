@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reset-npm-registry-config"
+description = "Enables the reset_npm_registry_config command without any pre-configured scope."
+commands.allow = ["reset_npm_registry_config"]
+
+[[permission]]
+identifier = "deny-reset-npm-registry-config"
+description = "Denies the reset_npm_registry_config command without any pre-configured scope."
+commands.deny = ["reset_npm_registry_config"]

@@ -283,6 +283,26 @@ select:focus-visible {
   font-weight: 500;
 }
 
+/* 切换运行时要等后端写偏好并重启 Harness，期间按钮保持可读并显示转圈，
+   避免被通用 disabled 的 0.42 透明度盖得像没反应。 */
+.toolbar-button[aria-busy="true"] {
+  cursor: wait;
+  opacity: 1;
+  color: var(--accent);
+  border-color: rgba(0, 122, 255, 0.45);
+}
+
+.toolbar-button[aria-busy="true"]::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  margin-right: 6px;
+  border: 2px solid rgba(0, 122, 255, 0.25);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
+}
+
 .secondary-button:hover:not(:disabled),
 .toolbar-button:hover:not(:disabled) {
   border-color: rgba(0, 122, 255, 0.35);
@@ -2121,6 +2141,70 @@ button:disabled {
 .recipe-name-input:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+/* 设置 → 高级 → npm 仓库：一行一个仓库，右侧是排序/启停/删除。 */
+.npm-registry-row .npm-registry-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.npm-registry-badge {
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-style: normal;
+  color: var(--ink-soft, var(--ink));
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+}
+
+.npm-registry-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-soft, var(--ink));
+}
+
+.npm-registry-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.npm-registry-add input[type="text"] {
+  height: 30px;
+  min-width: 150px;
+  padding: 0 10px;
+  color: var(--ink);
+  background: var(--window);
+  border: 1px solid var(--separator);
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.npm-registry-add input[type="text"]:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* 插件中心 npm 搜索：输入框占满一行，按钮靠右，回车即可搜索。 */
+.npm-search-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 10px 0 4px;
+}
+
+.npm-search-bar .recipe-name-input {
+  flex: 1;
+  min-width: 0;
 }
 
 .bundle-list {
@@ -4272,3 +4356,658 @@ button:disabled {
   pointer-events: none;
 }
 .feedback-followup { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--separator); }
+
+/* ===== 插件中心：tab 条与面板内版式基线 =====
+   五个 tab 之后 tab 条已经很挤，所以这里收紧按钮内边距并禁止拉伸（flex: 0 0 auto），
+   右侧那句 profile 提示允许收缩省略，不再把 tab 条顶成两行。 */
+.plugin-center-tabs {
+  gap: 10px;
+}
+.plugin-center-tabs .cap-seg {
+  flex: 0 0 auto;
+}
+.plugin-center-tabs .cap-seg-btn {
+  padding: 5px 11px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.plugin-center-tabs .recipe-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 面板内的 h2/h3 是「区块标题」而不是页面标题：浏览器默认 24px + 大行距会把
+   内容撑得很散（本地安装 tab 之前就是这个观感）。统一压到 13px。 */
+.plugin-center-body h2,
+.plugin-body h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+}
+.plugin-center-body h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+}
+/* recipe-intro 原本是配方广场整页用的（左右各 22px 内边距），
+   放进插件中心会和 tab 条重复缩进，这里只在面板内归零，配方广场不受影响。 */
+.plugin-center-body .recipe-intro {
+  padding: 0 22px 10px;
+}
+.plugin-center-body .recipe-intro p:last-child {
+  margin-bottom: 0;
+}
+
+/* ===== 本地安装 tab：两张入口卡 + 共享列表 =====
+   这两块的 class 之前一直没有样式（h3 走浏览器默认、按钮只有 compact-button 没有
+   基础按钮类），所以看起来是「一堆裸元素堆在页面上」。 */
+.local-capability {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 22px 28px;
+}
+.local-capability .recipe-intro {
+  padding: 0;
+}
+.local-install-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+.local-install-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--separator-light);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.local-install-card h3 {
+  margin: 0;
+}
+.local-install-card .setting-note {
+  margin: 0;
+  flex: 1 1 auto;
+}
+.local-shared-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 2px;
+}
+.local-shared-head h3 {
+  margin: 0;
+}
+.local-capability .recipe-grid {
+  padding: 8px 0 0;
+}
+.local-capability .setting-note {
+  margin: 0;
+}
+
+/* ===== 安装记录 tab：对齐成表，而不是一行一卡片 =====
+   一眼要比的是「这次比上次慢多少 / 从哪个源取的」，同一列上下对齐才有可比性。 */
+.history-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 22px 28px;
+}
+.history-intro {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.history-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.history-toolbar .cap-seg-btn {
+  padding: 4px 10px;
+  font-size: 11px;
+}
+.history-count {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.history-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.history-confirm-text {
+  font-size: 11px;
+  color: var(--muted);
+}
+.history-state {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.history-state.danger {
+  color: var(--danger);
+}
+/* 窄窗口时不压缩列宽，整块横向滚动，避免「仓库」列被挤成一串省略号。 */
+.history-table-scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.history-table {
+  min-width: 720px;
+  border: 1px solid var(--separator-light);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.history-tr {
+  display: grid;
+  grid-template-columns: 140px 60px minmax(160px, 1.3fr) 72px minmax(200px, 2fr) 86px 72px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--separator-light);
+  font-size: 12px;
+  color: var(--ink);
+}
+.history-tr:first-child {
+  border-top: none;
+}
+.history-tr:not(.history-th):hover {
+  background: rgba(0, 122, 255, 0.05);
+}
+.history-th {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  background: var(--group);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.history-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.history-action {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--separator);
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--muted);
+}
+.history-action.install {
+  color: var(--green);
+  border-color: rgba(36, 138, 61, 0.38);
+}
+.history-action.uninstall {
+  color: var(--danger);
+  border-color: rgba(201, 52, 62, 0.38);
+}
+.history-cap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.history-cap-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.history-cap-meta {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.history-version {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.history-registry {
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.history-registry.muted {
+  color: var(--muted);
+}
+.history-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.history-slow {
+  color: #a16207;
+  font-weight: 600;
+}
+.history-sync {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+.history-sync.ok {
+  color: var(--green);
+  border-color: rgba(36, 138, 61, 0.35);
+}
+.history-sync.warn {
+  color: #a16207;
+  border-color: rgba(161, 98, 7, 0.35);
+}
+.history-sync.danger {
+  color: var(--danger);
+  border-color: rgba(201, 52, 62, 0.35);
+}
+.history-footnote {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+/* 收尾微调：tab 条右侧说明右对齐，表头与数据行拉开层次（深色下 --group 与卡片同色）。 */
+.plugin-center-tabs .recipe-note {
+  margin-left: auto;
+}
+.history-th {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  border-bottom: 1px solid var(--separator-light);
+}
+.history-th + .history-tr {
+  border-top: none;
+}
+
+/* ===== 插件中心：边界口径对齐配方广场 =====
+   配方广场的约定是「铺满整窗 + 左右各 22px 内缩」（.recipe-intro padding:16px 22px 4px、
+   .recipe-load-error margin:8px 22px）。插件中心之前把标题 / tab 条 / 内容收进居中的固定栏目，
+   左边界比其他面板内缩一大截，两个面板来回切就看出不统一。这里撤掉全部居中与限宽，
+   统一按 22px 内缩铺满，标题、tab、说明、表格、搜索栏左边界完全落在同一条竖线上。 */
+#plugins-panel .panel-heading,
+#plugins-panel .plugin-center-tabs,
+#plugins-panel .plugin-center-body > * {
+  width: auto;
+  max-width: none;
+  margin-left: 0;
+  margin-right: 0;
+}
+.plugin-center-body .recipe-intro,
+.plugin-center-body .plugins-intro {
+  max-width: none;
+}
+.history-panel {
+  max-width: none;
+}
+
+/* 搜索栏：吃与说明文字相同的 22px 内缩，输入框本身仍限 560px，
+   「搜索」按钮紧跟其后，不会漂到窗口另一侧。 */
+#plugins-panel .plugin-center-body .npm-search-bar {
+  max-width: none;
+  margin: 10px 0 4px;
+  padding: 0 22px;
+}
+#plugins-panel .plugin-center-body .npm-search-bar .recipe-name-input {
+  flex: 0 1 560px;
+  max-width: 560px;
+}
+
+/* ===== 内置 dsh 版本列表（设置 → 高级 → 运行环境）=====
+   多版本并存后这里要一眼看出「用哪一份、各占多大」，做成行式列表而不是下拉：
+   下拉里塞不下体积与安装时间，也表达不了「当前使用」这个状态。 */
+/* 这一行必须允许换行：.setting-row 默认是一行两列（说明在左、控件在右），
+   列表挤在右侧只剩四百来像素，版本号会被折成两行、体积被裁成省略号。
+   让列表单独占满整行，说明在上、版本行在下。 */
+.setting-row.dsh-version-row {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+.setting-row.dsh-version-row > span,
+.setting-row.dsh-version-row > .dsh-version-list,
+.setting-row.dsh-version-row > .dsh-version-empty,
+.setting-row.dsh-version-row > .dsh-version-single,
+.setting-row.dsh-version-row > .dsh-version-follow {
+  flex: 1 1 100%;
+  max-width: 100%;
+}
+
+.dsh-version-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.dsh-version-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--separator-light);
+  border-radius: 8px;
+  background: var(--surface);
+  /* 长路径不得把整行撑宽：允许收缩，路径在 .dsh-version-path 内省略，
+     右侧操作区始终保留可见。 */
+  min-width: 0;
+  max-width: 100%;
+}
+.dsh-version-item.active {
+  border-color: rgba(0, 122, 255, 0.45);
+  background: rgba(0, 122, 255, 0.06);
+}
+.dsh-version-main {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+}
+.dsh-version-main strong {
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.dsh-version-meta {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 系统 dsh 的差异主要落在路径上（同版本可能装了两处），用等宽字体便于逐字对比。 */
+.dsh-version-path {
+  /* 占据版本号/标记之外的剩余空间并省略，避免把「使用/删除」挤出卡片。 */
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+}
+.dsh-version-hint {
+  flex: 1 1 100%;
+  margin: 0;
+}
+/* 合并成一张列表后，用分组小标题区分「内置 / 系统」，别让两段行混在一起。 */
+.dsh-version-group {
+  flex: 1 1 100%;
+  margin: 4px 0 -2px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.dsh-version-flag {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(0, 122, 255, 0.35);
+  font-size: 11px;
+  font-style: normal;
+  line-height: 16px;
+  color: var(--accent, #007aff);
+}
+.dsh-version-flag.warn {
+  color: var(--danger);
+  border-color: rgba(201, 52, 62, 0.38);
+}
+.dsh-version-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+.dsh-version-empty,
+.dsh-version-single {
+  margin: 2px 0 0;
+}
+.dsh-version-follow {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+/* 手动添加系统 dsh 路径：输入框 + 按钮同一行，空间不足时输入框收缩。 */
+.dsh-path-add {
+  display: flex;
+  flex: 1 1 100%;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+.dsh-path-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  background: var(--control);
+  color: var(--ink);
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.dsh-path-input:focus {
+  outline: none;
+  border-color: rgba(0, 122, 255, 0.5);
+}
+.dsh-path-input:disabled {
+  opacity: 0.5;
+}
+.dsh-path-add-hint {
+  flex: 1 1 100%;
+  margin: -2px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.dsh-install {
+  flex: 1 1 100%;
+  margin-top: 2px;
+}
+.dsh-install-panel {
+  margin-top: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--control);
+}
+.dsh-install-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.dsh-install-row label {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.dsh-install-select {
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--separator);
+  border-radius: 6px;
+  background: var(--control);
+  color: var(--ink);
+  font-size: 12px;
+}
+.dsh-install-select:focus {
+  outline: none;
+  border-color: rgba(0, 122, 255, 0.5);
+}
+.dsh-install-select:disabled {
+  opacity: 0.5;
+}
+.dsh-install-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dsh-install-progress {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
+  word-break: break-all;
+}
+.dsh-install-warning {
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.dsh-install-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.dsh-install-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+@media (max-width: 640px) {
+  .dsh-install-row {
+    grid-template-columns: 1fr;
+  }
+  /* 极窄窗口：版本信息占满一行，操作按钮换到下一行右对齐，避免被挤出。 */
+  .dsh-version-item {
+    flex-wrap: wrap;
+  }
+  .dsh-version-main {
+    flex: 1 1 100%;
+  }
+  .dsh-version-actions {
+    margin-left: auto;
+  }
+}
+
+/* 运行时来源：自动策略 / 内置 / 系统 三张分区卡片 */
+.setting-row.dsh-version-row {
+  row-gap: 12px;
+  padding: 14px 16px;
+}
+.setting-row.dsh-version-row:hover {
+  background: transparent;
+}
+.runtime-card {
+  flex: 1 1 100%;
+  /* 关键：flex 子项默认 min-width:auto，超长不可断路径会把卡片撑出横向溢出，
+     导致右侧「使用/删除」按钮被挤出可视区。允许收缩到容器宽度，内部再省略。 */
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--separator-light);
+  border-radius: 10px;
+  background: transparent;
+}
+.runtime-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  min-width: 0;
+}
+.runtime-card-head > strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.runtime-card-titles {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+.runtime-card-titles strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.runtime-card-titles small {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.runtime-card-action {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+/* 切换运行时期间的全局进度条：明确告知「仍在重启、已用多久」，避免误以为卡死。 */
+.runtime-switch-banner {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent, #007aff) 35%, transparent);
+  background: color-mix(in srgb, var(--accent, #007aff) 10%, transparent);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.runtime-switch-banner .runtime-switch-bg {
+  flex: 1 1 100%;
+  color: var(--muted);
+  font-size: 11px;
+}
+.runtime-switch-spinner {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, var(--accent, #007aff) 30%, transparent);
+  border-top-color: var(--accent, #007aff);
+  border-radius: 50%;
+  animation: runtime-switch-spin 0.8s linear infinite;
+}
+@keyframes runtime-switch-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.runtime-card .dsh-version-list {
+  margin-top: 2px;
+}
+.runtime-install-panel {
+  margin-top: 2px;
+}

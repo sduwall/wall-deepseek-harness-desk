@@ -1,8 +1,8 @@
-# DeepSeek Harness Desk · 小红书推广文案（谦逊版）
+# Wall Harness Desk · 小红书推广文案（谦逊版）
 
 > ⚠️ 历史文案：本文案撰写于 v0.2.26 时代，当时应用为原生 SwiftUI macOS 客户端。当前版本已迁移至 Tauri v2 跨平台架构（支持 macOS / Windows / Linux），部分描述（如"原生 SwiftUI"、"macOS 14+"）仅适用于旧版本。
 
-> 项目：DeepSeek Harness Desk v0.2.26（原生 SwiftUI macOS 客户端，承载官方 DeepSeek Harness Web UI）
+> 项目：Wall Harness Desk v0.2.26（原生 SwiftUI macOS 客户端，承载官方 DeepSeek Harness Web UI）
 > 封面图：`xiaohongshu-cover-v0.2.10.png`
 
 ---
@@ -18,7 +18,7 @@
 
 ## 正文
 
-最近自己折腾了个小项目，分享给同样用 Mac、又不想碰命令行的小伙伴——**DeepSeek Harness Desk**。
+最近自己折腾了个小项目，分享给同样用 Mac、又不想碰命令行的小伙伴——**Wall Harness Desk**。
 它就是一个很简单的 SwiftUI 桌面客户端，负责把官方的 DeepSeek Harness Web UI 装进一个原生窗口里跑起来。能力有限，做得比较粗糙，还在慢慢改。
 
 几个我觉得还算实用的点：

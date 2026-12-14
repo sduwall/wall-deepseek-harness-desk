@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stage-local-file"
+description = "Enables the stage_local_file command without any pre-configured scope."
+commands.allow = ["stage_local_file"]
+
+[[permission]]
+identifier = "deny-stage-local-file"
+description = "Denies the stage_local_file command without any pre-configured scope."
+commands.deny = ["stage_local_file"]

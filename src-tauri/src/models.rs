@@ -35,6 +35,10 @@ pub(crate) struct HarnessState {
     // 不会输出。结合"端口是否实际监听"一起在宽限时间后判定"非 Web profile"
     // 并快速失败，避免空转。
     pub(crate) web_server_announced: Arc<AtomicBool>,
+    // dsh 是否已经**真的能用**（打印了 `dsh web:` 行，且鉴权探活通过）。
+    // 进程存活 ≠ 就绪：冷启动要先建 client bundles，这期间端口还没起，界面若提前
+    // 挂 iframe 只会停在「反代 dsh 失败」。前端据此区分「启动中」与「运行中」。
+    pub(crate) harness_ready: Arc<AtomicBool>,
     // 启动代际计数器：每次启动 dsh 递增。stdout 令牌读取线程只在自己所属代际有效，
     // 防止被强杀进程遗留的读取线程在管道关闭前延迟 flush 旧 token / 旧端口，污染新进程
     // 的 web_token / web_server_announced / 端口状态（表现为自动重启后探活拿到旧 token
@@ -84,6 +88,15 @@ pub(crate) struct HarnessState {
     // 当检测到 dsh 因 `unknown option '--port'` 立即退出（CLI 型 profile）时置为 false，
     // 崩溃自愈守护据此跳过自愈（CLI 型被本应用优雅停止不算崩溃）。
     pub(crate) last_profile_is_web: Arc<AtomicBool>,
+    // 本轮退出是否由「系统/自定义 dsh 明确损坏」导致（入口模块缺失、shim 失效、
+    // 无法执行）。与普通崩溃不同：退避重启或安全模式都救不了损坏的运行时，崩溃
+    // 自愈守护据此熔断，改由自动恢复流程持久化切到 auto 并安装可用运行时。
+    // 每次启动尝试开始时清零，命中损坏时置位，恢复成功（running）后由守护/启动复位。
+    pub(crate) runtime_broken: Arc<AtomicBool>,
+    // 本次应用会话内，系统/自定义 dsh「进程存活但静默不就绪」（端口无任何响应、未输出
+    // `dsh web:`，超过静默宽限）已自动回退过一次。仅内存态、不持久化；用户手动重新
+    // 选择系统来源时复位。用于阻断「超时→自动切 auto→仍超时→再自动切」的反复循环。
+    pub(crate) hang_auto_fallback_used: Arc<AtomicBool>,
     // 最近一次启动 dsh 的 stderr 累积文本；用于启动时实时判断 profile 类型
     // （CLI 型会打印 `unknown option '--port'`）。每次启动前清空。
     pub(crate) last_stderr: Arc<Mutex<String>>,
@@ -123,6 +136,8 @@ pub(crate) struct HarnessLog {
 #[derive(Serialize, Clone, Debug)]
 pub(crate) struct HarnessStatus {
     pub(crate) running: bool,
+    /// 进程活着但还没就绪时为 false（冷启动构建 client bundles 阶段）。
+    pub(crate) ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,8 +174,13 @@ pub(crate) struct RuntimeStatus {
     /// 已安装的内置 dsh 版本（与当前生效来源无关），未安装时为空。
     /// 「安装内置 dsh」入口据此判断是否需要安装 —— 系统 PATH / DSH_BIN 里有 dsh
     /// 并不代表内置已安装，用 source 判断会让入口在只有系统 dsh 的机器上消失。
+    /// 多版本并存时这里取「已装的最高版本」，仅作「内置已装」的判据与更新比较基准。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bundled_version: Option<String>,
+    /// 内置 dsh 当前被选中的版本（多版本并存时由用户指定，未指定则等于最高版本）。
+    /// source 为 bundled 时 `version` 与它一致；system/custom 时它只表示「内置那份选的是谁」。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) active_dsh_version: Option<String>,
     /// 内置 dsh 的兼容区间（由客户端维护，见 config.rs）：前端在「安装内置 dsh」
     /// 旁边直接告诉用户能装哪些版本，而不是等装完才发现版本不对。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,6 +195,50 @@ pub(crate) struct RuntimeStatus {
     pub(crate) installing: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) message: String,
+}
+
+/// 内置 dsh 的一个已安装版本（`<runtime>/dsh/<version>/` 目录）。
+///
+/// 目录天然按版本并列，因此多份可以同时存在；「用哪一份」由
+/// `runtime-preference.json` 的 `dsh_version` 决定，未指定时取最高版本。
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct DshVersionInfo {
+    pub(crate) version: String,
+    /// 版本目录的绝对路径，便于「打开目录」与排查。
+    pub(crate) path: String,
+    /// 目录 mtime（秒级），前端格式化成本地时间。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) installed_at: Option<i64>,
+    /// 目录占用字节数（递归求和；前端显示成 MB）。
+    pub(crate) size_bytes: u64,
+    /// 是否在客户端兼容区间内（区间外的版本能装不能选）。
+    pub(crate) compatible: bool,
+    /// 是否是当前被选中的那一份。
+    pub(crate) active: bool,
+}
+
+
+/// 本机「系统 / 自定义」来源里被发现的一份 dsh。
+///
+/// 系统的 dsh 不像内置那份有 `runtime/dsh/<version>` 目录可枚举，只能从
+/// DSH_BIN、PATH 与 npm 全局目录里找可执行文件再探测版本，因此版本可能未知。
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct SystemDshVersionInfo {
+    /// 探测到的版本号；`.cmd` 垫片或 probe 失败时为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) version: Option<String>,
+    /// 可执行文件（Windows 上是 `.cmd` 垫片）的绝对路径。
+    pub(crate) path: String,
+    /// 展示用的来源描述：`DSH_BIN`、`npm 全局`、`PATH`、`custom`（手动添加）。
+    pub(crate) origin: String,
+    /// 是否是当前实际在用的那一份（偏好里选中的，或按优先级命中的）。
+    pub(crate) active: bool,
+    /// 是否在客户端兼容区间内。
+    pub(crate) compatible: bool,
+    /// 是否由用户在设置页手动添加（区别于 DSH_BIN / PATH 自动探测）。
+    /// 手动添加的行允许移除；自动探测的行只能选择，不能删除系统环境里的文件。
+    #[serde(default)]
+    pub(crate) custom: bool,
 }
 
 /// 运行时来源：决定启动页该显示「内置」还是「系统 / 自定义」。
@@ -237,10 +301,79 @@ pub(crate) struct ProxyConfig {
 }
 
 
+/// npm 仓库条目（插件中心「npm 搜索」按顺序逐个尝试）。
+///
+/// 顺序即优先级：用户可以在 设置 → 高级 → npm 仓库 里上下调整，
+/// 搜索与 tarball 下载都按同一份顺序走，避免「镜像搜到、官网下载」的不一致。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NpmRegistry {
+    /// 稳定标识：内置项为 `npmmirror` / `npmjs`，自定义项由后端生成。
+    pub(crate) id: String,
+    /// 展示名（默认值即 registry 域名，用户可改）。
+    pub(crate) name: String,
+    /// registry 根地址，只存 scheme + host（可带端口），不带路径/查询。
+    pub(crate) url: String,
+    /// 关掉即跳过该仓库，但仍保留在列表里，方便随时恢复。
+    #[serde(default = "default_registry_enabled")]
+    pub(crate) enabled: bool,
+    /// 内置项不允许删除（只能禁用/排序）。
+    #[serde(default)]
+    pub(crate) builtin: bool,
+}
+
+
+fn default_registry_enabled() -> bool {
+    true
+}
+
+
+/// npm 仓库配置（`npm.json`）。默认就是产品口径：npmmirror 优先、npm 官方兜底。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NpmRegistryConfig {
+    pub(crate) registries: Vec<NpmRegistry>,
+}
+
+
+impl Default for NpmRegistryConfig {
+    fn default() -> Self {
+        Self {
+            registries: vec![
+                NpmRegistry {
+                    id: "npmmirror".to_string(),
+                    name: "npmmirror".to_string(),
+                    url: "https://registry.npmmirror.com".to_string(),
+                    enabled: true,
+                    builtin: true,
+                },
+                NpmRegistry {
+                    id: "npmjs".to_string(),
+                    name: "npm 官方".to_string(),
+                    url: "https://registry.npmjs.org".to_string(),
+                    enabled: true,
+                    builtin: true,
+                },
+            ],
+        }
+    }
+}
+
+
 #[derive(Serialize, Clone, Debug)]
 pub(crate) struct DshUpdateStatus {
+    /// 内置 dsh 是否已安装（与当前运行的是不是它无关）。
     pub(crate) managed: bool,
+    /// 内置已安装的最高版本：更新比较与「内置已装」判据都用它。
+    /// 注意它**不是**当前生效版本 —— 用户可能选了系统 dsh 或锁定了某个内置版本。
     pub(crate) current_version: Option<String>,
+    /// 当前实际生效的 dsh 版本（由命令行探测得到），来源见 active_source。
+    /// 之前前端拿 current_version 当「当前生效版本」显示，选「系统 dsh」时会谎报成内置版本。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) active_version: Option<String>,
+    /// 当前实际生效的 dsh 来源：bundled / system / custom。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) active_source: Option<RuntimeSource>,
     pub(crate) latest_version: Option<String>,
     pub(crate) available: bool,
     pub(crate) status: String,

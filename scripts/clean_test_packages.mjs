@@ -75,7 +75,7 @@ function moveToLinuxTrash(source) {
 }
 
 function moveToRecoverableFallback(source) {
-  const fallbackDirectory = path.join(os.tmpdir(), "DeepSeekHarnessDesk-Trash");
+  const fallbackDirectory = path.join(os.tmpdir(), "WallHarnessDesk-Trash");
   fs.mkdirSync(fallbackDirectory, { recursive: true });
   const target = uniquePath(fallbackDirectory, path.basename(source));
   try {

@@ -27,4 +27,4 @@ assert.match(
   "the custom WebKit configuration must be applied to the main window",
 );
 
-console.log("✓ macOS WebKit process label is configured as DeepSeek Harness Desk");
+console.log("✓ macOS WebKit process label is configured as Wall Harness Desk");

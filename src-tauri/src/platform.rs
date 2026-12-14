@@ -109,7 +109,7 @@ pub(crate) fn macos_launchctl_run(args: &[&str]) {
 /// silently fall back to keep dev machines on older SDKs working.
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_launchctl_load(plist: &Path) {
-    let label = "com.deepseek.harnessdesk";
+    let label = "com.sduwall.wall-deepseek-harness-desk";
     let plist_arg = plist.to_string_lossy().into_owned();
     if let Some(domain) = macos_launchctl_uid() {
         macos_launchctl_run(&["bootout", &format!("{domain}/{label}")]);
@@ -131,7 +131,7 @@ pub(crate) fn macos_launchctl_load(plist: &Path) {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_launchctl_unload(plist: &Path) {
-    let label = "com.deepseek.harnessdesk";
+    let label = "com.sduwall.wall-deepseek-harness-desk";
     let plist_arg = plist.to_string_lossy().into_owned();
     if let Some(domain) = macos_launchctl_uid() {
         macos_launchctl_run(&["bootout", &format!("{domain}/{label}")]);
@@ -148,7 +148,7 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
     {
         let home = home_directory().ok_or("无法确定用户目录。")?;
         let agents = home.join("Library/LaunchAgents");
-        let plist = agents.join("com.deepseek.harnessdesk.plist");
+        let plist = agents.join("com.sduwall.wall-deepseek-harness-desk.plist");
 
         // Prefer launching the .app bundle via /usr/bin/open so launchd
         // honours the LSUIElement / activation policy the bundle declares.
@@ -157,7 +157,7 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
         let launcher = macos_login_launcher(&executable)
             .ok_or("无法定位 macOS 应用包，登录启动暂不可用。")?;
 
-        let logs_dir = home.join("Library/Logs").join("DeepSeek Harness Desk");
+        let logs_dir = home.join("Library/Logs").join("Wall Harness Desk");
         let _ = fs::create_dir_all(&logs_dir);
         let agent_log = logs_dir.join("launchagent.log");
 
@@ -165,7 +165,7 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
             fs::create_dir_all(&agents)
                 .map_err(|error| format!("创建登录启动目录失败：{error}"))?;
             let contents = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>com.deepseek.harnessdesk</string><key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>{}</string><string>--args</string><string>--launch-at-login</string></array><key>RunAtLoad</key><true/><key>LimitLoadToSessionType</key><string>Aqua</string><key>AssociatedBundleIdentifiers</key><array><string>com.deepseek.harnessdesk</string></array><key>StandardOutPath</key><string>{}</string><key>StandardErrorPath</key><string>{}</string></dict></plist>\n",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>com.sduwall.wall-deepseek-harness-desk</string><key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>{}</string><string>--args</string><string>--launch-at-login</string></array><key>RunAtLoad</key><true/><key>LimitLoadToSessionType</key><string>Aqua</string><key>AssociatedBundleIdentifiers</key><array><string>com.sduwall.wall-deepseek-harness-desk</string></array><key>StandardOutPath</key><string>{}</string><key>StandardErrorPath</key><string>{}</string></dict></plist>\n",
                 xml_escape(&launcher.to_string_lossy()),
                 xml_escape(&agent_log.to_string_lossy()),
                 xml_escape(&agent_log.to_string_lossy()),
@@ -193,7 +193,7 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
                     "ADD",
                     key,
                     "/V",
-                    "DeepSeekHarnessDesk",
+                    "WallHarnessDesk",
                     "/T",
                     "REG_SZ",
                     "/D",
@@ -213,7 +213,7 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
         } else {
             let mut reg_cmd = hidden_command("reg.exe");
             reg_cmd
-                .args(["DELETE", key, "/V", "DeepSeekHarnessDesk", "/F"])
+                .args(["DELETE", key, "/V", "WallHarnessDesk", "/F"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
@@ -232,7 +232,7 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
     {
         let home = home_directory().ok_or("无法确定用户目录。")?;
         let autostart = home.join(".config/autostart");
-        let desktop = autostart.join("deepseek-harness-desk.desktop");
+        let desktop = autostart.join("wall-deepseek-harness-desk.desktop");
         if enabled {
             fs::create_dir_all(&autostart)
                 .map_err(|error| format!("创建登录启动目录失败：{error}"))?;

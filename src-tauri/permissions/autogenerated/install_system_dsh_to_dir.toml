@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-install-system-dsh-to-dir"
+description = "Enables the install_system_dsh_to_dir command without any pre-configured scope."
+commands.allow = ["install_system_dsh_to_dir"]
+
+[[permission]]
+identifier = "deny-install-system-dsh-to-dir"
+description = "Denies the install_system_dsh_to_dir command without any pre-configured scope."
+commands.deny = ["install_system_dsh_to_dir"]

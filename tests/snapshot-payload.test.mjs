@@ -76,7 +76,7 @@ if (semverLiteral && nonVersionLiteral) {
     ["~0.2.0-rc.2", "0.2.0-rc.2"],
     ["v2.3.4+build.5", "2.3.4+build.5"],
     ["link:/c/my_workspace/dsh-plugins-public/dsh-wall-mcp-manager", undefined],
-    ["file:C:/Users/walls/plugin_cache/lodash-4.17.21.tgz", undefined],
+    ["file:C:/Users/tester/plugin_cache/lodash-4.17.21.tgz", undefined],
     ["workspace:*", undefined],
     ["git+https://github.com/sduwall/plugin.git", undefined],
     [null, undefined],

@@ -267,12 +267,12 @@ pub(crate) const DSH_COMPATIBLE_LINE: &str = "0.2.x";
 pub(crate) const DSH_PACKAGE: &str = "@deepseek-ai/dsh";
 
 /// 自定义更新源配置文件名，位于 App 数据目录
-/// （Windows: %APPDATA%\com.deepseek.harnessdesk\update.json）。
+/// （Windows: %APPDATA%\com.sduwall.wall-deepseek-harness-desk\update.json）。
 /// 存在且可解析时才检查 App 更新；不存在时完全跳过，永远不会请求上游仓库。
 pub(crate) const UPDATE_SOURCE_CONFIG_FILE: &str = "update.json";
 
 /// 客户端出网代理配置文件名，位于 App 数据目录
-/// （Windows: %APPDATA%\com.deepseek.harnessdesk\proxy.json）。
+/// （Windows: %APPDATA%\com.sduwall.wall-deepseek-harness-desk\proxy.json）。
 pub(crate) const PROXY_CONFIG_FILE: &str = "proxy.json";
 
 /// 走代理时永远直连的地址：本机 dsh / 管控端 / WebView 反向代理都在这里，

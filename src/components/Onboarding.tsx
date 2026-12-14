@@ -57,12 +57,14 @@ export function Onboarding() {
         ? `v${runtime.version || "?"}${source ? ` · ${source}` : ""}`
         : en ? "not installed" : "未安装";
 
-    const conversation: LiveStatus = state.status?.running
+    // 「运行中」只在 Web 服务真的可用时才说：冷启动期间进程虽已拉起但还连不上端口，
+    // 报「运行中」会让用户以为可以用了。
+    const conversation: LiveStatus = state.status?.running && state.status.ready !== false
       ? {
           tone: "ok",
           text: `${en ? "running" : "运行中"}${state.status.port ? ` · :${state.status.port}` : ""}`,
         }
-      : state.phase === "starting"
+      : state.status?.running || state.phase === "starting"
         ? { tone: "warn", text: en ? "starting…" : "启动中…" }
         : { tone: "idle", text: en ? "stopped" : "已停止" };
 

@@ -54,7 +54,7 @@ echo
 
 # ---------- 2. 找 launch token ----------
 echo "[2] 从 App 日志里找 launch token"
-LOGDIR="$HOME/Library/Logs/DeepSeek Harness Desk"
+LOGDIR="$HOME/Library/Logs/Wall Harness Desk"
 TOKEN=""
 if [ -d "$LOGDIR" ]; then
   TOKEN=$(grep -rhoE 'token=[A-Za-z0-9_-]{16,}' "$LOGDIR" 2>/dev/null | tail -1 | sed 's/.*token=//')

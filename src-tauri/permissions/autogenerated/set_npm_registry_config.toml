@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-npm-registry-config"
+description = "Enables the set_npm_registry_config command without any pre-configured scope."
+commands.allow = ["set_npm_registry_config"]
+
+[[permission]]
+identifier = "deny-set-npm-registry-config"
+description = "Denies the set_npm_registry_config command without any pre-configured scope."
+commands.deny = ["set_npm_registry_config"]
