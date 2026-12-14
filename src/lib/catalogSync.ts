@@ -281,7 +281,7 @@ async function connect(): Promise<void> {
         connect: {
           token: token.token,
           name: "wall-harness-desk",
-          version: "0.0.6",
+          version: "0.0.7",
         },
       }));
       // token 的 channels claim 会让 Centrifugo 在连接时自动订阅，无需再发 subscribe。

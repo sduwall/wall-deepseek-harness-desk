@@ -1,6 +1,6 @@
 [package]
 name = "wall-deepseek-harness-desk"
-version = "0.0.6"
+version = "0.0.7"
 description = "Cross-platform DeepSeek Harness desktop client"
 authors = ["sduwall"]
 license = "MIT"

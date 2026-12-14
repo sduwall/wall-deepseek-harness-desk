@@ -4782,7 +4782,7 @@ dependencies = [
 
 [[package]]
 name = "wall-deepseek-harness-desk"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "axum",
  "base64 0.22.1",

@@ -3,12 +3,12 @@
 English · [简体中文](README.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.0.6-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.0.7-blue.svg)](package.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#)
 
 Wall Harness Desk is a cross-platform desktop client built with **Tauri v2**. It uses Rust, WebView and native OS capabilities and supports macOS, Windows and Linux.
 
-Current version: 0.0.6. Source code and installers are maintained equally on **GitHub** and **Gitee**:
+Current version: 0.0.7. Source code and installers are maintained equally on **GitHub** and **Gitee**:
 
 - GitHub: <https://github.com/sduwall/wall-deepseek-harness-desk> ([Releases](https://github.com/sduwall/wall-deepseek-harness-desk/releases))
 - Gitee: <https://gitee.com/sduwall/wall-deepseek-harness-desk> ([Releases](https://gitee.com/sduwall/wall-deepseek-harness-desk/releases))

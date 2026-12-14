@@ -1475,7 +1475,7 @@ mod tests {
             version: version.to_string(),
             os: "windows".to_string(),
             arch: "x86_64".to_string(),
-            file_name: "WallHarnessDesk-0.0.6-setup.exe".to_string(),
+            file_name: "WallHarnessDesk-0.0.7-setup.exe".to_string(),
             file_size: 1024,
             sha256: "a".repeat(64),
             download_path: format!("{CLOUD_APP_PACKAGE_DOWNLOAD_PREFIX}1"),
@@ -1500,7 +1500,7 @@ mod tests {
         assert!(status.available);
         assert_eq!(status.source, "cloud");
         assert_eq!(status.latest_version.as_deref(), Some("999.0.0"));
-        assert_eq!(status.asset_name.as_deref(), Some("WallHarnessDesk-0.0.6-setup.exe"));
+        assert_eq!(status.asset_name.as_deref(), Some("WallHarnessDesk-0.0.7-setup.exe"));
 
         pkg.sha256.clear();
         assert!(!cloud_package_status(&pkg).available);
