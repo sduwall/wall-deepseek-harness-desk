@@ -626,8 +626,46 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     lastRecycleAt: 0,
   });
 
+  // 全屏独占面板：同一时刻只允许一个处于打开状态。通知中心是右上角浮层，
+  // 不参与互斥（它由 NotificationCenter 自行管理）。
+  const EXCLUSIVE_PANEL_KEYS = [
+    "logsOpen",
+    "settingsOpen",
+    "recipesOpen",
+    "pluginCenterOpen",
+    "capabilityOpen",
+    "onboardingOpen",
+    "feedbackOpen",
+    "compatFixOpen",
+  ] as const;
+
   const patch = (partial: Partial<StoreState>) =>
-    setState((prev) => ({ ...prev, ...partial }));
+    setState((prev) => {
+      // 本次更新若打开了任一全屏面板，就把其余“未显式指定”的独占面板关闭。
+      // 否则两个全屏视图会同时挂载、后渲染的盖住先打开的（例如插件中心开着时
+      // 再从托盘点“设置”，设置被插件中心遮住，表现为点了没切换）。显式传入
+      // false 的面板保持 false；只切换同一面板内部 tab（如 pluginCenterTab）
+      // 时其 Open 仍为 true，不会误关自己。
+      const opensExclusive = EXCLUSIVE_PANEL_KEYS.some(
+        (key) => partial[key] === true,
+      );
+      if (!opensExclusive) {
+        return { ...prev, ...partial };
+      }
+      const next: Partial<StoreState> = { ...partial };
+      for (const key of EXCLUSIVE_PANEL_KEYS) {
+        if (partial[key] === undefined) {
+          next[key] = false;
+        }
+      }
+      // 全屏面板打开时右上角常驻栏（含通知铃铛）会被隐藏，顺手收起可能正展开
+      // 的通知下拉，避免关闭面板后下拉残留。显式传入的 notificationCenterOpen
+      // 不覆盖（当前无此调用，仅作防御）。
+      if (partial.notificationCenterOpen === undefined) {
+        next.notificationCenterOpen = false;
+      }
+      return { ...prev, ...next };
+    });
 
   // `t` 必须是稳定引用：设置页等组件以 [call, t] 作为加载 effect 的依赖。
   // makeTranslator 每次调用都返回新闭包；若直接作为 t 暴露，状态轮询（每 2.5s
