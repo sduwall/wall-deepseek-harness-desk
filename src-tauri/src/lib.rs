@@ -410,14 +410,16 @@ pub fn run() {
                             .keep_alive_after_window_destroy
                             .store(false, Ordering::Release);
                         state.stop_requested.store(true, Ordering::Release);
-                        stop_harness_inner(app, &state);
+                        // 退出走快速停止：有界杀进程、不等待端口释放，避免
+                        // taskkill 崩溃弹窗/端口确认把退出无限拖住。
+                        stop_harness_for_exit(app, &state);
                         report_close_blocking(app, state.inner());
                     }
                 }
                 RunEvent::Exit => {
                     let state = app.state::<HarnessState>();
                     state.stop_requested.store(true, Ordering::Release);
-                    stop_harness_inner(app, &state);
+                    stop_harness_for_exit(app, &state);
                     report_close_blocking(app, state.inner());
                 }
                 _ => {}

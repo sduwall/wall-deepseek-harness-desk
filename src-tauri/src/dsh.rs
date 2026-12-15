@@ -528,7 +528,31 @@ fn probe_version_uncached(program: &Path) -> Option<String> {
                 command.arg(bin_js);
                 command
             }
-            None => hidden_command(program),
+            None => {
+                // 与 spawn_dsh_with_patches 的兜底一致：按 <cmd 目录>/node_modules/
+                // @deepseek-ai/dsh/lib/bin.js 找真实入口，避免直接 spawn .cmd 在
+                // Windows 上因 os error 193（不是有效 Win32 程序）而探测失败。
+                let dsh_root = program.parent().unwrap_or_else(|| Path::new("."));
+                let fallback_bin = dsh_root
+                    .join("node_modules")
+                    .join("@deepseek-ai")
+                    .join("dsh")
+                    .join("lib")
+                    .join("bin.js");
+                if fallback_bin.is_file() {
+                    let fallback_node = dsh_root.join("node.exe");
+                    let node = if fallback_node.is_file() {
+                        fallback_node
+                    } else {
+                        PathBuf::from("node")
+                    };
+                    let mut command = hidden_command(node);
+                    command.arg(fallback_bin);
+                    command
+                } else {
+                    hidden_command(program)
+                }
+            }
         }
     } else {
         hidden_command(program)
@@ -775,13 +799,58 @@ pub(crate) fn process_is_alive(pid: u32) -> bool {
 }
 
 
+/// 有界执行 `taskkill /F /T`。正常情况下 taskkill 毫秒级返回；若系统错误报告
+/// 弹窗、安全软件注入或内核态卡顿导致它挂起，不能让停止/退出/版本探测超时
+/// 路径无限阻塞。超时后直接放弃等待（detach）：目标通常已被 /F 终止，残留
+/// 进程也会在下次启动时由 reap 逻辑清理。
+#[cfg(target_os = "windows")]
+fn run_taskkill_tree_bounded(pid: u32, timeout: Duration) {
+    let mut child = match hidden_command("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return,
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    // drop(child) 只关闭句柄、不会杀死 taskkill；让它自行结束，
+                    // 避免在退出/切换链路上被一个系统错误弹窗拖住。
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 // Windows has no graceful TERM signal; taskkill /T /F atomically tears down
 // the target process and all of its descendants in a single call.
 #[cfg(target_os = "windows")]
 pub(crate) fn terminate_dsh_web_process(pid: u32) {
-    let _ = hidden_command("taskkill")
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .status();
+    run_taskkill_tree_bounded(pid, Duration::from_secs(2));
+}
+
+/// 有界等待子进程退出；超时后不再阻塞（前面已 taskkill /F 整棵树）。
+fn wait_child_bounded(child: &mut std::process::Child, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return,
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -903,10 +972,25 @@ fn script_node_modules(program: &Path) -> Option<PathBuf> {
         .file_name()
         .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(".bin"));
     if in_bin {
-        directory.parent().map(Path::to_path_buf)
-    } else {
-        Some(directory.to_path_buf())
+        // <root>/node_modules/.bin/dsh.cmd -> <root>/node_modules
+        return directory.parent().map(Path::to_path_buf);
     }
+
+    // npm 全局 bin 目录（如 %APPDATA%\npm）里，dsh.cmd 与 node_modules 同级：
+    // 真实包在 <npm>/node_modules/@deepseek-ai/dsh。旧实现直接返回 npm 目录，
+    // 拼出 <npm>/@deepseek-ai/... 必然不存在，导致系统 dsh 版本探测失败、界面显示“未知”。
+    let nested_node_modules = directory.join("node_modules");
+    if nested_node_modules.is_dir() {
+        return Some(nested_node_modules);
+    }
+
+    // 少数布局下 dsh.cmd 直接放在 node_modules 内（目录本身就是 node_modules）。
+    if directory.join("@deepseek-ai").join("dsh").is_dir() {
+        return Some(directory.to_path_buf());
+    }
+
+    // 最后回退到垫片所在目录，兼容未知/旧布局（由调用方再拼 node_modules）。
+    Some(directory.to_path_buf())
 }
 
 
@@ -921,17 +1005,121 @@ fn script_entry(program: &Path) -> Option<(PathBuf, PathBuf)> {
         return None;
     }
     let bundled_node = node_modules.join("node.exe");
+    let managed_node = managed_node_bin_directories(None)
+        .into_iter()
+        .map(|directory| directory.join("node.exe"))
+        .find(|candidate| candidate.is_file());
+    // 系统/自定义 dsh 既没有包内 node.exe、也没有应用托管 Node 时，回退到
+    // PATH 上的 node（Windows 由 Command 按 PATHEXT 解析 node.exe）。不能直接
+    // `?` 放弃，否则全局 npm 安装且未下载内置运行时的用户会探测不到版本。
     let node = if bundled_node.is_file() {
         bundled_node
+    } else if let Some(managed) = managed_node {
+        managed
     } else {
-        managed_node_bin_directories(None)
-            .into_iter()
-            .map(|directory| directory.join("node.exe"))
-            .find(|candidate| candidate.is_file())?
+        PathBuf::from("node")
     };
     Some((node, bin_js))
 }
 
+
+#[cfg(test)]
+mod script_layout_tests {
+    use super::*;
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!(
+            "dsh-script-layout-{}-{}-{}",
+            std::process::id(),
+            label,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn touch(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        std::fs::write(path, b"").expect("write placeholder file");
+    }
+
+    #[test]
+    fn global_npm_layout_resolves_nested_node_modules() {
+        // %APPDATA%\npm\dsh.cmd 与 %APPDATA%\npm\node_modules 同级。
+        let root = unique_temp_dir("global-npm");
+        let npm = root.join("npm");
+        let cmd = npm.join("dsh.cmd");
+        touch(&cmd);
+        touch(&npm.join("node_modules/@deepseek-ai/dsh/lib/bin.js"));
+
+        let resolved = script_node_modules(&cmd).expect("node_modules dir");
+        assert_eq!(resolved, npm.join("node_modules"));
+
+        // 修复后 script_entry 必须能找到 bin.js；node 可能是托管/系统 node，
+        // 也可能是 PATH 回退的裸 "node"，二者都算成功。
+        let (node, bin_js) = script_entry(&cmd).expect("script entry");
+        assert!(
+            bin_js.ends_with(Path::new("@deepseek-ai/dsh/lib/bin.js")),
+            "bin.js 路径错误：{}",
+            bin_js.display()
+        );
+        assert!(
+            node.is_file() || node == PathBuf::from("node"),
+            "node 应为真实文件或 PATH 回退：{}",
+            node.display()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_bin_layout_resolves_parent_node_modules() {
+        // <root>/node_modules/.bin/dsh.cmd
+        let root = unique_temp_dir("project-bin");
+        let cmd = root.join("node_modules").join(".bin").join("dsh.cmd");
+        touch(&cmd);
+        touch(&root.join("node_modules/@deepseek-ai/dsh/lib/bin.js"));
+
+        let resolved = script_node_modules(&cmd).expect("node_modules dir");
+        assert_eq!(resolved, root.join("node_modules"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn node_modules_self_layout_returns_directory() {
+        // dsh.cmd 直接位于 node_modules 内（目录本身就是 node_modules）。
+        let root = unique_temp_dir("self-nm");
+        let nm = root.join("node_modules");
+        let cmd = nm.join("dsh.cmd");
+        touch(&cmd);
+        touch(&nm.join("@deepseek-ai/dsh/lib/bin.js"));
+
+        let resolved = script_node_modules(&cmd).expect("node_modules dir");
+        assert_eq!(resolved, nm);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unknown_layout_falls_back_to_cmd_parent() {
+        let root = unique_temp_dir("unknown");
+        let dir = root.join("bin");
+        let cmd = dir.join("dsh.cmd");
+        touch(&cmd);
+
+        let resolved = script_node_modules(&cmd).expect("fallback parent");
+        assert_eq!(resolved, dir);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
 
 /// 启动 dsh 子进程，可附加额外的 patch 覆盖层（如工作台隔离层）。
 ///
@@ -1393,7 +1581,47 @@ fn confirm_port_released_after_stop(app: &AppHandle, state: &HarnessState, port:
     }
 }
 
+/// 停止 Harness 的行为选项。
+#[derive(Clone, Copy)]
+struct StopOptions {
+    /// 杀进程树 / 等待子进程退出的最长时间；超时即放弃，避免 taskkill 崩溃
+    /// 弹窗或子进程卡死把停止、切换、退出链路无限拖住。
+    kill_timeout: Duration,
+    /// 停止后是否等待端口释放并 reap 残留进程。正常停止/重启/切换需要；
+    /// 应用退出时不必等待（下次启动会 reap），以保证进程快速退出。
+    confirm_port: bool,
+}
+
+impl Default for StopOptions {
+    fn default() -> Self {
+        Self {
+            kill_timeout: Duration::from_secs(2),
+            confirm_port: true,
+        }
+    }
+}
+
 pub(crate) fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
+    stop_harness_with_options(app, state, StopOptions::default());
+}
+
+/// 应用退出专用：更短的杀进程上限，且不等待端口释放，确保退出不被阻塞。
+pub(crate) fn stop_harness_for_exit(app: &AppHandle, state: &HarnessState) {
+    stop_harness_with_options(
+        app,
+        state,
+        StopOptions {
+            kill_timeout: Duration::from_secs(1),
+            confirm_port: false,
+        },
+    );
+}
+
+fn stop_harness_with_options(
+    app: &AppHandle,
+    state: &HarnessState,
+    options: StopOptions,
+) {
     // 停掉即不再「就绪」：重启/自愈期间界面要回到「启动中」，别留着旧的就绪态。
     state.harness_ready.store(false, Ordering::Release);
     // 先记下停止前的端口，供杀进程后确认释放（随后会把 state.port 清零）。
@@ -1408,10 +1636,9 @@ pub(crate) fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
             state.intentional_stop_pid.store(u64::from(pid), Ordering::Release);
             #[cfg(windows)]
             {
-                let mut kill = hidden_command("taskkill");
-                kill.args(["/PID", &child.id().to_string(), "/T", "/F"]);
-                apply_no_window(&mut kill);
-                let _ = kill.status();
+                // hidden_command 已带 CREATE_NO_WINDOW；内部有超时，taskkill 自身
+                // 崩溃/挂起时不会无限阻塞退出或切换。
+                run_taskkill_tree_bounded(pid, options.kill_timeout);
             }
             #[cfg(unix)]
             {
@@ -1420,7 +1647,7 @@ pub(crate) fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
                     .status();
             }
             let _ = child.kill();
-            let _ = child.wait();
+            wait_child_bounded(&mut child, options.kill_timeout);
         }
     }
 
@@ -1443,8 +1670,10 @@ pub(crate) fn stop_harness_inner(app: &AppHandle, state: &HarnessState) {
         );
     }
 
-    // 确认监听端口已释放，避免残留 worker 导致下次启动 EADDRINUSE。
-    confirm_port_released_after_stop(app, state, stopped_port);
+    if options.confirm_port {
+        // 确认监听端口已释放，避免残留 worker 导致下次启动 EADDRINUSE。
+        confirm_port_released_after_stop(app, state, stopped_port);
+    }
 }
 
 
