@@ -216,7 +216,6 @@ mod unix {
     #[cfg(target_os = "linux")]
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
     use std::time::{Duration, Instant};
 
     // 不引入 libc/nix 依赖：Unix 上 extern "C" 函数由系统 libc 提供 kill(2)。
@@ -242,7 +241,7 @@ mod unix {
     /// 极简环境缺少 ps 时返回空表，调用方仍可直接终止根进程。
     fn ppid_map() -> HashMap<u32, Vec<u32>> {
         let mut map = HashMap::new();
-        let Ok(output) = Command::new("ps").args(["-eo", "pid=,ppid="]).output() else {
+        let Ok(output) = crate::util::hidden_command("ps").args(["-eo", "pid=,ppid="]).output() else {
             return map;
         };
         if !output.status.success() {
@@ -383,7 +382,7 @@ mod unix {
     /// macOS（及其它非 Linux Unix）：用 ps 命令行做 best-effort 匹配。
     /// macOS 的 ps 不直接暴露 cwd/exe 完整路径，因此只匹配绝对路径参数。
     fn ps_scan(root: &Path) -> Option<String> {
-        let output = Command::new("ps")
+        let output = crate::util::hidden_command("ps")
             .args(["-axo", "pid=,args="])
             .output()
             .ok()?;

@@ -1816,31 +1816,70 @@ function AdvancedTab() {
   };
 
   // npm 安装可能持续一两分钟，监听后端逐行进度，避免按钮转圈却没有任何文字反馈。
+  // 高频输出（构建脚本刷日志）时按 120ms 合批：缓冲的日志行一次性追加、进度只取最后一条，
+  // 减少列表与状态的重渲染次数；done/error 立即冲刷，保证最终状态与错误提示不延迟。
   useEffect(() => {
     if (!installing && !bundledInstalling) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void listen<{ message?: string }>("runtime-progress", (event) => {
+    let flushTimer: number | undefined;
+    let latestMessage: string | null = null;
+    const pendingLines: string[] = [];
+
+    const flush = () => {
+      flushTimer = undefined;
+      if (cancelled) return;
+      if (installing) {
+        if (latestMessage != null) setInstallProgress(latestMessage);
+        if (pendingLines.length > 0) {
+          const lines = pendingLines.splice(0);
+          setInstallLogs((prev) => {
+            let next = prev;
+            for (const raw of lines) {
+              const line = raw;
+              if (!line) continue;
+              // npm 用 \r 原地刷新时，相邻事件可能是同一段输出，避免日志重复刷屏。
+              if (next[next.length - 1] === line) continue;
+              next = [...next, line];
+            }
+            // 只保留最近 50 行，避免长时间安装占内存。
+            return next.slice(-50);
+          });
+        }
+      } else if (latestMessage != null) {
+        setBundledProgress(latestMessage);
+      }
+      latestMessage = null;
+    };
+
+    const scheduleFlush = () => {
+      if (flushTimer != null) return;
+      flushTimer = window.setTimeout(flush, 120);
+    };
+
+    void listen<{ message?: string; done?: boolean; error?: string }>("runtime-progress", (event) => {
       const message = event.payload?.message;
       if (!message) return;
+      // 「最近有输出」的心跳必须在收到事件时立即更新，不能等合批冲刷。
       lastProgressAtRef.current = Date.now();
+      latestMessage = message;
       if (installing) {
-        setInstallProgress(message);
-        // npm 进度可能用 \r 原地刷新，取最后一段；只保留最近 50 行，避免长时间安装占内存。
+        // npm 进度可能用 \r 原地刷新，取最后一段；多行在同一窗口内合并追加。
         const line = message
           .replace(/\r/g, "\n")
           .split("\n")
           .pop()
           ?.trim();
-        if (line) {
-          // npm 用 \r 原地刷新时，相邻事件可能是同一段输出，避免日志重复刷屏。
-          setInstallLogs((prev) => {
-            if (prev[prev.length - 1] === line) return prev;
-            return [...prev.slice(-49), line];
-          });
+        if (line) pendingLines.push(line);
+      }
+      if (event.payload?.done || event.payload?.error) {
+        if (flushTimer != null) {
+          window.clearTimeout(flushTimer);
+          flushTimer = undefined;
         }
+        flush();
       } else {
-        setBundledProgress(message);
+        scheduleFlush();
       }
     }).then((un) => {
       if (cancelled) un();
@@ -1848,6 +1887,7 @@ function AdvancedTab() {
     });
     return () => {
       cancelled = true;
+      if (flushTimer != null) window.clearTimeout(flushTimer);
       unlisten?.();
     };
   }, [installing, bundledInstalling]);

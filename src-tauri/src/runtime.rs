@@ -171,16 +171,135 @@ fn find_node_in_search_path(search_path: &str) -> Option<PathBuf> {
 }
 
 
+/// `node --version` 探测的最长等待。损坏的 node 垫片 / 杀软拦截可能让子进程
+/// 不退出，不能让 `output()` 永久阻塞 runtime_status 命令线程；超时连同进程树回收。
+const NODE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// 成功结果缓存时长：Node 版本很少变化，避免安装/切换/刷新状态时反复起子进程。
+const NODE_PROBE_TTL_OK: Duration = Duration::from_secs(120);
+/// 失败/超时结果缓存时长：短一些，用户修复 Node 后能较快重试，但不在坏路径上高频拉起。
+const NODE_PROBE_TTL_FAIL: Duration = Duration::from_secs(20);
+
+#[derive(Clone)]
+struct NodeProbeCacheEntry {
+    version: Option<String>,
+    expires_at: std::time::Instant,
+}
+
+static NODE_PROBE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, NodeProbeCacheEntry>>,
+> = std::sync::OnceLock::new();
+
+fn node_probe_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, NodeProbeCacheEntry>> {
+    NODE_PROBE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cached_node_probe(node: &Path) -> Option<Option<String>> {
+    let key = normalize_path(node);
+    let now = std::time::Instant::now();
+    let mut cache = node_probe_cache().lock().ok()?;
+    if let Some(entry) = cache.get(&key) {
+        if entry.expires_at > now {
+            return Some(entry.version.clone());
+        }
+        cache.remove(&key);
+    }
+    None
+}
+
+fn store_node_probe(node: &Path, version: Option<String>) {
+    let key = normalize_path(node);
+    let ttl = if version.is_some() {
+        NODE_PROBE_TTL_OK
+    } else {
+        NODE_PROBE_TTL_FAIL
+    };
+    if let Ok(mut cache) = node_probe_cache().lock() {
+        cache.insert(
+            key,
+            NodeProbeCacheEntry {
+                version,
+                expires_at: std::time::Instant::now() + ttl,
+            },
+        );
+    }
+}
+
 /// 运行 `<node> --version`，解析形如 `v24.19.0` 的输出为 `24.19.0`。
+/// 结果按可执行路径缓存（成功 120s / 失败 20s），超时或非零退出均返回 `None`。
 fn probe_node_version(node: &Path) -> Option<String> {
+    if let Some(cached) = cached_node_probe(node) {
+        return cached;
+    }
+    let result = probe_node_version_uncached(node);
+    store_node_probe(node, result.clone());
+    result
+}
+
+fn probe_node_version_uncached(node: &Path) -> Option<String> {
     let mut command = hidden_command(node);
     command.arg("--version");
     apply_no_window(&mut command);
-    let output = command.output().ok()?;
-    if !output.status.success() {
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    // 与 dsh 版本探测一致：独立线程排空管道避免写满死锁，主线程 try_wait 轮询，
+    // 超时直接回收进程树，不依赖会在本机崩溃的 taskkill。
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => return None,
+    };
+    let pid = child.id();
+
+    let mut stdout_reader = child.stdout.take();
+    let mut stderr_reader = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(reader) = stdout_reader.as_mut() {
+            let _ = std::io::Read::read_to_end(reader, &mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(reader) = stderr_reader.as_mut() {
+            let _ = std::io::Read::read_to_end(reader, &mut buf);
+        }
+        buf
+    });
+
+    let deadline = std::time::Instant::now() + NODE_PROBE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    crate::winproc::kill_process_tree(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return None;
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let _stderr_bytes = stderr_handle.join().unwrap_or_default();
+
+    if !status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&stdout_bytes);
     let token = text.split_whitespace().next()?;
     let version = token.trim_start_matches(['v', 'V']);
     if is_safe_package_version(version) {
@@ -2509,8 +2628,8 @@ pub async fn recover_system_runtime(
 #[cfg(test)]
 mod tests {
     use super::{
-        dsh_executable, directory_size, extract_runtime_archive_blocking, is_safe_archive_name,
-        node_executable, BundledRuntimeManifest, RuntimePreference,
+        dsh_executable, directory_size, extract_runtime_archive_blocking, hidden_command,
+        is_safe_archive_name, node_executable, BundledRuntimeManifest, RuntimePreference,
     };
     use crate::models::RuntimeMode;
     use std::fs;
@@ -2676,7 +2795,7 @@ mod tests {
         let mut command: std::process::Command;
         #[cfg(windows)]
         {
-            command = std::process::Command::new("cmd");
+            command = hidden_command("cmd");
             command
                 .arg("/C")
                 .arg(&dsh_cmd)
@@ -2693,7 +2812,7 @@ mod tests {
         }
         #[cfg(not(windows))]
         {
-            command = std::process::Command::new(&dsh_cmd);
+            command = hidden_command(&dsh_cmd);
             command.arg("--version").current_dir(&dsh_dir);
         }
 

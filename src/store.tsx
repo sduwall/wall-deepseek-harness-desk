@@ -2810,6 +2810,54 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let unlisteners: Array<() => void> = [];
     let cancelled = false;
+    // npm 安装会逐行推送 runtime-progress。120ms 合批：同一窗口只保留最后一条进度
+    // 做一次 patch / setUpdateProgress，避免高频事件让整棵设置树反复重渲染；
+    // done/error 立即冲刷，保证结束态、错误提示与状态同步不延迟。
+    let runtimeProgressTimer: number | undefined;
+    let runtimeProgressBuffer: {
+      done?: boolean;
+      message?: string;
+      fraction?: number;
+      error?: string;
+    } | null = null;
+
+    const flushRuntimeProgress = () => {
+      runtimeProgressTimer = undefined;
+      const progress = runtimeProgressBuffer;
+      runtimeProgressBuffer = null;
+      if (!progress) return;
+      const s = stateRef.current;
+      if (s.runtime) {
+        patch({
+          runtime: {
+            ...s.runtime,
+            installing: !progress.done,
+            message: progress.message || s.runtime.message || "",
+          },
+        });
+      }
+      // runtime-progress 同时承载「更新内置 dsh」和「安装内置 dsh」两条链路，
+      // 两者都归到 dsh 进度卡片；安装链路要优先，因为它有自己的标题与失败文案。
+      if (s.busyOperation === "runtime-install") {
+        setUpdateProgress({
+          title: progress.error ? t("runtime.installFailed") : t("runtime.installingTitle"),
+          message: progress.message ?? "",
+          fraction: progress.fraction ?? 0,
+          done: progress.done === true,
+          error: progress.error,
+        });
+        if (progress.error) setToast(progress.error, true);
+      } else if (s.updateKind === "dsh") {
+        setUpdateProgress({
+          title: progress.error ? t("update.dsh.failed") : t("update.dsh.title"),
+          message: progress.message ?? "",
+          fraction: progress.fraction,
+          done: progress.done === true,
+          error: progress.error,
+        });
+        if (progress.error) setToast(progress.error, true);
+      }
+    };
 
     async function setup() {
       const register = async () => {
@@ -2818,48 +2866,21 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         });
         const unsubRuntime = await listen("runtime-progress", (event: { payload: unknown }) => {
           const progress = (event.payload as { done?: boolean; message?: string; fraction?: number; error?: string }) || {};
-          const s = stateRef.current;
-          if (s.runtime) {
-            patch({
-              runtime: {
-                ...s.runtime,
-                installing: !progress.done,
-                message: progress.message || s.runtime.message || "",
-              },
-            });
-          }
-          if (s.phase === "starting" && progress.message) {
-            // surfaced via startup view re-render
-          }
-          if (progress.message && s.busy) {
-            // dsh update status text handled by updateProgress
-          }
-          // runtime-progress 同时承载「更新内置 dsh」和「安装内置 dsh」两条链路，
-          // 两者都归到 dsh 进度卡片；安装链路要优先，因为它有自己的标题与失败文案。
-          if (s.busyOperation === "runtime-install") {
-            setUpdateProgress({
-              title: progress.error ? t("runtime.installFailed") : t("runtime.installingTitle"),
-              message: progress.message ?? "",
-              fraction: progress.fraction ?? 0,
-              done: progress.done === true,
-              error: progress.error,
-            });
-            if (progress.error) setToast(progress.error, true);
-          } else if (s.updateKind === "dsh") {
-            setUpdateProgress({
-              title: progress.error ? t("update.dsh.failed") : t("update.dsh.title"),
-              message: progress.message ?? "",
-              fraction: progress.fraction,
-              done: progress.done === true,
-              error: progress.error,
-            });
-            if (progress.error) setToast(progress.error, true);
-          }
-          // npm 安装会逐行推送进度：若每条都 invoke runtime_status，会形成 IPC 风暴并
-          // 让整棵设置树高频重渲染，表现为按钮/关闭点不动、像进程假死。进度文本已由
-          // 上面的 patch/setUpdateProgress 实时更新，这里只在结束或失败时同步一次状态。
-          if (progress.done === true || progress.error) {
+          runtimeProgressBuffer = progress;
+          const finished = progress.done === true || !!progress.error;
+          if (finished) {
+            // 结束/失败立即冲刷，避免最终状态、错误 toast 与版本列表刷新被合批延迟。
+            if (runtimeProgressTimer != null) {
+              window.clearTimeout(runtimeProgressTimer);
+              runtimeProgressTimer = undefined;
+            }
+            flushRuntimeProgress();
+            // npm 安装会逐行推送进度：若每条都 invoke runtime_status，会形成 IPC 风暴并
+            // 让整棵设置树高频重渲染，表现为按钮/关闭点不动、像进程假死。进度文本已由
+            // 合批的 patch/setUpdateProgress 实时更新，这里只在结束或失败时同步一次状态。
             void refreshRuntime();
+          } else if (runtimeProgressTimer == null) {
+            runtimeProgressTimer = window.setTimeout(flushRuntimeProgress, 120);
           }
         });
         const unsubOpenSettings = await listen("open-settings", () => patch({ settingsOpen: true }));
@@ -3009,6 +3030,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      if (runtimeProgressTimer != null) window.clearTimeout(runtimeProgressTimer);
       for (const u of unlisteners) u();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
