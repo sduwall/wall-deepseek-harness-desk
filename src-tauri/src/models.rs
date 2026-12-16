@@ -53,6 +53,8 @@ pub(crate) struct HarnessState {
     // the WebView page and reclaim the renderer's accumulated memory.
     pub(crate) last_event_at: Arc<AtomicI64>,
     pub(crate) runtime_installing: Arc<AtomicBool>,
+    /// 用户请求取消当前 npm 安装（内置/自定义目录共用）。安装轮询检测到后终止 npm 进程树。
+    pub(crate) runtime_install_cancel: Arc<AtomicBool>,
     pub(crate) runtime_message: Arc<Mutex<String>>,
     pub(crate) app_update_installing: Arc<AtomicBool>,
     // 已弹过系统通知的 App 新版本号（进程内去重，不落盘）。

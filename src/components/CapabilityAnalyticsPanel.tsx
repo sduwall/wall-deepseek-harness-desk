@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useHarness } from "../store";
+import { useSession } from "../lib/session";
+import { GuestNotice } from "./GuestNotice";
 import { LazyErrorBoundary } from "./LazyErrorBoundary";
 import { usePageSize } from "../lib/usePageSizePolicy";
 import { Pager } from "./Pager";
@@ -95,6 +97,9 @@ function BarList({
 
 export function CapabilityAnalyticsPanel() {
   const { state, t, closePanels, reportCapabilitySnapshot, notifyUser } = useHarness();
+  // 访客模式下面板照常打开，但不发管控端请求，改为展示登录引导（见下方早返回）。
+  const session = useSession();
+  const isGuest = session.mode === "guest";
 
   const [type, setType] = useState<CapType>("PLUGIN");
   const [rangeDays, setRangeDays] = useState<number>(7);
@@ -137,7 +142,7 @@ export function CapabilityAnalyticsPanel() {
   // 打开时拉一次租户下拉，同时预取图表 chunk（recharts 体积大，
   // 后台预取让趋势图在数据到达时无需等待加载）。
   useEffect(() => {
-    if (!state.capabilityOpen) return;
+    if (!state.capabilityOpen || isGuest) return;
     prefetchTrendChart();
     let cancelled = false;
     void capabilityApi
@@ -159,12 +164,12 @@ export function CapabilityAnalyticsPanel() {
     return () => {
       cancelled = true;
     };
-  }, [state.capabilityOpen]);
+  }, [state.capabilityOpen, isGuest]);
 
   // 筛选条件变化（或面板打开）时重载总览/趋势/分布。明细单独拉取，
   // 这样切换排序只发 1 个请求，不会重算与排序无关的 5 个接口。
   useEffect(() => {
-    if (!state.capabilityOpen) return;
+    if (!state.capabilityOpen || isGuest) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -192,11 +197,11 @@ export function CapabilityAnalyticsPanel() {
     return () => {
       cancelled = true;
     };
-  }, [state.capabilityOpen, type, rangeDays, tenantId, profileFilter]);
+  }, [state.capabilityOpen, isGuest, type, rangeDays, tenantId, profileFilter]);
 
   // 明细分页/排序：与总览解耦，排序或筛选变化都回到第 1 页重新拉取。
   useEffect(() => {
-    if (!state.capabilityOpen) return;
+    if (!state.capabilityOpen || isGuest) return;
     let cancelled = false;
     setDetailLoading(true);
     setDetailError(null);
@@ -217,9 +222,36 @@ export function CapabilityAnalyticsPanel() {
     return () => {
       cancelled = true;
     };
-  }, [state.capabilityOpen, type, rangeDays, tenantId, profileFilter, sortBy, sortDir, page, pageSize]);
+  }, [state.capabilityOpen, isGuest, type, rangeDays, tenantId, profileFilter, sortBy, sortDir, page, pageSize]);
 
   if (!state.capabilityOpen) return null;
+
+  // 访客模式：面板照常打开，但不发管控端请求，直接展示登录引导（与工作台一致）。
+  if (isGuest) {
+    return (
+      <section className="panel" id="capability-panel" aria-label={t("capability.title")}>
+        <div className="panel-heading">
+          <div>
+            <span className="panel-kicker">CAPABILITY</span>
+            <h2>{t("capability.title")}</h2>
+          </div>
+          <div className="panel-actions">
+            <button
+              className="icon-button"
+              id="close-capability-button"
+              title={t("capability.closeTitle")}
+              onClick={closePanels}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+        <div className="cap-scroll" style={{ padding: "12px 22px 24px" }}>
+          <GuestNotice note={t("capability.guestNote")} />
+        </div>
+      </section>
+    );
+  }
 
   async function handleSnapshot(): Promise<void> {
     if (busy) return;

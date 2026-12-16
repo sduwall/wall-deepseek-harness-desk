@@ -513,13 +513,15 @@ interface StoreContextValue {
   /** 重新探测本机可用的系统 dsh（DSH_BIN / PATH / npm 全局）。 */
   refreshSystemDshVersions: () => Promise<void>;
   /** 手动添加一个系统 dsh 可执行文件路径（只存应用偏好，不改系统环境变量）。 */
-  addSystemDshPath: (path: string) => Promise<void>;
+  addSystemDshPath: (path: string) => Promise<string[]>;
   /** 移除一个手动添加的系统 dsh 路径；若它正在使用则回退自动探测并重启。 */
   removeSystemDshPath: (path: string) => Promise<void>;
   /** 从 npm/npmmirror 拉取可安装的 dsh 版本（含发布时间/预发布/latest 标记）。 */
   fetchDshVersionOptions: () => Promise<DshVersionOption[]>;
   /** 把指定版本 npm 安装到用户自选目录，装完自动登记为系统 dsh；不自动切换。 */
   installSystemDshToDir: (version: string, targetDir: string, registryUrl?: string) => Promise<string>;
+  /** 请求取消当前 npm 安装（内置/自定义目录共用）。 */
+  cancelInstallSystemDsh: () => Promise<void>;
   /**
    * 一次选定「实际跑哪一份 dsh」：`auto` / `bundled:<version>` / `system:<path>`。
    * 来源与具体那一份一起写，设置页只需要这一张列表。
@@ -639,7 +641,10 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     "compatFixOpen",
   ] as const;
 
-  const patch = (partial: Partial<StoreState>) =>
+  // 稳定引用：patch 只依赖 setState（本身稳定）与模块级常量。若不 memo，
+  // 每次 provider 重渲染都会生成新的 patch，进而让依赖它的 refresh 函数、
+  // 设置页挂载 effect 反复重跑（打开设置即触发 IPC 风暴、CPU 打满）。
+  const patch = useCallback((partial: Partial<StoreState>) =>
     setState((prev) => {
       // 本次更新若打开了任一全屏面板，就把其余“未显式指定”的独占面板关闭。
       // 否则两个全屏视图会同时挂载、后渲染的盖住先打开的（例如插件中心开着时
@@ -665,7 +670,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         next.notificationCenterOpen = false;
       }
       return { ...prev, ...next };
-    });
+    }), []);
 
   // `t` 必须是稳定引用：设置页等组件以 [call, t] 作为加载 effect 的依赖。
   // makeTranslator 每次调用都返回新闭包；若直接作为 t 暴露，状态轮询（每 2.5s
@@ -934,12 +939,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     patch({ recipesOpen: true, compatFixOpen: false });
   }
 
-  // C3 能力生态分析：打开分析看板面板。
+  // C3 能力生态分析：打开分析看板面板。访客也允许打开——面板内展示登录引导，
+  // 而不是点击后只弹一条易被忽略的 toast（与工作台的访客空状态保持一致）。
   function openCapabilityAnalytics(): void {
-    if (isGuestMode()) {
-      setToast(GUEST_BLOCKED_MESSAGE, false);
-      return;
-    }
     patch({ capabilityOpen: true, compatFixOpen: false });
   }
 
@@ -2060,14 +2062,14 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
 
   // 内置 dsh 多版本：目录本来就是 runtime/dsh/<version>，后端扫描后返回列表，
   // 「用哪一份」由 runtime-preference.json 的 dsh_version 决定。
-  async function refreshDshVersions(): Promise<void> {
+  const refreshDshVersions = useCallback(async (): Promise<void> => {
     try {
       const versions = (await call("list_dsh_versions")) as DshVersionInfo[];
       patch({ dshVersions: Array.isArray(versions) ? versions : [] });
     } catch {
       // 老后端没有该命令时保持空列表，设置页会退化成只显示单一版本。
     }
-  }
+  }, [call, patch]);
 
   // 切换内置版本：后端写偏好并按需重启 Harness，这里只同步前端状态。
   async function setActiveDshVersion(version: string | null): Promise<void> {
@@ -2103,31 +2105,42 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
       await Promise.all([refreshRuntime(), refreshDshVersions()]);
       setToast(t("toast.dshVersionInstalled", { version }));
     } catch (error) {
-      setToast(errorMessage(error), true);
+      const message = errorMessage(error);
+      // 用户主动取消不算错误，不弹红色 toast。
+      if (!message.includes("取消")) {
+        setToast(message, true);
+      }
     }
   }
 
   // 系统 dsh 也可能有多份（DSH_BIN、PATH 里不同目录、npm 全局各一份），
   // 后端逐份探测版本；「用哪一份」由 runtime-preference.json 的 system_dsh_path 决定。
-  async function refreshSystemDshVersions(): Promise<void> {
+  const refreshSystemDshVersions = useCallback(async (): Promise<void> => {
     try {
       const versions = (await call("list_system_dsh_versions")) as SystemDshVersionInfo[];
       patch({ systemDshVersions: Array.isArray(versions) ? versions : [] });
     } catch {
       // 老后端没有该命令时保持空列表，设置页只显示「自动选择」。
     }
-  }
+  }, [call, patch]);
 
   // 手动添加系统 dsh 路径：后端校验可执行、非内置并去重，只写应用偏好。
-  async function addSystemDshPath(path: string): Promise<void> {
+  async function addSystemDshPath(path: string): Promise<string[]> {
     const trimmed = path.trim();
-    if (!trimmed) return;
+    if (!trimmed) return [];
     try {
-      await call("add_system_dsh_path", { path: trimmed });
+      const added = (await call("add_system_dsh_path", { path: trimmed })) as string[];
       await refreshSystemDshVersions();
-      setToast(t("advanced.systemDshAdded"));
+      const count = Array.isArray(added) ? added.length : 0;
+      setToast(
+        count > 1
+          ? t("advanced.systemDshAddedCount", { count })
+          : t("advanced.systemDshAdded"),
+      );
+      return Array.isArray(added) ? added : [];
     } catch (error) {
       setToast(errorMessage(error), true);
+      return [];
     }
   }
 
@@ -2162,12 +2175,26 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
         targetDir,
         registryUrl: registryUrl ?? null,
       })) as string;
-      await refreshSystemDshVersions();
+      // 列表刷新会对每个候选跑版本探测（旧版 dsh --version 可能挂起数秒），
+      // 不能 await 它阻塞成功提示与面板收起；后台静默刷新即可。
+      void refreshSystemDshVersions();
       setToast(t("advanced.systemDshInstalled", { version }));
       return path;
     } catch (error) {
-      setToast(errorMessage(error), true);
+      const message = errorMessage(error);
+      // 用户主动取消不算错误，不弹红色 toast。
+      if (!message.includes("取消")) {
+        setToast(message, true);
+      }
       throw error;
+    }
+  }
+
+  async function cancelInstallSystemDsh(): Promise<void> {
+    try {
+      await call("cancel_install_runtime");
+    } catch (error) {
+      setToast(errorMessage(error), true);
     }
   }
 
@@ -2518,9 +2545,9 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   // A6 跨设备继续：列出本机备份目录中的配置文件名。
-  async function listBackups(): Promise<string[]> {
+  const listBackups = useCallback(async (): Promise<string[]> => {
     return (await call("list_backups")) as string[];
-  }
+  }, [call]);
 
   // A6 跨设备继续：返回备份目录的绝对路径，供 UI 明确展示文件位置。
   async function backupDirPath(): Promise<string> {
@@ -2652,13 +2679,13 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
   }
 
   // C1 配置云同步：获取稳定设备指纹（用于「当前设备」展示）。
-  async function fetchDeviceId(): Promise<string> {
+  const fetchDeviceId = useCallback(async (): Promise<string> => {
     try {
       return await apiGetDeviceId();
     } catch {
       return "";
     }
-  }
+  }, []);
 
   async function refreshProfiles(): Promise<void> {
     try {
@@ -3147,6 +3174,7 @@ export function HarnessProvider({ children }: { children: ReactNode }) {
     removeSystemDshPath,
     fetchDshVersionOptions,
     installSystemDshToDir,
+    cancelInstallSystemDsh,
     selectDshRuntime,
     saveProxyConfig,
     saveNpmRegistries,

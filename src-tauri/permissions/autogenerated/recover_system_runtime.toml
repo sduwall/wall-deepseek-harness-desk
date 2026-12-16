@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recover-system-runtime"
+description = "Enables the recover_system_runtime command without any pre-configured scope."
+commands.allow = ["recover_system_runtime"]
+
+[[permission]]
+identifier = "deny-recover-system-runtime"
+description = "Denies the recover_system_runtime command without any pre-configured scope."
+commands.deny = ["recover_system_runtime"]

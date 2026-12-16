@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-retry-on-startup-hang"
+description = "Enables the set_retry_on_startup_hang command without any pre-configured scope."
+commands.allow = ["set_retry_on_startup_hang"]
+
+[[permission]]
+identifier = "deny-set-retry-on-startup-hang"
+description = "Denies the set_retry_on_startup_hang command without any pre-configured scope."
+commands.deny = ["set_retry_on_startup_hang"]

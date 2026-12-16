@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { useHarness } from "../store";
@@ -1521,6 +1521,7 @@ function AdvancedTab() {
     removeSystemDshPath,
     fetchDshVersionOptions,
     installSystemDshToDir,
+    cancelInstallSystemDsh,
     selectDshRuntime,
     openRuntimeDirectory,
     openLogsDirectory,
@@ -1626,6 +1627,24 @@ function AdvancedTab() {
       console.error("open dsh file dialog failed", error);
     }
   }
+  // 直接选择安装目录（根布局或含多个版本子目录的父目录）；后端会展开并登记
+  // 其中所有可识别的 dsh，而不是要求用户先找到具体的 dsh.cmd。
+  async function handleBrowseSystemDir(): Promise<void> {
+    if (systemPathBusy) return;
+    try {
+      const selected = await openFileDialog({
+        multiple: false,
+        directory: true,
+        title: t("advanced.systemDshBrowseDirTitle"),
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        setCustomDshPath(selected);
+        await handleAddSystemPath(selected);
+      }
+    } catch (error) {
+      console.error("open dsh directory dialog failed", error);
+    }
+  }
   async function handleRemoveSystemPath(path: string): Promise<void> {
     if (systemPathBusy) return;
     setSystemPathBusy(path);
@@ -1645,6 +1664,15 @@ function AdvancedTab() {
   const [installDir, setInstallDir] = useState("");
   const [installing, setInstalling] = useState(false);
   const [installProgress, setInstallProgress] = useState("");
+  // npm 在非 TTY 管道下下载/解压阶段几乎不输出，用秒表、最近日志和静默提示
+  // 让用户知道安装仍在进行，而不是界面卡死。
+  const [installElapsed, setInstallElapsed] = useState(0);
+  const [installLogs, setInstallLogs] = useState<string[]>([]);
+  // 安装结束（失败/取消）后把最终原因持久留在面板内，避免只靠几秒后消失的 toast。
+  const [installError, setInstallError] = useState<string | null>(null);
+  const [installCanceled, setInstallCanceled] = useState(false);
+  const installLogRef = useRef<HTMLDivElement | null>(null);
+  const lastProgressAtRef = useRef<number>(0);
   // 内置版本下载：复用同一份 npm 版本列表，但安装到应用托管目录（无需选目录）。
   const [bundledInstallOpen, setBundledInstallOpen] = useState(false);
   const [bundledInstalling, setBundledInstalling] = useState(false);
@@ -1707,14 +1735,25 @@ function AdvancedTab() {
     }
     setInstalling(true);
     setInstallProgress(t("advanced.systemDshInstallStarting"));
+    setInstallError(null);
+    setInstallCanceled(false);
     try {
       await installSystemDshToDir(version, dir);
       // 成功后收起面板、清空目录；新安装的版本已由 store 刷新进系统列表。
       setInstallOpen(false);
       setInstallDir("");
       setInstallProgress("");
-    } catch {
-      // 错误提示已由 store 统一 toast；保留面板、版本与目录，方便直接重试。
+    } catch (error) {
+      // store 已弹 toast；这里再把最终原因持久显示在面板内，避免 toast 消失后
+      // 用户只看到按钮恢复、却不知道成功还是失败。保留版本与目录方便直接重试。
+      const message = extractInstallErrorMessage(error);
+      if (message.includes("取消")) {
+        setInstallCanceled(true);
+        setInstallError(t("advanced.systemDshInstallCanceled"));
+      } else {
+        setInstallCanceled(false);
+        setInstallError(message);
+      }
     } finally {
       setInstalling(false);
     }
@@ -1742,6 +1781,40 @@ function AdvancedTab() {
     }
   }
 
+  // 自定义目录安装的秒表：npm 在非 TTY 管道下下载/解压阶段几乎不输出，
+  // 用计时让用户知道安装仍在进行，而不是界面卡死。
+  useEffect(() => {
+    if (!installing) return;
+    setInstallElapsed(0);
+    setInstallLogs([]);
+    setInstallError(null);
+    setInstallCanceled(false);
+    lastProgressAtRef.current = Date.now();
+    const timer = window.setInterval(() => setInstallElapsed((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [installing]);
+
+  // 新日志到达时自动滚动到底部。
+  useEffect(() => {
+    const el = installLogRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [installLogs]);
+
+  function extractInstallErrorMessage(error: unknown): string {
+    if (typeof error === "string") return error;
+    if (error && typeof error === "object" && "message" in error) {
+      const message = (error as { message?: unknown }).message;
+      if (typeof message === "string" && message) return message;
+    }
+    return String(error);
+  }
+
+  const formatInstallElapsed = (seconds: number): string => {
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return m > 0 ? `${m}:${String(s).padStart(2, "0")}` : `${s}s`;
+  };
+
   // npm 安装可能持续一两分钟，监听后端逐行进度，避免按钮转圈却没有任何文字反馈。
   useEffect(() => {
     if (!installing && !bundledInstalling) return;
@@ -1750,8 +1823,25 @@ function AdvancedTab() {
     void listen<{ message?: string }>("runtime-progress", (event) => {
       const message = event.payload?.message;
       if (!message) return;
-      if (installing) setInstallProgress(message);
-      else setBundledProgress(message);
+      lastProgressAtRef.current = Date.now();
+      if (installing) {
+        setInstallProgress(message);
+        // npm 进度可能用 \r 原地刷新，取最后一段；只保留最近 50 行，避免长时间安装占内存。
+        const line = message
+          .replace(/\r/g, "\n")
+          .split("\n")
+          .pop()
+          ?.trim();
+        if (line) {
+          // npm 用 \r 原地刷新时，相邻事件可能是同一段输出，避免日志重复刷屏。
+          setInstallLogs((prev) => {
+            if (prev[prev.length - 1] === line) return prev;
+            return [...prev.slice(-49), line];
+          });
+        }
+      } else {
+        setBundledProgress(message);
+      }
     }).then((un) => {
       if (cancelled) un();
       else unlisten = un;
@@ -2033,6 +2123,15 @@ function AdvancedTab() {
                       ? t("advanced.systemDshInstalling")
                       : t("advanced.systemDshInstallSubmit")}
                   </button>
+                  {bundledInstalling ? (
+                    <button
+                      type="button"
+                      className="toolbar-button"
+                      onClick={() => void cancelInstallSystemDsh()}
+                    >
+                      {t("advanced.systemDshInstallCancel")}
+                    </button>
+                  ) : null}
                   {bundledInstalling && bundledProgress ? (
                     <span className="dsh-install-progress" role="status">
                       {bundledProgress}
@@ -2127,6 +2226,14 @@ function AdvancedTab() {
                 onClick={() => void handleBrowseSystemPath()}
               >
                 {t("advanced.systemDshBrowse")}
+              </button>
+              <button
+                type="button"
+                className="toolbar-button"
+                disabled={state.busy || systemPathBusy !== null}
+                onClick={() => void handleBrowseSystemDir()}
+              >
+                {t("advanced.systemDshBrowseDir")}
               </button>
               <button
                 className="toolbar-button"
@@ -2225,12 +2332,69 @@ function AdvancedTab() {
                         ? t("advanced.systemDshInstalling")
                         : t("advanced.systemDshInstallSubmit")}
                     </button>
-                    {installing && installProgress ? (
-                      <span className="dsh-install-progress" role="status">
-                        {installProgress}
+                    {installing ? (
+                      <button
+                        type="button"
+                        className="toolbar-button"
+                        onClick={() => void cancelInstallSystemDsh()}
+                      >
+                        {t("advanced.systemDshInstallCancel")}
+                      </button>
+                    ) : null}
+                    {installing ? (
+                      <span
+                        className="dsh-install-progress"
+                        role="status"
+                        title={installProgress || t("advanced.systemDshInstallStarting")}
+                        aria-label={installProgress || t("advanced.systemDshInstallStarting")}
+                      >
+                        <span className="dsh-install-elapsed">
+                          {t("advanced.systemDshInstallElapsed", {
+                            time: formatInstallElapsed(installElapsed),
+                          })}
+                        </span>
                       </span>
                     ) : null}
                   </div>
+                  {installing || installError ? (
+                    <div className="dsh-install-feedback">
+                      {installing &&
+                      lastProgressAtRef.current > 0 &&
+                      Date.now() - lastProgressAtRef.current > 12000 ? (
+                        <p className="setting-note dsh-install-silent" role="status">
+                          {t("advanced.systemDshInstallSilent")}
+                        </p>
+                      ) : null}
+                      {installError ? (
+                        <p
+                          className={`setting-note ${
+                            installCanceled
+                              ? "dsh-install-canceled"
+                              : "dsh-install-warning"
+                          }`}
+                          role="alert"
+                        >
+                          {!installCanceled ? (
+                            <strong>{t("advanced.systemDshInstallFailed")}：</strong>
+                          ) : null}
+                          {installError}
+                        </p>
+                      ) : null}
+                      {installLogs.length > 0 ? (
+                        <div
+                          className="dsh-install-log"
+                          ref={installLogRef}
+                          aria-label={t("advanced.systemDshInstallLogTitle")}
+                        >
+                          {installLogs.map((line, index) => (
+                            <div className="dsh-install-log-line" key={index}>
+                              {line}
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <p className="setting-note dsh-install-hint">
                     {t("advanced.systemDshInstallHint")}
                   </p>

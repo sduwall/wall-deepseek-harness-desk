@@ -12,19 +12,28 @@ use crate::window::*;
 use crate::platform::*;
 use crate::tray::*;
 
-pub(crate) fn legacy_runtime_root() -> Option<PathBuf> {
-    home_directory().map(|home| {
-        if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/Wall Harness Desk/runtime")
-        } else if cfg!(windows) {
-            env::var_os("APPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join("AppData/Roaming"))
-                .join("Wall Harness Desk/runtime")
-        } else {
-            home.join(".local/share/Wall Harness Desk/runtime")
-        }
-    })
+/// 产品改名 / 更换 identifier 后，旧版本的 Node、内置 dsh 与 npm 缓存仍留在
+/// 历史数据目录里。这里只读复用这些目录（不做整盘复制迁移，避免数百 MB 拷贝
+/// 以及 dsh 运行中的文件锁），让升级后无需重新下载运行时。
+fn historical_runtime_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let Some(home) = home_directory() else {
+        return roots;
+    };
+    let data_base = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else if cfg!(windows) {
+        env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+    } else {
+        home.join(".local/share")
+    };
+    // 顺序即优先级：更早的产品名在前。
+    for legacy_name in ["DeepSeek Harness Desk", "Wall Harness Desk"] {
+        roots.push(data_base.join(legacy_name).join("runtime"));
+    }
+    roots
 }
 
 
@@ -38,7 +47,7 @@ pub(crate) fn application_runtime_root(app: &AppHandle) -> Option<PathBuf> {
 
 pub(crate) fn runtime_roots(app: Option<&AppHandle>) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Some(root) = legacy_runtime_root() {
+    for root in historical_runtime_roots() {
         push_unique(&mut roots, root);
     }
     if let Some(app) = app {
@@ -556,6 +565,90 @@ pub(crate) fn dsh_executable(dsh_root: &Path) -> PathBuf {
 }
 
 
+/// 从 dsh 可执行文件路径直接读取已安装包版本（不启动 `dsh --version`）。
+///
+/// exe 通常位于 `<root>/node_modules/.bin/dsh.cmd`，逐级向上查找
+/// `node_modules/@deepseek-ai/dsh/package.json`；pnpm 的 junction/符号链接由文件系统透明跟随。
+pub(crate) fn installed_dsh_version(exe: &Path) -> Option<String> {
+    let mut dir = exe.parent();
+    for _ in 0..8 {
+        let current = dir?;
+        let package_json = current
+            .join("node_modules")
+            .join("@deepseek-ai")
+            .join("dsh")
+            .join("package.json");
+        if package_json.is_file() {
+            if let Ok(text) = fs::read_to_string(&package_json) {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(version) = value.get("version").and_then(|v| v.as_str()) {
+                        let version = version.trim();
+                        if !version.is_empty() {
+                            return Some(version.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        dir = current.parent();
+    }
+    None
+}
+
+
+/// 把用户给出的「dsh 可执行文件」或「安装目录」展开为真实的入口文件列表。
+///
+/// 兼容两种目录布局：
+/// 1. 根布局：`<dir>/node_modules/.bin/dsh.cmd`（`npm install --prefix <dir>` 的默认结果）；
+/// 2. 版本子目录布局：`<dir>/<version>/node_modules/.bin/dsh.cmd`（旧版按版本建子目录）。
+/// 输入本身是文件时原样返回（后续仍由 `is_executable` 校验）。
+pub(crate) fn expand_dsh_executables(path: &Path) -> Vec<PathBuf> {
+    if path.is_file() {
+        return vec![path.to_path_buf()];
+    }
+    if !path.is_dir() {
+        return Vec::new();
+    }
+
+    let mut found = Vec::new();
+
+    // 根布局。
+    let root_exe = dsh_executable(path);
+    if root_exe.is_file() {
+        found.push(root_exe);
+    }
+
+    // 一层版本子目录（只扫一层，避免深入 node_modules）；名称降序，较新版本排前。
+    if let Ok(entries) = fs::read_dir(path) {
+        let mut child_dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        child_dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        for child in child_dirs {
+            let exe = dsh_executable(&child);
+            if exe.is_file() {
+                found.push(exe);
+            }
+        }
+    }
+
+    // 规范化去重。
+    let mut unique = Vec::new();
+    for exe in found {
+        let normalized = normalize_path(&exe);
+        if !unique
+            .iter()
+            .any(|existing: &PathBuf| normalize_path(existing) == normalized)
+        {
+            unique.push(exe);
+        }
+    }
+    unique
+}
+
+
 pub(crate) fn runtime_node_path(node_root: &Path) -> String {
     let node_bin = if cfg!(target_os = "windows") {
         node_root.to_path_buf()
@@ -693,9 +786,29 @@ pub(crate) fn install_dsh_package(
     let stdout_handle = pump_output(Box::new(stdout_reader), app.clone());
     let stderr_handle = pump_output(Box::new(stderr_reader), app.clone());
 
-    let status = child
-        .wait()
-        .map_err(|error| format!("等待 npm 安装结束失败：{error}"))?;
+    // 轮询等待：支持用户取消（终止 npm 进程树），避免 child.wait() 无限阻塞、
+    // 取消按钮无响应。stdout/stderr 由独立线程排空，不会因管道写满而死锁。
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if state.runtime_install_cancel.load(Ordering::Acquire) {
+                    let pid = child.id();
+                    // 取消：先回收 npm 进程树（含其派生的 node），再终止直接子进程。
+                    crate::winproc::kill_process_tree(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err("安装已取消。".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(error) => {
+                return Err(format!("等待 npm 安装结束失败：{error}"));
+            }
+        }
+    };
     let stdout_bytes = stdout_handle.join().unwrap_or_default();
     let stderr_bytes = stderr_handle.join().unwrap_or_default();
 
@@ -743,6 +856,7 @@ pub(crate) async fn install_runtime_inner(app: &AppHandle, state: &HarnessState)
     if state.runtime_installing.swap(true, Ordering::AcqRel) {
         return Err("运行时正在安装，请等待当前安装完成。".to_string());
     }
+    state.runtime_install_cancel.store(false, Ordering::Release);
 
     let runtime_root = preferred_runtime_root(app);
     let nonce = SystemTime::now()
@@ -1810,24 +1924,41 @@ pub async fn list_system_dsh_versions(app: AppHandle) -> Result<Vec<SystemDshVer
 
 /// 校验并写入「系统 dsh 用哪一份」：路径必须可执行、非内置、且在探测结果里。
 pub(crate) fn apply_system_dsh_path(app: &AppHandle, pref: &mut RuntimePreference, path: &str) -> Result<(), String> {
-    let chosen = PathBuf::from(path);
+    // 兼容传入安装目录（根布局/版本父目录）：展开为具体入口；多版本时要求用户选具体文件。
+    let input = PathBuf::from(path);
+    let expanded = expand_dsh_executables(&input);
+    let chosen = match expanded.len() {
+        0 => {
+            return Err(format!(
+                "{path} 不是一个可执行的 dsh，或该目录下没有 node_modules/.bin/dsh。"
+            ));
+        }
+        1 => expanded.into_iter().next().unwrap(),
+        _ => {
+            return Err(
+                "该目录下存在多个 dsh 版本，请在列表中选择具体的 dsh.cmd。".to_string(),
+            );
+        }
+    };
     if !is_executable(&chosen) {
-        return Err(format!("{path} 不是一个可执行的 dsh。"));
+        return Err(format!("{} 不是一个可执行的 dsh。", chosen.display()));
     }
     if is_managed_candidate(app, &chosen) {
         return Err("内置 dsh 不是系统来源，请在列表里选「内置 dsh」下的那一行。".to_string());
     }
+
+    let normalized_chosen = normalize_path(&chosen);
     let candidates = system_dsh_versions(app);
-    if candidates.iter().all(|candidate| candidate.path != path) {
+    let matched = candidates
+        .iter()
+        .find(|candidate| normalize_path(Path::new(&candidate.path)) == normalized_chosen);
+    if matched.is_none() {
         return Err(format!("{path} 不在本机可用的 dsh 列表里。"));
     }
-    // 记录该路径的探测版本，便于直接在偏好文件里看出当前系统版本；
-    // 探测不到（如 shim 暂时超时）时写 None，不影响路径选择与后续实时探测。
-    pref.system_dsh_version = candidates
-        .iter()
-        .find(|candidate| candidate.path == path)
-        .and_then(|candidate| candidate.version.clone());
-    pref.system_dsh_path = Some(path.to_string());
+    // 记录该路径的版本（优先 package.json 直读，其次命令行探测），便于直接在偏好文件里看出当前版本；
+    // 探测不到时写 None，不影响路径选择与后续实时探测。
+    pref.system_dsh_version = matched.and_then(|candidate| candidate.version.clone());
+    pref.system_dsh_path = Some(normalized_chosen.to_string_lossy().into_owned());
     Ok(())
 }
 
@@ -1962,14 +2093,30 @@ pub async fn set_system_dsh_path(
 /// 手动浏览添加与 npm 安装到自定义目录后登记都走这里，保证两条入口行为一致。
 /// 返回规范化后的可执行文件路径字符串。
 fn register_custom_system_dsh(app: &AppHandle, exe: &Path) -> Result<String, String> {
-    if !is_executable(exe) {
-        return Err(format!("{} 不是一个可执行的 dsh。", exe.display()));
+    // 允许用户选择安装目录（根布局或版本父目录）；展开为具体的 dsh 入口。
+    let expanded = expand_dsh_executables(exe);
+    let chosen = match expanded.len() {
+        0 => {
+            return Err(format!(
+                "{} 不是一个可执行的 dsh，或该目录下没有 node_modules/.bin/dsh。",
+                exe.display()
+            ));
+        }
+        1 => expanded.into_iter().next().unwrap(),
+        _ => {
+            return Err(
+                "该目录下存在多个 dsh 版本，请直接选择具体版本目录里的 dsh.cmd。".to_string(),
+            );
+        }
+    };
+    if !is_executable(&chosen) {
+        return Err(format!("{} 不是一个可执行的 dsh。", chosen.display()));
     }
-    if is_managed_candidate(app, exe) {
+    if is_managed_candidate(app, &chosen) {
         return Err("内置 dsh 请在「内置 dsh」分组里选择，不能作为系统路径添加。".to_string());
     }
 
-    let normalized = normalize_path(exe);
+    let normalized = normalize_path(&chosen);
     let path_str = normalized.to_string_lossy().into_owned();
     let mut pref = load_runtime_preference(app);
     let already = pref
@@ -1983,11 +2130,73 @@ fn register_custom_system_dsh(app: &AppHandle, exe: &Path) -> Result<String, Str
     Ok(path_str)
 }
 
+/// 手动添加一个系统 dsh：输入可以是具体可执行文件，也可以是安装目录。
+///
+/// 目录按「根布局 + 一层版本子目录」展开；命中多个版本时全部登记到候选列表，
+/// 用户可在设置页逐行「使用 / 移除」，而不是被迫先在文件选择器里挑一个 .cmd。
+/// 返回本次识别出的全部有效入口（含此前已登记的），供前端提示数量。
+fn register_custom_system_dsh_entries(
+    app: &AppHandle,
+    input: &Path,
+) -> Result<Vec<String>, String> {
+    let expanded = expand_dsh_executables(input);
+    if expanded.is_empty() {
+        return Err(format!(
+            "{} 不是一个可执行的 dsh，或该目录下没有 node_modules/.bin/dsh。",
+            input.display()
+        ));
+    }
+
+    let mut pref = load_runtime_preference(app);
+    let mut registered = Vec::new();
+    let mut skipped = Vec::new();
+    let mut changed = false;
+
+    for exe in expanded {
+        if !is_executable(&exe) {
+            skipped.push(format!("{} 不是可执行文件", exe.display()));
+            continue;
+        }
+        if is_managed_candidate(app, &exe) {
+            skipped.push("内置 dsh 请在「内置 dsh」分组里选择".to_string());
+            continue;
+        }
+
+        let normalized = normalize_path(&exe);
+        let path_str = normalized.to_string_lossy().into_owned();
+        let already = pref
+            .custom_system_dsh_paths
+            .iter()
+            .any(|existing| normalize_path(Path::new(existing)) == normalized);
+        if !already {
+            pref.custom_system_dsh_paths.push(path_str.clone());
+            changed = true;
+        }
+        registered.push(path_str);
+    }
+
+    if registered.is_empty() {
+        return Err(
+            skipped
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "没有可登记的系统 dsh。".to_string()),
+        );
+    }
+
+    if changed {
+        save_runtime_preference(app, &pref)?;
+    }
+    Ok(registered)
+}
+
 #[tauri::command]
-pub async fn add_system_dsh_path(app: AppHandle, path: String) -> Result<(), String> {
+pub async fn add_system_dsh_path(
+    app: AppHandle,
+    path: String,
+) -> Result<Vec<String>, String> {
     let chosen = PathBuf::from(path.trim());
-    register_custom_system_dsh(&app, &chosen)?;
-    Ok(())
+    register_custom_system_dsh_entries(&app, &chosen)
 }
 
 /// 从 npm 把指定版本安装到用户自选目录（`npm install --prefix <dir>`），
@@ -2031,6 +2240,7 @@ pub async fn install_system_dsh_to_dir(
     if state.runtime_installing.swap(true, Ordering::AcqRel) {
         return Err("另一个运行时安装正在进行，请等待完成。".to_string());
     }
+    state.runtime_install_cancel.store(false, Ordering::Release);
 
     // npm install 是分钟级阻塞 IO。放到 blocking 线程池，避免占用 async worker
     // 导致安装期间 IPC/事件循环被挤占（表现为窗口关闭、面板按钮点不动、像假死）。
@@ -2043,6 +2253,15 @@ pub async fn install_system_dsh_to_dir(
 
         fs::create_dir_all(&target)
             .map_err(|error| format!("创建安装目录失败：{error}"))?;
+
+        // 安装前占用预检：目标目录里若有正在运行的 dsh/node，Windows 上 npm 会因文件锁
+        // 报 EPERM/EBUSY，macOS/Linux 上也可能因脚本或依赖被占用而失败。
+        // 提前给出可操作的错误，而不是让安装跑到一半失败。
+        if let Some(image) = crate::winproc::any_process_under_dir(&target) {
+            return Err(format!(
+                "检测到该目录中的程序仍在运行（{image}）。请先在客户端停止 Harness 或切换到其他版本，再重新安装。"
+            ));
+        }
 
         // 前端未指定源时，用用户启用的第一个仓库（默认 npmmirror 优先、npmjs 兜底）。
         let registry = match registry_url.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
@@ -2075,6 +2294,10 @@ pub async fn install_system_dsh_to_dir(
         if !is_executable(&exe) {
             return Err("npm 安装已结束，但没有在该目录生成 dsh 可执行文件。".to_string());
         }
+        // 用 package.json 的真实版本预热探测缓存，避免安装后列表刷新再跑挂起的 --version。
+        if let Some(installed_version) = installed_dsh_version(&exe) {
+            crate::dsh::seed_version_probe_cache(&exe, installed_version);
+        }
 
         emit_runtime_progress(
             &app_block,
@@ -2098,10 +2321,19 @@ pub async fn install_system_dsh_to_dir(
     .await;
 
     state.runtime_installing.store(false, Ordering::Release);
+    state.runtime_install_cancel.store(false, Ordering::Release);
     match outcome {
         Ok(result) => result,
         Err(error) => Err(format!("安装任务执行失败：{error}")),
     }
+}
+
+/// 请求取消当前正在进行的 npm 安装（内置安装与自定义目录安装共用同一标志）。
+/// 实际终止由 install_dsh_package 的轮询在数百毫秒内完成。
+#[tauri::command]
+pub async fn cancel_install_runtime(state: State<'_, HarnessState>) -> Result<(), String> {
+    state.runtime_install_cancel.store(true, Ordering::Release);
+    Ok(())
 }
 
 

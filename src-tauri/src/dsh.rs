@@ -189,7 +189,10 @@ pub fn dsh_candidates(app: Option<&AppHandle>) -> Vec<PathBuf> {
     // 但这些显式路径会排在普通 PATH 候选前面。
     if let Some(app) = app {
         for custom in &load_runtime_preference(app).custom_system_dsh_paths {
-            push_unique(&mut candidates, PathBuf::from(custom));
+            // 兼容用户登记的是安装根目录或版本父目录：展开为根布局/版本子目录下的 dsh 入口。
+            for exe in expand_dsh_executables(&PathBuf::from(custom)) {
+                push_unique(&mut candidates, exe);
+            }
         }
     }
 
@@ -306,7 +309,10 @@ pub(crate) fn system_dsh_versions(app: &AppHandle) -> Vec<SystemDshVersionInfo> 
         let is_custom = custom_paths
             .iter()
             .any(|custom| normalize_path(custom) == normalized);
-        let version = dsh_probe_version(&candidate);
+        // 优先直接读 package.json（零子进程、不会被挂起的 --version 拖住）；
+        // 读不到（非标准布局/旧包）再退回命令行探测。
+        let version = installed_dsh_version(&candidate)
+            .or_else(|| dsh_probe_version(&candidate));
         versions.push(SystemDshVersionInfo {
             compatible: version
                 .as_deref()
@@ -470,6 +476,20 @@ fn version_probe_cache(
     VERSION_PROBE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+/// 同一可执行路径的探测合并锁：缓存未命中时，多个并发调用（设置页刷新、状态轮询、
+/// 安装后列表刷新）只允许一个真正 spawn `dsh --version`，其余等锁后走 double-check 缓存。
+static VERSION_PROBE_INFLIGHT: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<std::sync::Mutex<()>>>>,
+> = std::sync::OnceLock::new();
+
+fn version_probe_inflight(
+) -> &'static std::sync::Mutex<
+    std::collections::HashMap<PathBuf, Arc<std::sync::Mutex<()>>>,
+> {
+    VERSION_PROBE_INFLIGHT
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 fn cached_version_probe(program: &Path) -> Option<Option<String>> {
     let key = normalize_path(program);
     let now = Instant::now();
@@ -512,9 +532,35 @@ pub(crate) fn dsh_probe_version(program: &Path) -> Option<String> {
     if let Some(cached) = cached_version_probe(program) {
         return cached;
     }
+
+    // 取该路径专属的合并锁；锁只在取/建 entry 时短暂持有，真正的探测在 per-key 锁内进行，
+    // 因此不同路径仍可并发探测。
+    let key = normalize_path(program);
+    let per_key = {
+        let mut inflight = version_probe_inflight().lock().ok()?;
+        inflight
+            .entry(key)
+            .or_insert_with(|| Arc::new(std::sync::Mutex::new(())))
+            .clone()
+    };
+    let _guard = per_key.lock().ok()?;
+
+    // 拿到锁后二次检查：前一个并发调用可能已经探测并写入缓存。
+    if let Some(cached) = cached_version_probe(program) {
+        return cached;
+    }
+
     let result = probe_version_uncached(program);
     store_version_probe(program, result.clone());
     result
+}
+
+/// 安装完成后用 package.json 里的真实版本预热探测缓存，避免列表刷新时再去跑
+/// 可能挂起的 `dsh --version`。
+pub(crate) fn seed_version_probe_cache(program: &Path, version: String) {
+    if !version.trim().is_empty() {
+        store_version_probe(program, Some(version));
+    }
 }
 
 fn probe_version_uncached(program: &Path) -> Option<String> {
@@ -563,35 +609,64 @@ fn probe_version_uncached(program: &Path) -> Option<String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    // 不能用 `output()`：挂起的 shim 会让它永不返回。spawn 后在独立线程 wait，
-    // 主线程用 recv_timeout 兜底；超时则按进程树杀掉（.cmd 会派生 node）。
-    let child = match probe.spawn() {
+    // 不能用 `output()`：挂起的 shim 会让它永不返回。这里用独立线程排空 stdout/stderr
+    // （避免管道写满死锁），主线程 try_wait 轮询；超时直接终止进程树并回收，
+    // 不再 spawn 会在本机崩溃的 taskkill。
+    let mut child = match probe.spawn() {
         Ok(child) => child,
         Err(_) => return None,
     };
     let pid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let output = child.wait_with_output();
-        let _ = tx.send(output);
+
+    let mut stdout_reader = child.stdout.take();
+    let mut stderr_reader = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(reader) = stdout_reader.as_mut() {
+            let _ = std::io::Read::read_to_end(reader, &mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(reader) = stderr_reader.as_mut() {
+            let _ = std::io::Read::read_to_end(reader, &mut buf);
+        }
+        buf
     });
 
-    let output = match rx.recv_timeout(VERSION_PROBE_TIMEOUT) {
-        Ok(Ok(output)) => output,
-        Ok(Err(_)) => return None,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            terminate_dsh_web_process(pid);
-            // 给 wait 线程一点时间回收，避免僵尸；不影响本次结果。
-            let _ = rx.recv_timeout(Duration::from_millis(500));
-            return None;
+    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    // 超时：先回收整棵进程树（dsh/npm 派生的子进程），再终止直接子进程。
+                    crate::winproc::kill_process_tree(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return None;
+            }
         }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
     };
 
-    if !output.status.success() {
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let _stderr_bytes = stderr_handle.join().unwrap_or_default();
+
+    if !status.success() {
         return None;
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     let candidate = stdout.split_whitespace().last()?;
     let stripped = candidate.trim_start_matches(['v', 'V']);
     if !is_safe_package_version(stripped) {
@@ -818,8 +893,10 @@ fn run_taskkill_tree_bounded(pid: u32, timeout: Duration) {
             Ok(Some(_)) => return,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    // drop(child) 只关闭句柄、不会杀死 taskkill；让它自行结束，
-                    // 避免在退出/切换链路上被一个系统错误弹窗拖住。
+                    // taskkill 自身可能因系统错误弹窗/安全软件注入而挂起；
+                    // 直接结束它，避免残留进程与模态框堆积。
+                    let _ = child.kill();
+                    let _ = child.wait();
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -833,7 +910,11 @@ fn run_taskkill_tree_bounded(pid: u32, timeout: Duration) {
 // the target process and all of its descendants in a single call.
 #[cfg(target_os = "windows")]
 pub(crate) fn terminate_dsh_web_process(pid: u32) {
-    run_taskkill_tree_bounded(pid, Duration::from_secs(2));
+    // 优先用 Toolhelp32 递归终止，不经过会在本机崩溃(0xc0000005)的 taskkill.exe；
+    // 快照失败（系统异常/权限问题）时再退回有界 taskkill。
+    if !crate::winproc::kill_process_tree(pid) {
+        run_taskkill_tree_bounded(pid, Duration::from_secs(2));
+    }
 }
 
 /// 有界等待子进程退出；超时后不再阻塞（前面已 taskkill /F 整棵树）。

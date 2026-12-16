@@ -23,6 +23,7 @@ pub mod update;
 pub mod window;
 pub mod workspace;
 pub mod platform;
+mod winproc;
 mod tray;
 mod proxy;
 pub mod npm;
@@ -96,6 +97,10 @@ pub fn run() {
         eprintln!("{msg}");
     }));
 
+    // 抑制 taskkill/node/npm 等子进程崩溃时的系统模态错误框（SEM_NOGPFAULTERRORBOX），
+    // 否则一次 taskkill 0xc0000005 会在桌面弹框并让进程挂起、堆积。子进程继承该模式。
+    winproc::suppress_error_dialogs();
+
     let state = HarnessState {
         lifecycle: Arc::new(Mutex::new(())),
         child: Arc::new(Mutex::new(None)),
@@ -114,6 +119,7 @@ pub fn run() {
         last_exit_code: Arc::new(Mutex::new(None)),
         last_event_at: Arc::new(AtomicI64::new(0)),
         runtime_installing: Arc::new(AtomicBool::new(false)),
+        runtime_install_cancel: Arc::new(AtomicBool::new(false)),
         runtime_message: Arc::new(Mutex::new(String::new())),
         app_update_installing: Arc::new(AtomicBool::new(false)),
         // 本次进程内已发过系统通知的更新版本号，避免定时检查反复打扰用户。
@@ -274,6 +280,7 @@ pub fn run() {
             runtime::add_system_dsh_path,
             runtime::remove_system_dsh_path,
             runtime::install_system_dsh_to_dir,
+            runtime::cancel_install_runtime,
             runtime::select_dsh_runtime,
             runtime::remove_dsh_version,
             update::install_dsh_version,

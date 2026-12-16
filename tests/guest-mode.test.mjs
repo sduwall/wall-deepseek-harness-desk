@@ -19,6 +19,7 @@ const chip = read("src", "components", "AccountChip.tsx");
 const session = read("src", "lib", "session.ts");
 const store = read("src", "store.tsx");
 const workspacePanel = read("src", "components", "WorkspacePanel.tsx");
+const capabilityPanel = read("src", "components", "CapabilityAnalyticsPanel.tsx");
 const guestNotice = read("src", "components", "GuestNotice.tsx");
 const app = read("src", "App.tsx");
 const css = read("public", "styles.css");
@@ -134,6 +135,18 @@ expect(
 expect(
   workspacePanel.includes("GuestNotice") && workspacePanel.includes('session.mode === "guest"'),
   "工作台面板未在访客模式下替换为说明块",
+);
+// 能力生态：访客也允许打开面板，在面板内给登录引导，而不是点击后只弹 toast。
+expect(
+  capabilityPanel.includes("GuestNotice") &&
+    capabilityPanel.includes('session.mode === "guest"') &&
+    capabilityPanel.includes('t("capability.guestNote")'),
+  "能力生态面板未在访客模式下展示登录引导（GuestNotice + guestNote）",
+);
+const capOpenBody = store.match(/function openCapabilityAnalytics\(\)[\s\S]*?\n  \}/);
+expect(
+  !!capOpenBody && !capOpenBody[0].includes("isGuestMode"),
+  "能力生态入口不应在 store 层用 toast 拦截访客（应改为面板内登录引导）",
 );
 expect(app.includes('session.mode === "guest" ? null : <WorkspaceSwitchChip />'), "顶部工作台胶囊未在访客模式下隐藏");
 expect(session.includes("useSyncExternalStore"), "会话镜像未做成可订阅状态，组件门控会读到过期值");

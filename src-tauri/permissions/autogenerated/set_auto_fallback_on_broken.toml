@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-auto-fallback-on-broken"
+description = "Enables the set_auto_fallback_on_broken command without any pre-configured scope."
+commands.allow = ["set_auto_fallback_on_broken"]
+
+[[permission]]
+identifier = "deny-set-auto-fallback-on-broken"
+description = "Denies the set_auto_fallback_on_broken command without any pre-configured scope."
+commands.deny = ["set_auto_fallback_on_broken"]
