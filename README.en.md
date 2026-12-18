@@ -179,7 +179,7 @@ DeepSeek Harness is developed by DeepSeek AI. Wall Harness Desk is an independen
 
 ## Contributing & License
 
-Issues and pull requests are welcome; please read the [Contributing Guide](CONTRIBUTING.en.md) before submitting. The project is released under the [MIT License](LICENSE). It is a derivative work of the original project by misswell; see [NOTICE](NOTICE.md) for attribution, and [Third-Party Notices](THIRD_PARTY_NOTICES.md) for dependencies, runtimes and system-level external services. Please report security vulnerabilities privately as described in the [Security Policy](SECURITY.en.md); do not disclose them publicly.
+Issues and pull requests are welcome; please read the [Contributing Guide](CONTRIBUTING.en.md) before submitting. The project is released under the [MIT License](LICENSE). It is a derivative work of the original project by misswell; see [NOTICE](NOTICE.md) for attribution, and [Third-Party Notices](THIRD_PARTY_NOTICES.md) for dependencies, runtimes and system-level external services. The npm/Rust dependency list and bundled runtimes are documented in [DEPENDENCIES.md](DEPENDENCIES.md) (currently in Chinese). Please report security vulnerabilities privately as described in the [Security Policy](SECURITY.en.md); do not disclose them publicly.
 
 ## Acknowledgements & Upstream
 

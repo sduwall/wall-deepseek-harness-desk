@@ -177,7 +177,7 @@ DeepSeek Harness 由 DeepSeek AI 开发。Wall Harness Desk 是独立的第三�
 
 ## 贡献与许可
 
-欢迎通过 Issue 与 Pull Request 参与贡献，提交前请阅读[贡献指南](CONTRIBUTING.md)。本项目基于 [MIT 许可证](LICENSE)发布；本项目是 misswell 原始作品的衍生开发，归属与版权说明见 [NOTICE](NOTICE.zh-CN.md)，第三方依赖、运行时与系统级外部服务的许可说明见[第三方许可声明](THIRD_PARTY_NOTICES.zh-CN.md)。安全漏洞请按[安全策略](SECURITY.md)私下报告，不要公开披露。
+欢迎通过 Issue 与 Pull Request 参与贡献，提交前请阅读[贡献指南](CONTRIBUTING.md)。本项目基于 [MIT 许可证](LICENSE)发布；本项目是 misswell 原始作品的衍生开发，归属与版权说明见 [NOTICE](NOTICE.zh-CN.md)，第三方依赖、运行时与系统级外部服务的许可说明见[第三方许可声明](THIRD_PARTY_NOTICES.zh-CN.md)，npm/Rust 依赖与内置运行时清单见[DEPENDENCIES.md](DEPENDENCIES.md)。安全漏洞请按[安全策略](SECURITY.md)私下报告，不要公开披露。
 
 ## 致谢与上游
 
